@@ -1,6 +1,7 @@
-(* the clock for the retry scheduler in theories/Distribution.v *)
+(* the clock for the retry scheduler in theories/Distribution.v;
+   steady, so a change of the system time cannot stretch a sleep *)
 
-let now_ms () = int_of_float (Unix.gettimeofday () *. 1000.)
+let now_ms () = Mlcpp_chrono.Chrono.Clock.Steady.(to_ns (now ())) / 1_000_000
 
 let sleep_until due =
   let now = now_ms () in

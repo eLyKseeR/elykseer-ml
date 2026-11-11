@@ -681,6 +681,12 @@ let rec fold_right f a0 = function
 | [] -> a0
 | b :: l0 -> f b (fold_right f a0 l0)
 
+(** val existsb : ('a1 -> bool) -> 'a1 list -> bool **)
+
+let rec existsb f = function
+| [] -> false
+| a :: l0 -> (||) (f a) (existsb f l0)
+
 (** val forallb : ('a1 -> bool) -> 'a1 list -> bool **)
 
 let rec forallb f = function
@@ -3356,6 +3362,36 @@ module Distribution =
     val list_n : n -> coq_Sink -> coq_Sink * coq_K list
    end
 
+  (** val no_sink_dir : z **)
+
+  let no_sink_dir =
+    Zneg (XI (XO (XO (XI (XO (XI (XI (XI (XI XH)))))))))
+
+  (** val copy_failed : z **)
+
+  let copy_failed =
+    Zneg (XO (XI (XO (XI (XO (XI (XI (XI (XI XH)))))))))
+
+  (** val wrong_size : z **)
+
+  let wrong_size =
+    Zneg (XI (XI (XO (XI (XO (XI (XI (XI (XI XH)))))))))
+
+  (** val mkdir_failed : z **)
+
+  let mkdir_failed =
+    Zneg (XO (XO (XI (XI (XO (XI (XI (XI (XI XH)))))))))
+
+  (** val no_source : z **)
+
+  let no_source =
+    Zneg (XI (XO (XI (XI (XO (XI (XI (XI (XI XH)))))))))
+
+  (** val remove_failed : z **)
+
+  let remove_failed =
+    Zneg (XO (XI (XI (XI (XO (XI (XI (XI (XI XH)))))))))
+
   (** val local_path : ('a1, 'a2) sink -> string -> string **)
 
   let local_path s k =
@@ -3366,6 +3402,11 @@ module Distribution =
   let is_chunk_file p =
     (&&) (Filesystem.Path.file_exists p)
       (N.eqb (Filesystem.Path.file_size p) chunk_size)
+
+  (** val clear_partial : Filesystem.path -> bool **)
+
+  let clear_partial p =
+    (||) (negb (Filesystem.Path.file_exists p)) (Filesystem.remove p)
 
   (** val ensure_parent : Filesystem.path -> bool **)
 
@@ -3455,16 +3496,18 @@ module Distribution =
       let tgt = Filesystem.Path.from_string (sink_path s k) in
       (s,
       (if negb (Filesystem.Path.is_directory base)
-       then Failed (Zneg XH)
-       else if Filesystem.Path.file_exists tgt
+       then Failed no_sink_dir
+       else if is_chunk_file tgt
             then Present
             else if negb (is_chunk_file src)
-                 then Failed (Zneg (XI XH))
-                 else if negb (ensure_parent tgt)
-                      then Retry (Zneg (XO (XO XH)))
-                      else if Filesystem.copy_file src tgt
-                           then Copied
-                           else Retry (Zneg (XO XH))))
+                 then Failed wrong_size
+                 else if negb (clear_partial tgt)
+                      then Failed remove_failed
+                      else if negb (ensure_parent tgt)
+                           then Retry mkdir_failed
+                           else if Filesystem.copy_file src tgt
+                                then Copied
+                                else Retry copy_failed))
 
     (** val get : coq_K -> coq_Sink -> coq_Sink * copy_result **)
 
@@ -3473,22 +3516,24 @@ module Distribution =
       let src = Filesystem.Path.from_string (sink_path s k) in
       let tgt = Filesystem.Path.from_string (local_path s k) in
       (s,
-      (if negb (Filesystem.Path.is_directory base)
-       then Failed (Zneg XH)
-       else if Filesystem.Path.file_exists tgt
-            then Present
+      (if is_chunk_file tgt
+       then Present
+       else if negb (Filesystem.Path.is_directory base)
+            then Failed no_sink_dir
             else if negb (Filesystem.Path.file_exists src)
-                 then Failed (Zneg (XI (XO XH)))
-                 else if negb (ensure_parent tgt)
-                      then Retry (Zneg (XO (XO XH)))
-                      else if negb (Filesystem.copy_file src tgt)
-                           then Retry (Zneg (XO XH))
-                           else if N.eqb (Filesystem.Path.file_size tgt)
-                                     chunk_size
-                                then Copied
-                                else if Filesystem.remove tgt
-                                     then Failed (Zneg (XI XH))
-                                     else Failed (Zneg (XO (XI XH)))))
+                 then Failed no_source
+                 else if negb (clear_partial tgt)
+                      then Failed remove_failed
+                      else if negb (ensure_parent tgt)
+                           then Retry mkdir_failed
+                           else if negb (Filesystem.copy_file src tgt)
+                                then Retry copy_failed
+                                else if N.eqb (Filesystem.Path.file_size tgt)
+                                          chunk_size
+                                     then Copied
+                                     else if Filesystem.remove tgt
+                                          then Failed wrong_size
+                                          else Failed remove_failed))
 
     (** val list_keys : coq_Sink -> coq_K list **)
 
@@ -3659,7 +3704,7 @@ module Distribution =
       let lp = local_path s k in
       (s,
       (if negb (is_chunk_file (Filesystem.Path.from_string lp))
-       then Failed (Zneg (XI XH))
+       then Failed wrong_size
        else s3_result (s3_put_object s.connection s.creds (resource s k) lp)))
 
     (** val get : coq_K -> coq_Sink -> coq_Sink * copy_result **)
@@ -3668,17 +3713,20 @@ module Distribution =
       let lp = local_path s k in
       let p = Filesystem.Path.from_string lp in
       (s,
-      (if Filesystem.Path.file_exists p
+      (if is_chunk_file p
        then Present
-       else (match s3_result
-                     (s3_get_object s.connection s.creds (resource s k) lp) with
-             | Copied ->
-               if N.eqb (Filesystem.Path.file_size p) chunk_size
-               then Copied
-               else if Filesystem.remove p
-                    then Retry (Zneg (XO XH))
-                    else Failed (Zneg (XO (XI XH)))
-             | x -> x)))
+       else if negb (clear_partial p)
+            then Failed remove_failed
+            else (match s3_result
+                          (s3_get_object s.connection s.creds (resource s k)
+                            lp) with
+                  | Copied ->
+                    if N.eqb (Filesystem.Path.file_size p) chunk_size
+                    then Copied
+                    else if Filesystem.remove p
+                         then Retry copy_failed
+                         else Failed remove_failed
+                  | x -> x)))
 
     (** val list_n : n -> coq_Sink -> coq_Sink * coq_K list **)
 
@@ -3968,6 +4016,11 @@ module Distribution =
   let sk_f f =
     (f.f_sink, f.f_key)
 
+  (** val remaining : ('a1 -> retrypolicy) -> ('a1, 'a2) entry -> nat **)
+
+  let remaining policy e =
+    sub (max_att (policy e.e_sink)) e.e_attempt
+
   (** val sink_policy : sink_type -> retrypolicy **)
 
   let sink_policy = function
@@ -3997,6 +4050,20 @@ module Distribution =
         (run_plan sink_policy (fun _ s k -> ((), (copy_chunk d s k)))
           (fun _ -> ((), (Utilities.now_ms ()))) (fun _ due -> ((),
           (Utilities.sleep_until due))) () p))
+
+  (** val restore_ok : string list -> ('a1, string) final list -> bool **)
+
+  let restore_ok ks fs =
+    forallb (fun k ->
+      existsb (fun f -> (&&) ((=) f.f_key k) (is_ok f.f_result)) fs) ks
+
+  (** val run_ok :
+      direction -> string list -> (sink_type, string) final list -> bool **)
+
+  let run_ok d ks fs =
+    match d with
+    | PUT -> distribution_ok fs
+    | GET -> restore_ok ks fs
  end
 
 module Processor =

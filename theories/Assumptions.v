@@ -47,6 +47,12 @@ Locate Distribution.attempts_bounded.
 Print Assumptions Distribution.attempts_bounded.
 Locate Distribution.deadline_respected.
 Print Assumptions Distribution.deadline_respected.
+Locate Distribution.tried_at_least_once.
+Print Assumptions Distribution.tried_at_least_once.
+Locate Distribution.ok_was_copied.
+Print Assumptions Distribution.ok_was_copied.
+Locate Distribution.restore_ok_complete.
+Print Assumptions Distribution.restore_ok_complete.
 Locate Distribution.FSSink.get_copied_size.
 Print Assumptions Distribution.FSSink.get_copied_size.
 Locate Distribution.S3Sink.get_copied_size.

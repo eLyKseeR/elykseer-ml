@@ -81,6 +81,12 @@
   (closed under the global context)
 == LXR.Distribution.Distribution.deadline_respected
   (closed under the global context)
+== LXR.Distribution.Distribution.tried_at_least_once
+  (closed under the global context)
+== LXR.Distribution.Distribution.ok_was_copied
+  (closed under the global context)
+== LXR.Distribution.Distribution.restore_ok_complete
+  (closed under the global context)
 == LXR.Distribution.Distribution.FSSink.get_copied_size
   Axioms: Filesystem.Filesystem.Path.file_exists
   Axioms: Filesystem.Filesystem.Path.file_size

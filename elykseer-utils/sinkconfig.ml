@@ -48,6 +48,10 @@ let from_json_s3_sink ~insecure c nm cs ac =
                   Distribution.S3Sink.init c smap
 
 let rec nat_of_int n = if n <= 0 then O else S (nat_of_int (n - 1))
+let rec int_of_nat = function O -> 0 | S n -> 1 + int_of_nat n
+
+(* attempts are counted in unary (nat): keep them small *)
+let max_max_attempts = 100
 
 (* the optional "retry" object of a sink overrides the defaults of its type *)
 let with_retry name s (p : Distribution.retrypolicy) : Distribution.retrypolicy option =
@@ -56,7 +60,7 @@ let with_retry name s (p : Distribution.retrypolicy) : Distribution.retrypolicy 
   | `Assoc _ as r ->
     let field k = match Yojson.Basic.Util.member k r with
       | `Null -> Ok None
-      | `Int i when i >= 0 -> Ok (Some i)
+      | `Int i when i >= 0 && (k <> "max_attempts" || i <= max_max_attempts) -> Ok (Some i)
       | _ -> Error k in
     begin match field "max_attempts", field "base_delay_ms", field "max_delay_ms", field "deadline_ms" with
     | Ok a, Ok b, Ok m, Ok d ->
@@ -66,7 +70,8 @@ let with_retry name s (p : Distribution.retrypolicy) : Distribution.retrypolicy 
              max_delay_ms = n m p.max_delay_ms;
              deadline_ms = n d p.deadline_ms }
     | Error k, _, _, _ | _, Error k, _, _ | _, _, Error k, _ | _, _, _, Error k ->
-      Printf.eprintf "sink '%s': retry.%s must be a non-negative integer\n" name k; None
+      Printf.eprintf "sink '%s': retry.%s must be a non-negative integer%s\n" name k
+        (if k = "max_attempts" then Printf.sprintf " up to %d" max_max_attempts else ""); None
     end
   | _ -> Printf.eprintf "sink '%s': retry must be an object\n" name; None
 

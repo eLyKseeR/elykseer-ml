@@ -17,7 +17,13 @@ let client_for host =
   match Hashtbl.find_opt clients region with
   | Some c -> c
   | None ->
-    let c = Ezcurl.make ~set_opts:(fun c -> Curl.set_aws_sigv4 c (Printf.sprintf "aws:amz:%s:s3" region)) () in
+    let c = Ezcurl.make ~set_opts:(fun c ->
+        Curl.set_aws_sigv4 c (Printf.sprintf "aws:amz:%s:s3" region);
+        (* a hung connection must end, so that the retry scheduler gets its turn:
+           30 s to connect, and give up below 1 byte/s for 60 s *)
+        Curl.set_connecttimeout c 30;
+        Curl.set_lowspeedlimit c 1;
+        Curl.set_lowspeedtime c 60) () in
     Hashtbl.add clients region c; c
 
 (* the one request helper for put, get and list *)
@@ -35,9 +41,12 @@ let request ~protocol ~host ~port ~user ~password ~meth ?content path =
 
 let is_2xx code = code >= 200 && code < 300
 
+(* below the negated curl error codes; next to the local codes in theories/Distribution.v *)
+let local_io_error = -1007
+
 let put_object ~protocol ~host ~port ~user ~password ~resource ~file =
   match In_channel.with_open_bin file In_channel.input_all with
-  | exception Sys_error msg -> Printf.eprintf "error reading chunk: %s\n" msg; -3
+  | exception Sys_error msg -> Printf.eprintf "error reading chunk: %s\n" msg; local_io_error
   | data ->
     match request ~protocol ~host ~port ~user ~password ~meth:Ezcurl.PUT ~content:(`String data) resource with
     | Ok resp ->
@@ -55,13 +64,15 @@ let get_object ~protocol ~host ~port ~user ~password ~resource ~file =
   | Ok resp ->
     let open Mlcpp_filesystem.Filesystem in
     let _ = create_directories (Path.parent (Path.from_string file)) in
+    let existed = Sys.file_exists file in
     match Out_channel.with_open_gen [Open_wronly; Open_creat; Open_excl; Open_binary] 0o666 file
             (fun oc -> Out_channel.output_string oc resp.body) with
     | () -> resp.code
     | exception Sys_error msg ->
       Printf.eprintf "error writing chunk: %s\n" msg;
-      (try Sys.remove file with Sys_error _ -> ());
-      -3
+      (* only remove what this call created *)
+      if not existed then (try Sys.remove file with Sys_error _ -> ());
+      local_io_error
 
 (* the text of every <tag>..</tag> in s *)
 let extract_all tag s =

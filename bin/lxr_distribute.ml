@@ -39,8 +39,6 @@ let anon_args_fun fn =
   | Some w when w >= 0 -> arg_weights := w :: !arg_weights
   | _ -> raise (Arg.Bad (Printf.sprintf "weight must be a non-negative integer: '%s'" fn))
 
-let rec int_of_nat = function O -> 0 | S n -> 1 + int_of_nat n
-
 let sink_label = function
   | Distribution.FS s -> "FS " ^ s.name
   | Distribution.S3 s -> "S3 " ^ s.name
@@ -94,12 +92,13 @@ let main () = Arg.parse argspec anon_args_fun usage_msg;
         let ok = Distribution.is_ok f.f_result in
         if !arg_verbose || not ok then
           Printf.printf "%s %s: %s after %d attempt%s\n" (sink_label f.f_sink) f.f_key
-            (result_label f.f_result) (int_of_nat f.f_attempts) (if int_of_nat f.f_attempts = 1 then "" else "s"))
+            (result_label f.f_result) (Sinkconfig.int_of_nat f.f_attempts) (if Sinkconfig.int_of_nat f.f_attempts = 1 then "" else "s"))
       results;
-    if Distribution.distribution_ok results then 0
+    (* PUT: every planned copy; GET: every chunk from at least one sink *)
+    if Distribution.run_ok direction keys results then 0
     else begin
       let nfailed = List.length (List.filter (fun (f : _ Distribution.final) -> not (Distribution.is_ok f.f_result)) results) in
-      Printf.eprintf "distribution incomplete: %d chunk%s failed\n" nfailed (if nfailed > 1 then "s" else "");
+      Printf.eprintf "distribution incomplete: %d cop%s failed\n" nfailed (if nfailed > 1 then "ies" else "y");
       1
     end
 

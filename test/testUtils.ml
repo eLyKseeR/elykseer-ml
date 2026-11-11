@@ -206,9 +206,16 @@ let test_fssink () =
   let put k = snd (Distribution.FSSink.put k s) in
   check copy_result "put copies" Copied (put k);
   check copy_result "put again: present" Present (put k);
-  check copy_result "short chunk is refused" (failed (-3)) (put short);
+  check copy_result "short chunk is refused" (failed (-1003)) (put short);
   check bool "short chunk not copied" false (Sys.file_exists (Filename.concat base short));
-  check copy_result "missing chunk is refused" (failed (-3)) (put "ab/cd/missing.lxr");
+  check copy_result "missing chunk is refused" (failed (-1003)) (put "ab/cd/missing.lxr");
+  (* an interrupted copy left a short file on the sink: it is not "present", it is replaced *)
+  let k3 = "ab/cf/chunk3.lxr" in
+  write_file (Filename.concat local k3) 262144;
+  write_file (Filename.concat base k3) 100;
+  check copy_result "put replaces a partial copy" Copied (put k3);
+  check int "partial copy replaced" 262144 (Unix.stat (Filename.concat base k3)).st_size;
+  Sys.remove (Filename.concat base k3);
   write_file (Filename.concat base "ef/01/chunk2.lxr") 262144;
   let ls n = List.sort compare (snd (Distribution.FSSink.list_n (Conversion.i2n n) s)) in
   check (list string) "list_n all" ["ab/cd/chunk1.lxr"; "ef/01/chunk2.lxr"] (ls 5);
@@ -220,11 +227,27 @@ let test_fssink () =
   check bool "got the chunk" true (Sys.file_exists (Filename.concat local2 k));
   check copy_result "get again: present" Present (get k);
   write_file (Filename.concat base "ab/cd/bad.lxr") 100;
-  check copy_result "get of a wrong size" (failed (-3)) (get "ab/cd/bad.lxr");
+  check copy_result "get of a wrong size" (failed (-1003)) (get "ab/cd/bad.lxr");
   check bool "wrong size copy removed" false (Sys.file_exists (Filename.concat local2 "ab/cd/bad.lxr"));
-  check copy_result "get of a missing chunk" (failed (-5)) (get "ab/cd/nope.lxr");
-  check copy_result "missing sink directory" (failed (-1))
-    (snd (Distribution.FSSink.put k (fs_sink local (Filename.concat base "gone"))))
+  check copy_result "get of a missing chunk" (failed (-1005)) (get "ab/cd/nope.lxr");
+  write_file (Filename.concat local2 "ef/01/chunk2.lxr") 100;
+  check copy_result "get replaces a partial local chunk" Copied (get "ef/01/chunk2.lxr");
+  check int "partial local chunk replaced" 262144 (Unix.stat (Filename.concat local2 "ef/01/chunk2.lxr")).st_size;
+  let gone = Filename.concat base "gone" in
+  check copy_result "missing sink directory" (failed (-1001)) (snd (Distribution.FSSink.put k (fs_sink local gone)));
+  check copy_result "get: a local chunk needs no sink" Present (snd (Distribution.FSSink.get k (fs_sink local gone)));
+  (* restore: every chunk from one sink is enough *)
+  let fin s k r : _ Distribution.final = { f_sink = s; f_key = k; f_attempts = S O; f_result = r } in
+  let fs = [fin 1 "a" (failed (-1001)); fin 2 "a" Copied; fin 1 "b" Present] in
+  check bool "restore ok with one dead sink" true (Distribution.restore_ok ["a"; "b"] fs);
+  check bool "restore not ok without c" false (Distribution.restore_ok ["a"; "b"; "c"] fs);
+  (* the keys are the layout of chunk_identifier_path *)
+  let c = { (config ()) with path_chunks = local } in
+  let n16 = Nchunks.from_int 16 in
+  check (list string) "chunk keys match chunk_identifier_path"
+    (List.map (fun i -> Assembly.chunk_identifier_path c "aid123" (Conversion.i2p i)) (List.init 16 (fun i -> i + 1))
+     |> List.sort compare)
+    (List.map (Filename.concat local) (Distribution.enumerate_chunk_keys c "aid123" n16) |> List.sort compare)
 
 (* a fake world: the clock in ms, every copy takes 1 ms; script key attempt -> result *)
 let fake_run pol script plan =
@@ -242,7 +265,7 @@ let policy ~attempts ~deadline : Distribution.retrypolicy =
   { max_attempts = Sinkconfig.nat_of_int attempts; base_delay_ms = Conversion.i2n 10;
     max_delay_ms = Conversion.i2n 40; deadline_ms = Conversion.i2n deadline }
 
-let rec int_of_nat = function O -> 0 | S n -> 1 + int_of_nat n
+let int_of_nat = Sinkconfig.int_of_nat
 
 let test_scheduler () =
   let open Alcotest in

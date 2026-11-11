@@ -145,12 +145,27 @@ Module Type SINK.
     Parameter list_n : N -> Sink -> (Sink * list K).
 End SINK.
 
+(* local failure codes; below the negated curl error codes (-1 .. -99) that S3 returns *)
+Definition no_sink_dir : Z := (-1001)%Z.
+Definition copy_failed : Z := (-1002)%Z.
+Definition wrong_size : Z := (-1003)%Z.
+Definition mkdir_failed : Z := (-1004)%Z.
+Definition no_source : Z := (-1005)%Z.
+Definition remove_failed : Z := (-1006)%Z.
+
+(* note on the theorems per sink: file_exists, file_size, .. are pure functions here, so
+   they state which checks guard a result, not how the disk changed between two calls *)
+
 Definition local_path {C D : Type} (s : sink C D) (k : string) : string :=
     s.(localchunks) ++ "/" ++ k.
 
 (* only check the size of an existing file: file_size of a missing one is undefined *)
 Definition is_chunk_file (p : Filesystem.path) : bool :=
     Filesystem.Path.file_exists p && N.eqb (Filesystem.Path.file_size p) chunk_size.
+
+(* a file of the wrong size (an interrupted copy) is in the way: remove it *)
+Definition clear_partial (p : Filesystem.path) : bool :=
+    negb (Filesystem.Path.file_exists p) || Filesystem.remove p.
 
 Definition ensure_parent (p : Filesystem.path) : bool :=
     let dir := Filesystem.Path.parent p in
@@ -228,26 +243,29 @@ Module FSSink <: SINK.
         let base := Filesystem.Path.from_string s.(connection).(fsbasepath) in
         let src := Filesystem.Path.from_string (local_path s k) in
         let tgt := Filesystem.Path.from_string (sink_path s k) in
-        (s, if negb (Filesystem.Path.is_directory base) then Failed (-1)
-            else if Filesystem.Path.file_exists tgt then Present
-            else if negb (is_chunk_file src) then Failed (-3)
-            else if negb (ensure_parent tgt) then Retry (-4)
+        (s, if negb (Filesystem.Path.is_directory base) then Failed no_sink_dir
+            else if is_chunk_file tgt then Present
+            else if negb (is_chunk_file src) then Failed wrong_size
+            else if negb (clear_partial tgt) then Failed remove_failed
+            else if negb (ensure_parent tgt) then Retry mkdir_failed
             else if Filesystem.copy_file src tgt then Copied
-            else Retry (-2)).
+            else Retry copy_failed).
 
     Definition get (k : K) (s : Sink) : (Sink * copy_result) :=
         let base := Filesystem.Path.from_string s.(connection).(fsbasepath) in
         let src := Filesystem.Path.from_string (sink_path s k) in
         let tgt := Filesystem.Path.from_string (local_path s k) in
-        (s, if negb (Filesystem.Path.is_directory base) then Failed (-1)
-            else if Filesystem.Path.file_exists tgt then Present
-            else if negb (Filesystem.Path.file_exists src) then Failed (-5)
-            else if negb (ensure_parent tgt) then Retry (-4)
-            else if negb (Filesystem.copy_file src tgt) then Retry (-2)
+        (* a chunk that is already here needs no sink: another sink may have delivered it *)
+        (s, if is_chunk_file tgt then Present
+            else if negb (Filesystem.Path.is_directory base) then Failed no_sink_dir
+            else if negb (Filesystem.Path.file_exists src) then Failed no_source
+            else if negb (clear_partial tgt) then Failed remove_failed
+            else if negb (ensure_parent tgt) then Retry mkdir_failed
+            else if negb (Filesystem.copy_file src tgt) then Retry copy_failed
             else if N.eqb (Filesystem.Path.file_size tgt) chunk_size then Copied
             (* do not leave a copy of the wrong size behind *)
-            else if Filesystem.remove tgt then Failed (-3)
-            else Failed (-6)).
+            else if Filesystem.remove tgt then Failed wrong_size
+            else Failed remove_failed).
 
     (* the keys "ab/cd/<cid>.lxr" in the sink directory *)
     Definition list_keys (s : Sink) : list K :=
@@ -274,6 +292,15 @@ Module FSSink <: SINK.
         all: match goal with H : negb ?b = false |- ?b = true => destruct b; [reflexivity | discriminate] end.
     Qed.
 
+    (* only a full-size chunk on the sink counts as present *)
+    Theorem put_present_is_chunk : forall k s,
+        snd (put k s) = Present -> is_chunk_file (Filesystem.Path.from_string (sink_path s k)) = true.
+    Proof.
+        intros k s; unfold put; simpl.
+        repeat match goal with |- context [if ?b then _ else _] => destruct b eqn:? end;
+          simpl; intro H; try discriminate; auto.
+    Qed.
+
     Theorem get_copied_size : forall k s,
         snd (get k s) = Copied ->
         Filesystem.Path.file_size (Filesystem.Path.from_string (local_path s k)) = chunk_size.
@@ -282,6 +309,14 @@ Module FSSink <: SINK.
         repeat match goal with |- context [if ?b then _ else _] => destruct b eqn:? end;
           simpl; intro H; try discriminate.
         apply N.eqb_eq; assumption.
+    Qed.
+
+    Theorem get_present_is_chunk : forall k s,
+        snd (get k s) = Present -> is_chunk_file (Filesystem.Path.from_string (local_path s k)) = true.
+    Proof.
+        intros k s; unfold get; simpl.
+        repeat match goal with |- context [if ?b then _ else _] => destruct b eqn:? end;
+          simpl; intro H; try discriminate; auto.
     Qed.
 
     Theorem list_n_from_sink : forall n s k,
@@ -362,19 +397,20 @@ Module S3Sink <: SINK.
     (* shortcut: no check whether the object is already there (needs a HEAD request); a PUT overwrites it with the same content *)
     Definition put (k : K) (s : Sink) : (Sink * copy_result) :=
         let lp := local_path s k in
-        (s, if negb (is_chunk_file (Filesystem.Path.from_string lp)) then Failed (-3)
+        (s, if negb (is_chunk_file (Filesystem.Path.from_string lp)) then Failed wrong_size
             else s3_result (s3_put_object s.(connection) s.(creds) (resource s k) lp)).
 
     Definition get (k : K) (s : Sink) : (Sink * copy_result) :=
         let lp := local_path s k in
         let p := Filesystem.Path.from_string lp in
-        (s, if Filesystem.Path.file_exists p then Present
+        (s, if is_chunk_file p then Present
+            else if negb (clear_partial p) then Failed remove_failed
             else match s3_result (s3_get_object s.(connection) s.(creds) (resource s k) lp) with
                  | Copied =>
                      if N.eqb (Filesystem.Path.file_size p) chunk_size then Copied
                      (* a short download is transient; do not leave it behind *)
-                     else if Filesystem.remove p then Retry (-2)
-                     else Failed (-6)
+                     else if Filesystem.remove p then Retry copy_failed
+                     else Failed remove_failed
                  | r => r
                  end).
 
@@ -393,7 +429,8 @@ Module S3Sink <: SINK.
         Filesystem.Path.file_size (Filesystem.Path.from_string (local_path s k)) = chunk_size.
     Proof.
         intros k s; unfold get; simpl.
-        destruct (Filesystem.Path.file_exists _); [discriminate|].
+        destruct (is_chunk_file _); [discriminate|].
+        destruct (clear_partial _); simpl; [|discriminate].
         destruct (s3_result _); try discriminate; auto.
         destruct (N.eqb _ _) eqn:E; [intros _; apply N.eqb_eq; assumption|].
         destruct (Filesystem.remove _); discriminate.
@@ -745,28 +782,40 @@ Proof.
     destruct (_ && _); [discriminate|]. intro H; injection H as <-; split; reflexivity.
 Qed.
 
+(* the attempts an entry has left: the fuel it can still use *)
+Definition remaining (e : entry) : nat := max_att (policy e.(e_sink)) - e.(e_attempt).
+
+(* a final result: tried at least once and at most max_att times,
+   and a success is what copy returned for that sink and chunk *)
+Definition good_final (f : final) : Prop :=
+    1 <= f.(f_attempts) <= max_att (policy f.(f_sink))
+    /\ (is_ok f.(f_result) = true -> exists st, snd (copy st f.(f_sink) f.(f_key)) = f.(f_result)).
+
+Lemma list_sum_perm : forall l l', Permutation l l' -> List.list_sum l = List.list_sum l'.
+Proof. intros l l' H; induction H; simpl; lia. Qed.
+
+Lemma remaining_lt_fuel : forall q, List.list_sum (List.map remaining q) < fuel_for q.
+Proof.
+    intros q; unfold fuel_for. apply Nat.lt_succ_r.
+    induction q as [|e q IH]; simpl; auto. unfold remaining at 1. lia.
+Qed.
+
 (* the invariants of schedule, as one induction *)
 Lemma schedule_inv : forall fuel st q fs log st' fs' log' (K0 : list (Snk * Ky)),
     schedule fuel st q fs log = (st', fs', log') ->
     Permutation (List.map sk_f fs ++ List.map sk_e q) K0 ->
+    List.list_sum (List.map remaining q) < fuel ->
     (forall e, List.In e q -> e.(e_attempt) < max_att (policy e.(e_sink))) ->
-    (forall f, List.In f fs -> f.(f_attempts) <= max_att (policy f.(f_sink))) ->
+    (forall f, List.In f fs -> good_final f) ->
     (forall v, List.In v log -> (v.(v_start) <= v.(v_first) + (policy v.(v_sink)).(deadline_ms))%N) ->
     Permutation (List.map sk_f fs') K0
-    /\ (forall f, List.In f fs' -> f.(f_attempts) <= max_att (policy f.(f_sink)))
+    /\ (forall f, List.In f fs' -> good_final f)
     /\ (forall v, List.In v log' -> (v.(v_start) <= v.(v_first) + (policy v.(v_sink)).(deadline_ms))%N).
 Proof.
-    induction fuel as [|fuel IH]; intros st q fs log st' fs' log' K0 H Hp Hq Hf Hv; simpl in H.
-    - injection H as <- <- <-. repeat split.
-      + rewrite map_app, map_rev, map_map. eapply perm_trans; [|exact Hp].
-        apply Permutation_app; [apply Permutation_sym, Permutation_rev|].
-        apply Permutation_refl', map_ext; reflexivity.
-      + intros f Hin. apply in_app_or in Hin. destruct Hin as [Hin|Hin].
-        * apply Hf, in_rev; auto.
-        * apply in_map_iff in Hin. destruct Hin as [e [<- He]]. apply Hq in He. unfold give_up; simpl; lia.
-      + intros v Hin. apply Hv, in_rev; auto.
+    induction fuel as [|fuel IH]; intros st q fs log st' fs' log' K0 H Hp Hfuel Hq Hf Hv; simpl in H.
+    - (* the fuel never runs out *) exfalso; lia.
     - destruct (pick q) as [[e q']|] eqn:Ep.
-      2: { apply pick_none in Ep; subst. injection H as <- <- <-. repeat split.
+      2: { apply pick_none in Ep; subst. injection H as <- <- <-. split; [|split].
            + rewrite map_rev, app_nil_r in *. eapply perm_trans; [apply Permutation_sym, Permutation_rev | exact Hp].
            + intros f Hin; apply Hf, in_rev; auto.
            + intros v Hin; apply Hv, in_rev; auto. }
@@ -778,38 +827,52 @@ Proof.
       { eapply perm_trans; [|exact Hp]. apply Permutation_app_head.
         change (sk_e e :: List.map sk_e q') with (List.map sk_e (e :: q')).
         apply Permutation_map, Permutation_sym, Hpe. }
+      assert (Hfuel' : remaining e + List.list_sum (List.map remaining q') <= fuel).
+      { apply (Permutation_map remaining), list_sum_perm in Hpe. simpl in Hpe. lia. }
+      assert (Hre : 1 <= remaining e) by (unfold remaining; lia).
       destruct (sleep_until st e.(e_due)) as [st1 t].
       set (first := if Nat.eqb e.(e_attempt) 0 then t else e.(e_first)) in H.
       destruct (N.ltb _ t) eqn:Edl.
-      + eapply IH; [exact H | | exact Hq' | | exact Hv].
+      + eapply IH; [exact H | | lia | exact Hq' | | exact Hv].
         * simpl. eapply perm_trans; [|exact Hp']. apply Permutation_middle.
-        * intros f [<-|Hin]; [unfold give_up; simpl; lia | auto].
-      + destruct (copy st1 e.(e_sink) e.(e_key)) as [st2 r].
+        * intros f [<-|Hin]; auto. unfold good_final, give_up; simpl. split; [|discriminate].
+          (* the first attempt is never past its deadline *)
+          subst first. destruct (e_attempt e); simpl in Edl; [apply N.ltb_lt in Edl|]; lia.
+      + destruct (copy st1 e.(e_sink) e.(e_key)) as [st2 r] eqn:Ec.
         destruct (now st2) as [st3 t'].
         assert (Hv' : forall v, List.In v (mkevent e.(e_sink) (S e.(e_attempt)) t first :: log) ->
                    (v.(v_start) <= v.(v_first) + (policy v.(v_sink)).(deadline_ms))%N).
         { intros v [<-|Hin]; auto. simpl. apply N.ltb_ge in Edl. exact Edl. }
         destruct (decide e first t' r) as [e'|f] eqn:Ed.
         * destruct (decide_requeue _ _ _ _ _ Ed) as [Hk [Ha Hm]].
-          eapply IH; [exact H | | | exact Hf | exact Hv'].
+          assert (Hr' : remaining e' = remaining e - 1).
+          { pose proof Hk as Hk2. unfold sk_e in Hk2. injection Hk2 as Hs _.
+            unfold remaining. rewrite Hs, Ha. lia. }
+          eapply IH; [exact H | | | | exact Hf | exact Hv'].
           -- rewrite map_app. simpl. rewrite Hk. eapply perm_trans; [|exact Hp'].
              apply Permutation_app_head. apply Permutation_sym, Permutation_cons_append.
+          -- rewrite map_app, list_sum_app. simpl. lia.
           -- intros x Hx. apply in_app_or in Hx. destruct Hx as [Hx|[<-|[]]]; auto.
              unfold sk_e in Hk. injection Hk as Hs _. rewrite Hs. exact Hm.
         * destruct (decide_final _ _ _ _ _ Ed) as [Hk Ha].
-          eapply IH; [exact H | | exact Hq' | | exact Hv'].
+          eapply IH; [exact H | | lia | exact Hq' | | exact Hv'].
           -- simpl. rewrite Hk. eapply perm_trans; [|exact Hp']. apply Permutation_middle.
-          -- intros x [<-|Hx]; auto. rewrite Ha.
-             unfold sk_f, sk_e in Hk. injection Hk as Hs _. rewrite Hs. lia.
+          -- intros x [<-|Hx]; auto.
+             pose proof (decide_keeps_result _ _ _ _ _ Ed) as Hres.
+             unfold sk_f, sk_e in Hk. injection Hk as Hs Hky.
+             unfold good_final. rewrite Ha, Hs, Hky. simpl. split; [lia|].
+             rewrite Hres. intros Hok. exists st1. rewrite Ec. simpl.
+             destruct r; simpl in Hok; try reflexivity; discriminate.
 Qed.
 
 Lemma run_plan_inv : forall st p st' fs log,
     run_plan st p = (st', fs, log) ->
     Permutation (List.map sk_f fs) (List.map sk_e (initial_queue p))
-    /\ (forall f, List.In f fs -> f.(f_attempts) <= max_att (policy f.(f_sink)))
+    /\ (forall f, List.In f fs -> good_final f)
     /\ (forall v, List.In v log -> (v.(v_start) <= v.(v_first) + (policy v.(v_sink)).(deadline_ms))%N).
 Proof.
-    intros st p st' fs log H. eapply schedule_inv; [exact H | apply Permutation_refl | | |]; simpl; try contradiction.
+    intros st p st' fs log H.
+    eapply schedule_inv; [exact H | apply Permutation_refl | apply remaining_lt_fuel | | |]; simpl; try contradiction.
     intros e He. unfold initial_queue in He. apply in_flat_map in He.
     destruct He as [sg [_ He]]. apply in_map_iff in He. destruct He as [k [<- _]]. simpl.
     unfold max_att; lia.
@@ -818,7 +881,18 @@ Qed.
 (* a chunk is tried at most max_attempts times (at least once) *)
 Theorem attempts_bounded : forall st p st' fs log f,
     run_plan st p = (st', fs, log) -> List.In f fs -> f.(f_attempts) <= max_att (policy f.(f_sink)).
-Proof. intros st p st' fs log f H; apply (run_plan_inv _ _ _ _ _ H). Qed.
+Proof. intros st p st' fs log f H Hin. apply (run_plan_inv _ _ _ _ _ H) in Hin. destruct Hin as [[_ ?] _]; auto. Qed.
+
+(* every planned chunk is tried: no result is made up without an attempt *)
+Theorem tried_at_least_once : forall st p st' fs log f,
+    run_plan st p = (st', fs, log) -> List.In f fs -> 1 <= f.(f_attempts).
+Proof. intros st p st' fs log f H Hin. apply (run_plan_inv _ _ _ _ _ H) in Hin. destruct Hin as [[? _] _]; auto. Qed.
+
+(* a reported success is what copy returned for that sink and chunk *)
+Theorem ok_was_copied : forall st p st' fs log f,
+    run_plan st p = (st', fs, log) -> List.In f fs -> is_ok f.(f_result) = true ->
+    exists st0, snd (copy st0 f.(f_sink) f.(f_key)) = f.(f_result).
+Proof. intros st p st' fs log f H Hin. apply (run_plan_inv _ _ _ _ _ H) in Hin. destruct Hin as [_ ?]; auto. Qed.
 
 (* no attempt starts after the deadline of its chunk *)
 Theorem deadline_respected : forall st p st' fs log v,
@@ -895,5 +969,35 @@ Definition run (d : direction) (p : list (sink_type * list string)) : list (fina
                 (fun _ => (tt, Utilities.now_ms tt))
                 (fun _ due => (tt, Utilities.sleep_until due))
                 tt p)).
+
+(* a reported success is the result of put/get on that sink for that chunk *)
+Theorem run_ok_was_copied : forall d p f,
+    List.In f (run d p) -> is_ok f.(f_result) = true -> copy_chunk d f.(f_sink) f.(f_key) = f.(f_result).
+Proof.
+    intros d p f; unfold run.
+    destruct (run_plan _ _ _ _ _ _ _ _ _) as [[st' fs] log] eqn:E; simpl.
+    intros Hin Hok. destruct (ok_was_copied _ _ _ _ _ _ _ _ _ _ _ _ _ E Hin Hok) as [st0 Hc]. exact Hc.
+Qed.
+
+(* a restore needs every chunk from one sink only: the other sinks that hold it may fail *)
+Definition restore_ok {Snk : Type} (ks : list string) (fs : list (final Snk string)) : bool :=
+    List.forallb (fun k => List.existsb (fun f => String.eqb f.(f_key) k && is_ok f.(f_result)) fs) ks.
+
+Theorem restore_ok_complete : forall Snk ks (fs : list (final Snk string)) k,
+    restore_ok ks fs = true -> List.In k ks ->
+    exists f, List.In f fs /\ f.(f_key) = k /\ is_ok f.(f_result) = true.
+Proof.
+    intros Snk ks fs k H Hk. unfold restore_ok in H. rewrite forallb_forall in H.
+    apply H, existsb_exists in Hk. destruct Hk as [f [Hf Hb]].
+    apply andb_prop in Hb. destruct Hb as [He Hok].
+    exists f; repeat split; auto. apply String.eqb_eq; auto.
+Qed.
+
+(* decides the exit code: a PUT must reach every planned sink (the copies are wanted) *)
+Definition run_ok (d : direction) (ks : list string) (fs : list (final sink_type string)) : bool :=
+    match d with
+    | PUT => distribution_ok sink_type string fs
+    | GET => restore_ok ks fs
+    end.
 
 End Distribution.

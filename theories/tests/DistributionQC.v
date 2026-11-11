@@ -138,6 +138,11 @@ Definition prop_attempts_bounded :=
     with_run (fun pol _ _ fs _ => forallb (fun f => f.(f_attempts) <=? Nat.max 1 pol.(max_attempts)) fs).
 QuickChick prop_attempts_bounded.
 
+(* tried_at_least_once *)
+Definition prop_tried_once :=
+    with_run (fun _ _ _ fs _ => forallb (fun f => 1 <=? f.(f_attempts)) fs).
+QuickChick prop_tried_once.
+
 (* deadline_respected *)
 Definition prop_deadline_respected :=
     with_run (fun pol _ _ _ log => forallb (fun v => (v.(v_start) <=? v.(v_first) + pol.(deadline_ms))%N) log).

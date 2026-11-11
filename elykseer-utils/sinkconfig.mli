@@ -9,3 +9,4 @@ val has_inline_secrets : Yojson.Basic.t -> bool
 
 (* for the retry policy of a sink *)
 val nat_of_int : int -> nat
+val int_of_nat : nat -> int

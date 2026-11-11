@@ -203,6 +203,8 @@ val fold_left : ('a1 -> 'a2 -> 'a1) -> 'a2 list -> 'a1 -> 'a1
 
 val fold_right : ('a2 -> 'a1 -> 'a1) -> 'a1 -> 'a2 list -> 'a1
 
+val existsb : ('a1 -> bool) -> 'a1 list -> bool
+
 val forallb : ('a1 -> bool) -> 'a1 list -> bool
 
 val filter : ('a1 -> bool) -> 'a1 list -> 'a1 list
@@ -1558,9 +1560,23 @@ module Distribution :
     val list_n : n -> coq_Sink -> coq_Sink * coq_K list
    end
 
+  val no_sink_dir : z
+
+  val copy_failed : z
+
+  val wrong_size : z
+
+  val mkdir_failed : z
+
+  val no_source : z
+
+  val remove_failed : z
+
   val local_path : ('a1, 'a2) sink -> string -> string
 
   val is_chunk_file : Filesystem.path -> bool
+
+  val clear_partial : Filesystem.path -> bool
 
   val ensure_parent : Filesystem.path -> bool
 
@@ -1758,6 +1774,8 @@ module Distribution :
 
   val sk_f : ('a1, 'a2) final -> 'a1 * 'a2
 
+  val remaining : ('a1 -> retrypolicy) -> ('a1, 'a2) entry -> nat
+
   val sink_policy : sink_type -> retrypolicy
 
   val copy_chunk : direction -> sink_type -> string -> copy_result
@@ -1765,6 +1783,11 @@ module Distribution :
   val run :
     direction -> (sink_type * string list) list -> (sink_type, string) final
     list
+
+  val restore_ok : string list -> ('a1, string) final list -> bool
+
+  val run_ok :
+    direction -> string list -> (sink_type, string) final list -> bool
  end
 
 module Processor :
