@@ -188,7 +188,7 @@ Local Program Definition internal_restore_to (fptr: Cstdio.fptr) (lrres : list r
     ) lrres 0.
 
 Local Program Definition restore_block_to (fptr: Cstdio.fptr) (ac : assemblycache) (block : blockinformation) : N * assemblycache :=
-    let rreq := mkreadqueueentity block.(blockaid) block.(blockapos) block.(blocksize) block.(filepos) in
+    let rreq := mkreadqueueentity block.(blockaid) block.(blockapos) block.(blocksize) block.(filepos) block.(bchecksum) in
     match enqueue_read_request ac rreq with
     | (false, ac') =>
         let (lrres, ac'') := iterate_read_queue ac' in

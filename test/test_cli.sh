@@ -195,6 +195,28 @@ else
   echo "  skip  missing key (no git)"
 fi
 
+# a meta data entry that points to the wrong place in the assembly is detected
+if command -v git > /dev/null; then
+  head -c 1000 /dev/urandom > w1.bin
+  head -c 1000 /dev/urandom > w2.bin
+  "${BIN}/lxr_backup.exe" -x chunks.wrong -d db.wrong -n 16 -i "${MYID}" w1.bin w2.bin > /dev/null 2>&1
+  W1APOS=$("${BIN}/lxr_relfiles.exe" -d db.wrong -i "${MYID}" w1.bin | sed -n 2p | cut -d, -f7)
+  W2HASH=$("${BIN}/lxr_relfiles.exe" -d db.wrong -i "${MYID}" w2.bin | sed -n 2p | cut -d, -f2 | tr -d '"')
+  # w2's block now points to w1's data
+  (export GIT_INDEX_FILE="${WORK}/wrong.idx" GIT_AUTHOR_NAME=test GIT_AUTHOR_EMAIL=test@localhost \
+          GIT_COMMITTER_NAME=test GIT_COMMITTER_EMAIL=test@localhost; G="git --git-dir=db.wrong/.git"
+   set -e; P="${MYID}/relfiles/${W2HASH:4:2}/${W2HASH}"; $G read-tree main
+   BLOB=$($G cat-file -p "main:${P}" | sed -E "s/\"blockapos\":\"[0-9]+\"/\"blockapos\":\"${W1APOS}\"/" | $G hash-object -w --stdin)
+   $G update-index --cacheinfo "100644,${BLOB},${P}"
+   $G update-ref refs/heads/main "$($G commit-tree "$($G write-tree)" -p main -m "wrong apos")") > /dev/null 2>&1
+  check "meta data points to the wrong block" test $? -eq 0
+  mkdir -p owrong
+  expect 1 "restore with a wrong block position fails" "${BIN}/lxr_restore.exe" -x chunks.wrong -d db.wrong -i "${MYID}" -o owrong w2.bin
+  check "no file restored from the wrong block" test ! -e owrong/w2.bin
+else
+  echo "  skip  wrong block position (no git)"
+fi
+
 # symlinks are not followed in a recursive backup
 mkdir -p loop.src && head -c 1000 /dev/urandom > loop.src/f && ln -s . loop.src/loop
 expect 0 "recursive backup with a symlink loop" "${BIN}/lxr_backup.exe" -x chunks.loop -d db.loop -n 16 -i "${MYID}" -D loop.src -R

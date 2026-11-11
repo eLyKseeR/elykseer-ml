@@ -2239,7 +2239,7 @@ module Environment =
 module AssemblyCache =
  struct
   type readqueueentity = { rqaid : Assembly.aid_t; rqapos : n; rqrlen : 
-                           n; rqfpos : n }
+                           n; rqfpos : n; rqchecksum : string }
 
   (** val rqaid : readqueueentity -> Assembly.aid_t **)
 
@@ -2260,6 +2260,11 @@ module AssemblyCache =
 
   let rqfpos r =
     r.rqfpos
+
+  (** val rqchecksum : readqueueentity -> string **)
+
+  let rqchecksum r =
+    r.rqchecksum
 
   type readqueueresult = { readrequest : readqueueentity;
                            rresult : Cstdio.BufferPlain.buffer_t }
@@ -2530,10 +2535,13 @@ module AssemblyCache =
            Assembly.assembly_get_content env.Environment.cur_buffer h.rqrlen
              h.rqapos buf
          in
+         let ok =
+           (&&) (N.ltb N0 n0)
+             ((||) ((=) h.rqchecksum "")
+               ((=) (Cstdio.BufferPlain.calc_checksum buf) h.rqchecksum))
+         in
          let res' =
-           if N.ltb N0 n0
-           then { readrequest = h; rresult = buf } :: res
-           else res
+           if ok then { readrequest = h; rresult = buf } :: res else res
          in
          run_read_requests ac1 r res'
        | None -> (res, ac0))
@@ -3499,7 +3507,8 @@ module Processor =
     let rreq = { AssemblyCache.rqaid = block.Assembly.blockaid;
       AssemblyCache.rqapos = block.Assembly.blockapos; AssemblyCache.rqrlen =
       block.Assembly.blocksize; AssemblyCache.rqfpos =
-      block.Assembly.filepos }
+      block.Assembly.filepos; AssemblyCache.rqchecksum =
+      block.Assembly.bchecksum }
     in
     let filtered_var = AssemblyCache.enqueue_read_request ac rreq in
     let (b, ac') = filtered_var in

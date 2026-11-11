@@ -28,6 +28,7 @@ Record readqueueentity : Type :=
         ; rqapos : N
         ; rqrlen : N
         ; rqfpos : N
+        ; rqchecksum : string (* of the block in the meta data; "" = unknown *)
         }.
 Record readqueueresult : Type :=
     mkreadqueueresult
@@ -200,7 +201,10 @@ Program Fixpoint run_read_requests (ac0 : assemblycache) (reqs : list readqueuee
         | Some (env, ac1) =>
             let buf := BufferPlain.buffer_create h.(rqrlen) in
             let n := assembly_get_content env.(cur_buffer AssemblyPlainFull.B) h.(rqrlen) h.(rqapos) buf in
-            let res' := if N.ltb 0 n then {| readrequest := h; rresult := buf |} :: res else res in
+            (* the checksum catches a meta data entry that points to the wrong place *)
+            let ok := andb (N.ltb 0 n)
+                        (orb (String.eqb h.(rqchecksum) "") (String.eqb (BufferPlain.calc_checksum buf) h.(rqchecksum))) in
+            let res' := if ok then {| readrequest := h; rresult := buf |} :: res else res in
             run_read_requests ac1 r res'
         end
     end.

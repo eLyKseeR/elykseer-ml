@@ -840,7 +840,7 @@ module Environment :
 module AssemblyCache :
  sig
   type readqueueentity = { rqaid : Assembly.aid_t; rqapos : n; rqrlen : 
-                           n; rqfpos : n }
+                           n; rqfpos : n; rqchecksum : string }
 
   val rqaid : readqueueentity -> Assembly.aid_t
 
@@ -849,6 +849,8 @@ module AssemblyCache :
   val rqrlen : readqueueentity -> n
 
   val rqfpos : readqueueentity -> n
+
+  val rqchecksum : readqueueentity -> string
 
   type readqueueresult = { readrequest : readqueueentity;
                            rresult : Cstdio.BufferPlain.buffer_t }
