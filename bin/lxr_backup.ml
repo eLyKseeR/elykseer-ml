@@ -62,23 +62,24 @@ let output_rel_files config (fistore : Store.FileinformationStore.coq_R) (fbstor
                     ) fbis
   else
     let%lwt rel = Relfiles.new_map config in
-    let%lwt () = Lwt_list.iter_s (fun (fhash, bis) ->
-                                    match List.find_opt (fun fi -> Filesupport.fhash fi = fhash) fiset with
-                                    | None -> (* blocks of a file whose backup failed *)
-                                        fail "no file information for blocks of file hash %s; meta data not written" fhash;
-                                        Lwt.return ()
-                                    | Some fi ->
-                                        match%lwt Relfiles.add fhash {rfi=fi; rfbs=bis} rel with
-                                        | Ok _ -> Lwt.return ()
-                                        | Error msg -> fail "%s" msg; Lwt.return ()) fbis in
+    let rels = List.filter_map (fun (fhash, bis) ->
+                 match List.find_opt (fun fi -> Filesupport.fhash fi = fhash) fiset with
+                 | None -> (* blocks of a file whose backup failed *)
+                     fail "no file information for blocks of file hash %s; meta data not written" fhash;
+                     None
+                 | Some fi -> Some (fhash, {Relfiles.rfi=fi; rfbs=bis})) fbis in
+    let%lwt () = if rels = [] then Lwt.return () else
+                 match%lwt Relfiles.add_all rels rel with
+                 | Ok _ -> Lwt.return ()
+                 | Error msg -> fail "%s" msg; Lwt.return () in
     Relfiles.close_map rel
 
 let output_rel_keys config (kstore : Store.KeyListStore.coq_R) =
   let%lwt rel = Relkeys.new_map config in
-  let%lwt () = Lwt_list.iter_s (fun (aid, ki) ->
-                                match%lwt Relkeys.add aid ki rel with
-                                | Ok _ -> Lwt.return ()
-                                | Error msg -> fail "%s" msg; Lwt.return ()) kstore.entries in
+  let%lwt () = if kstore.entries = [] then Lwt.return () else
+               match%lwt Relkeys.add_all kstore.entries rel with
+               | Ok _ -> Lwt.return ()
+               | Error msg -> fail "%s" msg; Lwt.return () in
   Relkeys.close_map rel
 
 let output_relations (ac : AssemblyCache.assemblycache) =

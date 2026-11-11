@@ -58,15 +58,20 @@ let rel2json_v1 (rel : relation) : Git_store.contents =
 
 let msg_info msg = Git_info.v ~author:!my_log "%s" msg
 
-(** add: sets fhash -> relation *)
-let add fhash relation db =
-  let msg = Fmt.str "update of %s" fhash in
-  let reljson = rel2json_v1 relation in
+(** add_all: sets fhash -> relation for all entries in one commit *)
+let add_all rels db =
+  let msg = Fmt.str "update of %d files" (List.length rels) in
   try%lwt
-    let fp = repo_path fhash in
-    let%lwt () = Git_store.set_exn ~info:(msg_info msg) db fp reljson in
+    let%lwt () = Git_store.with_tree_exn ~info:(msg_info msg) db [] (fun t ->
+      let t0 = Option.value t ~default:(Git_store.Tree.empty ()) in
+      let%lwt t' = Lwt_list.fold_left_s (fun t (fhash, rel) ->
+                     Git_store.Tree.add t (repo_path fhash) (rel2json_v1 rel)) t0 rels in
+      Lwt.return (Some t')) in
     Lwt.return (Ok db)
-  with e -> Lwt.return (Error (Printf.sprintf "cannot store meta data of %s: %s" fhash (Printexc.to_string e)))
+  with e -> Lwt.return (Error (Printf.sprintf "cannot store meta data of %d files: %s" (List.length rels) (Printexc.to_string e)))
+
+(** add: sets fhash -> relation *)
+let add fhash relation db = add_all [(fhash, relation)] db
 
 let json2fi_v1 fi : Filesupport.fileinformation =
     { fname = Relutils.get_str "fname" fi

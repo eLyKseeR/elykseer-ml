@@ -217,6 +217,18 @@ else
   echo "  skip  wrong block position (no git)"
 fi
 
+# the meta data of a backup is written in one commit for the keys and one for the files
+if command -v git > /dev/null; then
+  head -c 1000 /dev/urandom > c1.bin; head -c 1000 /dev/urandom > c2.bin; head -c 1000 /dev/urandom > c3.bin
+  expect 0 "backup of three files" "${BIN}/lxr_backup.exe" -x chunks.commits -d db.commits -n 16 -i "${MYID}" c1.bin c2.bin c3.bin
+  check "meta data written in 2 commits" test "$(git --git-dir=db.commits/.git rev-list --count main)" -eq 2
+  mkdir -p ocommits
+  expect 0 "restore of the three files" "${BIN}/lxr_restore.exe" -x chunks.commits -d db.commits -i "${MYID}" -o ocommits c1.bin c2.bin c3.bin
+  check "three files restored identical" cmp -s c3.bin ocommits/c3.bin
+else
+  echo "  skip  meta data commits (no git)"
+fi
+
 # symlinks are not followed in a recursive backup
 mkdir -p loop.src && head -c 1000 /dev/urandom > loop.src/f && ln -s . loop.src/loop
 expect 0 "recursive backup with a symlink loop" "${BIN}/lxr_backup.exe" -x chunks.loop -d db.loop -n 16 -i "${MYID}" -D loop.src -R
