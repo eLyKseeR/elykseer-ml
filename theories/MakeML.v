@@ -84,12 +84,6 @@ Extract Constant n2i =>
 
 Extract Constant i2s => "string_of_int".
 
-(* Extract Constant rndsetup =>
-   "
-    function
-     _ -> Random.self_init (); Conversion.i2n 0
-   ". *)
-
 Extract Constant rnd =>
    "
     function
@@ -187,17 +181,6 @@ Extract Constant Filesystem.Direntry.is_symlink => "Mlcpp_filesystem.Filesystem.
 Extract Constant Filesystem.Direntry.file_size => "fun de -> Mlcpp_filesystem.Filesystem.Direntry.file_size de |> Conversion.i2n".
 Extract Constant Filesystem.Direntry.hard_link_count => "fun de -> Mlcpp_filesystem.Filesystem.Direntry.hard_link_count de |> Conversion.i2n".
 Extract Constant Filesystem.list_directory => "Mlcpp_filesystem.Filesystem.list_directory".
-(* Extract Constant Filesystem.list_directory =>
-   "fun fp ->
-      if Mlcpp_filesystem.Filesystem.Path.is_directory fp
-      then
-         let direntries = ref [] in
-         let _ = Mlcpp_filesystem.Filesystem.list_directory fp (fun de ->
-            direntries := de :: !direntries) in
-         !direntries
-      else
-         []
-   ". *)
 
 Extract Constant Cstdio.fptr => "Mlcpp_cstdio.Cstdio.File.file".
 Extract Constant Cstdio.fopen =>
@@ -317,15 +300,6 @@ Extract Constant get_file_information =>
    ".
 
 Extract Constant sha3_256 => "Elykseer_crypto.Sha3_256.string".
-
-(*
-Axiom messageN : string -> N -> unit.
-*)
-(* Extract Constant messageN =>
-   "
-    fun s n -> Printf.printf ""%s %d\n"" s (Conversion.n2i n)
-   ".
-*)
 
 Extract Constant output_stdout => "fun ll m ->
    let _ = match ll with

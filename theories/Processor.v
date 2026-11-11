@@ -75,12 +75,6 @@ Program Definition run_read_requests : (list readqueueresult * processor) :=
     let (rres, cache') := AssemblyCache.iterate_read_queue this.(cache) in
     (rres, update_cache cache').
 
-(* Program Definition get_keys : KeyListStore.R :=
-    this.(cache).(ackstore). *)
-
-(* Program Definition get_fblocks : FBlockListStore.R :=
-    this.(cache).(acfbstore). *)
-
 Program Definition close : processor :=
     let ac := AssemblyCache.close this.(cache) in
     update_cache ac.
@@ -104,11 +98,6 @@ Local Program Fixpoint rec_file_backup_inner (tgtfbs : list blockinformation) (t
     match tgtfbs with
     | nil => Some this
     | fb :: tgtfbs' =>
-    (*
-      begin
-        Printf.printf "  block %d %d @ %d" (Conversion.p2i fb.Assembly.blockid) (Conversion.n2i fb.Assembly.blocksize) (Conversion.n2i fb.Assembly.filepos);
-      end;
-    *)
         Tracer.optionalTrace this.(config).(trace) (Cstdio.fseek fptr fb.(filepos))
         (Tracer.warning) (Some ("failed to fseek in file: " ++ fhash)%string)
         (fun _ => None)
@@ -322,31 +311,6 @@ Program Definition list_directory_entries (fp : Filesystem.path) : (list Filesys
             else
                 (lfiles, ldirs)
         ).
-
-(* Program Definition directory_backup (this : processor) (fp : Filesystem.path) : processor :=
-    let '(lfiles, _) := list_directory_entries fp in
-    List.fold_left (fun proc fn => file_backup proc (const None) (const []) fn) lfiles this.
-
-Local Program Fixpoint internal_recursive_backup (maxdepth : nat) (this : processor) (fp : Filesystem.path) : processor :=
-    match maxdepth with
-    | O => this
-    | S depth =>
-        Filesystem.list_directory fp this (fun de proc =>
-            if Filesystem.Direntry.is_directory de then
-                let defp := Filesystem.Direntry.as_path de in
-                internal_recursive_backup depth proc defp
-            else if Filesystem.Direntry.is_regular_file de then
-                let defp := Filesystem.Direntry.as_path de in
-                file_backup proc (const None) (const []) defp
-            else
-                proc
-        )
-    end.
-Program Definition recursive_backup (this : processor) (maxdepth : N) (fp : Filesystem.path) : processor :=
-    if Filesystem.Path.is_directory fp then
-        internal_recursive_backup (nat_of_N maxdepth) this fp
-    else
-        this. *)
 
 End DirectoryProcessor.
 

@@ -951,10 +951,6 @@ module AssemblyCache :
   val flush : assemblycache -> assemblycache
 
   val close : assemblycache -> assemblycache
-
-  val add_key :
-    assemblycache -> Assembly.aid_t -> Assembly.keyinformation ->
-    assemblycache
  end
 
 type 'x compare2 =

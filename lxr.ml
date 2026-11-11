@@ -2633,16 +2633,6 @@ module AssemblyCache =
        ac0.acreadq; acfbstore = ac0.acfbstore; ackstore = ackstore';
        acfistore = ac0.acfistore }
      | None -> ac0)
-
-  (** val add_key :
-      assemblycache -> Assembly.aid_t -> Assembly.keyinformation ->
-      assemblycache **)
-
-  let add_key ac aid0 ki =
-    { acenvs = ac.acenvs; acsize = ac.acsize; acwriteenv = ac.acwriteenv;
-      acconfig = ac.acconfig; acwriteq = ac.acwriteq; acreadq = ac.acreadq;
-      acfbstore = ac.acfbstore; ackstore =
-      (Store.KeyListStore.add aid0 ki ac.ackstore); acfistore = ac.acfistore }
  end
 
 type 'x compare2 =
