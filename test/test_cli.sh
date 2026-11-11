@@ -153,6 +153,13 @@ rm -rf sink2
 expect 1 "PUT to a missing sink directory fails" distribute -d PUT -x chunks -c sinks.json 8 8
 echo '{ "sinks": [ { "type": "FTP", "name": "x" } ] }' > bad.json
 expect 2 "invalid sink configuration" distribute -d PUT -x chunks -c bad.json 16
+cat > retry.json <<EOF
+{ "sinks": [ { "type": "FS", "name": "s1", "credentials": { "user": "*" }, "access": { "basepath": "${WORK}/sink1" },
+               "retry": { "max_attempts": -1 } } ] }
+EOF
+expect 2 "negative retry setting is a configuration error" distribute -d PUT -x chunks -c retry.json 16
+sed 's/-1/3/' retry.json > retry3.json
+expect 0 "retry settings are accepted" distribute -d PUT -x chunks -c retry3.json 16
 
 echo "audit regressions"
 # chunks that cannot all be written must fail the backup (half of the chunk subdirectories are read-only)

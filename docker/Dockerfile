@@ -95,6 +95,10 @@ WORKDIR /home/coq/elykseer-ml.git
 
 # install test dependencies (alcotest, qcheck, etc.) before building
 RUN eval $(opam env) && opam install -y alcotest alcotest-lwt qcheck qcheck-alcotest
+# property tests of the Rocq spec (theories/tests/quickchick.sh); the opam tarball of
+# coq-simple-io 1.11.0 no longer matches its checksum, so it comes from its git tag
+RUN eval $(opam env) && opam pin add -y -n coq-simple-io.1.11.0 "git+https://github.com/Lysxia/coq-simple-io.git#1.11.0" \
+ && opam install -y coq-quickchick.2.1.1
 
 RUN eval $(opam env) && coq_makefile -f _CoqProject -o Makefile
 
