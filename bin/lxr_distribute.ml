@@ -142,6 +142,7 @@ let get_chunk_s3 client (dest : Distribution.S3Sink.coq_Sink) fp =
         let%lwt _ = if !arg_verbose then Lwt_io.printlf "ok %d" code else Lwt.return_unit in
         let outp = Printf.sprintf "%s/%s" !arg_chunkpath resource0 in
         let%lwt _ = Lwt_io.printlf "outp %s" outp in
+        let _ = Filesystem.create_directories (Filesystem.Path.parent (Filesystem.Path.from_string outp)) in
         match Cstdio.File.fopen outp "wx" with
         | Ok fptr -> begin
           match Cstdio.File.fwrite_s resp.body fptr with

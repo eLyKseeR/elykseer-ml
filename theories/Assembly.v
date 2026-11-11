@@ -311,8 +311,9 @@ Local Program Definition store_chunk_to_path (sfp : string) (sz : N) (pos : N) (
                                | Some cnt => cnt
                                end
                     in
+                    (* a failed flush means the chunk is not on disk *)
                     match Cstdio.fflush fptr with
-                    | None => res
+                    | None => let _ := Cstdio.fclose fptr in 0
                     | Some fptr2 => match Cstdio.fclose fptr2 with
                                  | None => 0
                                  | Some unit => res

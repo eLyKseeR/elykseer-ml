@@ -304,7 +304,10 @@ Section DirectoryProcessor.
 
 Program Definition list_directory_entries (fp : Filesystem.path) : (list Filesystem.path * list Filesystem.path) :=
     Filesystem.list_directory fp ([],[]) (fun de '(lfiles,ldirs) =>
-            if Filesystem.Direntry.is_directory de then
+            (* symlinks are skipped: following them can loop forever *)
+            if Filesystem.Direntry.is_symlink de then
+                (lfiles, ldirs)
+            else if Filesystem.Direntry.is_directory de then
                 let defp := Filesystem.Direntry.as_path de in
                 (lfiles, defp :: ldirs)
             else if Filesystem.Direntry.is_regular_file de then

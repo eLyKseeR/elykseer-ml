@@ -150,6 +150,51 @@ expect 1 "PUT to a missing sink directory fails" distribute -d PUT -x chunks -c 
 echo '{ "sinks": [ { "type": "FTP", "name": "x" } ] }' > bad.json
 expect 2 "invalid sink configuration" distribute -d PUT -x chunks -c bad.json 16
 
+echo "audit regressions"
+# chunks that cannot all be written must fail the backup (half of the chunk subdirectories are read-only)
+if [ "$(id -u)" -ne 0 ]; then
+  mkdir -p chunks.part
+  for i in $(seq 0 255); do x=$(printf %02x "$i"); mkdir "chunks.part/$x"; [ "$i" -lt 128 ] && chmod 555 "chunks.part/$x"; done
+  head -c 5000 /dev/urandom > p.bin
+  expect 1 "backup with unwritable chunks fails" "${BIN}/lxr_backup.exe" -x chunks.part -d db.part -n 16 -i "${MYID}" p.bin
+  chmod -R u+w chunks.part
+else
+  echo "  skip  unwritable chunks (running as root)"
+fi
+
+# the chunk count is taken from the key, so -n may change between backups and on restore
+head -c 300000 /dev/urandom > mix.bin
+expect 0 "backup with -n 16" "${BIN}/lxr_backup.exe" -x chunks.mix -d db.mix -n 16 -i "${MYID}" mix.bin
+head -c 300000 /dev/urandom >> mix.bin
+expect 0 "backup grown file with -n 32" "${BIN}/lxr_backup.exe" -x chunks.mix -d db.mix -n 32 -i "${MYID}" mix.bin
+mkdir -p omix
+expect 0 "restore of mixed -n assemblies without -n" "${BIN}/lxr_restore.exe" -x chunks.mix -d db.mix -i "${MYID}" -o omix mix.bin
+check "mixed -n restore is identical" cmp -s mix.bin omix/mix.bin
+
+# a missing key fails only the files that need it
+if command -v git > /dev/null; then
+  head -c 1000 /dev/urandom > k1.bin
+  head -c 1000 /dev/urandom > k2.bin
+  "${BIN}/lxr_backup.exe" -x chunks.key -d db.key -n 16 -i "${MYID}" k1.bin > /dev/null 2>&1
+  "${BIN}/lxr_backup.exe" -x chunks.key -d db.key -n 16 -i "${MYID}" k2.bin > /dev/null 2>&1
+  KAID=$("${BIN}/lxr_relfiles.exe" -d db.key -i "${MYID}" k1.bin | sed -n 2p | cut -d, -f6 | tr -d '"')
+  (export GIT_INDEX_FILE="${WORK}/key.idx"; G="git --git-dir=db.key/.git"
+   $G read-tree main && $G rm -q --cached -r "${MYID}/relkeys/${KAID:4:2}/${KAID}" \
+   && $G update-ref refs/heads/main "$($G commit-tree "$($G write-tree)" -p main -m "drop key")")
+  mkdir -p okey
+  expect 1 "restore with a missing key fails without crashing" "${BIN}/lxr_restore.exe" -x chunks.key -d db.key -i "${MYID}" -o okey k1.bin k2.bin
+  check "file with a known key is still restored" cmp -s k2.bin okey/k2.bin
+  check "file with the missing key is not restored" test ! -e okey/k1.bin
+  expect 0 "lxr_relkeys with a missing key does not crash" "${BIN}/lxr_relkeys.exe" -d db.key -i "${MYID}" k1.bin
+else
+  echo "  skip  missing key (no git)"
+fi
+
+# symlinks are not followed in a recursive backup
+mkdir -p loop.src && head -c 1000 /dev/urandom > loop.src/f && ln -s . loop.src/loop
+expect 0 "recursive backup with a symlink loop" "${BIN}/lxr_backup.exe" -x chunks.loop -d db.loop -n 16 -i "${MYID}" -D loop.src -R
+check "symlink loop is not entered" test "$(grep -c 'recurse into' out.log)" -eq 1
+
 if [ "${NFAIL}" -gt 0 ]; then
   echo "${NFAIL} command line test(s) failed"
   exit 1

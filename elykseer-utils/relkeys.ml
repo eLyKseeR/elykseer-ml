@@ -80,9 +80,9 @@ let json2keys_opt el =
 (** find: gets aid -> keyinformation option *)
 let find aid db =
   let fp = repo_path aid in
-  let%lwt res = Git_store.get db fp in
+  let%lwt res = Git_store.find db fp in
   Lwt.return @@ match res with
-  | `O el -> begin match json2keys_opt el with
+  | Some (`O el) -> begin match json2keys_opt el with
                | Some (_,ki) -> Some ki
                | None -> None
              end
@@ -91,9 +91,9 @@ let find aid db =
   (** find_v: gets aid -> (version * keyinformation) option *)
 let find_v aid db =
   let fp = repo_path aid in
-  let%lwt res = Git_store.get db fp in
+  let%lwt res = Git_store.find db fp in
   Lwt.return @@ match res with
-  | `O el -> json2keys_opt el
+  | Some (`O el) -> json2keys_opt el
   | _ -> None
 
 let close_map db = Git_store.Repo.close (Git_store.repo db)

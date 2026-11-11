@@ -1838,7 +1838,7 @@ module Assembly =
                          (match filtered_var1 with
                           | Some _ -> res
                           | None -> N0)
-                       | None -> res)
+                       | None -> N0)
                  else let filtered_var0 = Cstdio.fclose fptr0 in
                       (match filtered_var0 with
                        | Some _ ->
@@ -2144,7 +2144,15 @@ module Environment =
           ((^) "encrypted assembly: " a.Assembly.aid)) (fun pat ->
           let (a', b') = pat in
           let n0 = Assembly.extract e0.econfig a' b' in
-          if N.ltb N0 n0 then Some (a.Assembly.aid, ki) else None))
+          Tracer.conditionalTrace e0.econfig.Configuration.trace
+            (N.eqb n0 (Assembly.assemblysize a'.Assembly.nchunks))
+            Tracer.Coq_info None (fun _ -> Some (a.Assembly.aid, ki))
+            Tracer.Coq_warning (Some
+            ((^) "failed to write all chunks of assembly "
+              ((^) a.Assembly.aid
+                ((^) ": "
+                  ((^) (Conversion.i2s (Conversion.n2i n0)) " bytes written")))))
+            (fun _ -> None)))
         Tracer.Coq_info (Some
         ((^) "not finalising empty assembly "
           ((^) a0.Assembly.aid
@@ -2209,8 +2217,8 @@ module Environment =
 
     let restore_assembly e0 aid0 ki =
       match Assembly.recall e0.econfig { Assembly.nchunks =
-              e0.econfig.Configuration.config_nchunks; Assembly.aid = aid0;
-              Assembly.apos = N0 } with
+              (Nchunks.from_positive ki.Assembly.localnchunks);
+              Assembly.aid = aid0; Assembly.apos = N0 } with
       | Some p ->
         let (a1, b1) = p in
         (match Assembly.decrypt a1 b1 ki with
@@ -3632,13 +3640,15 @@ module Processor =
   let list_directory_entries fp =
     Filesystem.list_directory fp ([], []) (fun de pat ->
       let (lfiles, ldirs) = pat in
-      if Filesystem.Direntry.is_directory de
-      then let defp = Filesystem.Direntry.as_path de in
-           (lfiles, (defp :: ldirs))
-      else if Filesystem.Direntry.is_regular_file de
+      if Filesystem.Direntry.is_symlink de
+      then (lfiles, ldirs)
+      else if Filesystem.Direntry.is_directory de
            then let defp = Filesystem.Direntry.as_path de in
-                ((defp :: lfiles), ldirs)
-           else (lfiles, ldirs))
+                (lfiles, (defp :: ldirs))
+           else if Filesystem.Direntry.is_regular_file de
+                then let defp = Filesystem.Direntry.as_path de in
+                     ((defp :: lfiles), ldirs)
+                else (lfiles, ldirs))
  end
 
 module Version =
