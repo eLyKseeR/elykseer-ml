@@ -287,6 +287,13 @@ let main () = Arg.parse argspec anon_args_fun usage_msg;
   let sinks = Sinkconfig.from_json_sinks ~insecure:!arg_insecure conf jconf in
   let () = if List.exists Option.is_none sinks then begin
       Printf.eprintf "invalid sink configuration in '%s'\n" !arg_configpath; exit 2 end in
+  (* a sum above nchunks stores chunks on more than one sink *)
+  let nsinks = List.length sinks and nweights = List.length !arg_weights in
+  if nweights <> nsinks then
+    Cli.usage_error argspec usage_msg (Printf.sprintf "%d weights given for %d sinks" nweights nsinks);
+  let wsum = List.fold_left (+) 0 !arg_weights in
+  if wsum < !arg_nchunks then
+    Cli.usage_error argspec usage_msg (Printf.sprintf "weights sum up to %d, less than the %d chunks" wsum !arg_nchunks);
   let fps = Distribution.enumerate_chunk_paths conf !arg_aid nchunks in
   let ws = List.map (fun w -> Conversion.i2n w) (List.rev !arg_weights) in
   let fps' = Distribution.distribute_by_weight fps ws in

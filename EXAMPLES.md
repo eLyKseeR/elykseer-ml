@@ -145,7 +145,9 @@ Credentials:
 - only `https` is accepted as protocol, `http` only for `localhost`/loopback.
 - `--insecure` disables the last two checks.
 
-An invalid sink in the configuration (unknown type, missing field, rejected protocol) makes `lxr_distribute` exit with code 2; a chunk that could not be copied makes it exit with code 1.
+There is one weight per sink: the number of chunks this sink gets. The weights must add up to at least the number of chunks (`-n`); a larger sum stores chunks on more than one sink, e.g. `16 16` puts a full copy on each of two sinks.
+
+An invalid sink in the configuration (unknown type, missing field, rejected protocol) or weights that do not cover all chunks make `lxr_distribute` exit with code 2; a chunk that could not be copied makes it exit with code 1.
 
 Here, with two filesystem sinks: copy half of the chunks of the assembly to each:
 

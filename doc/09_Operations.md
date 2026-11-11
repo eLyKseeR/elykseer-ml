@@ -35,8 +35,9 @@ MYID=...; NCHUNKS=16
 mkdir -p drill/chunks drill/out
 # 1. database from the off-site copy (or unpack the tar archive)
 git clone --no-checkout /secure/lxr-db-YYYY-MM-DD.bundle drill/db
-# 2. chunks from the sinks, for each assembly id (see lxr_relfiles output, column "aid")
-lxr_distribute -d GET -a "$AID" -n $NCHUNKS -i $MYID -x drill/chunks -c sinks.json 1 1
+# 2. chunks from the sinks, for each assembly id (see lxr_relfiles output, column "aid"),
+#    with the same weights as for PUT (e.g. 8 8 for two sinks)
+lxr_distribute -d GET -a "$AID" -n $NCHUNKS -i $MYID -x drill/chunks -c sinks.json 8 8
 # 3. verify all files against their checksums
 lxr_restore --verify -x drill/chunks -d drill/db -i $MYID
 # 4. restore a sample of files and compare with the originals

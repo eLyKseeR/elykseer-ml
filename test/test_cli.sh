@@ -145,6 +145,10 @@ same_chunks() {
   [ "$n" -eq 16 ]
 }
 check "16 chunks fetched, identical to the originals" same_chunks
+expect 2 "weights that miss chunks are a usage error" distribute -d PUT -x chunks -c sinks.json 4 8
+expect 2 "fewer weights than sinks are a usage error" distribute -d PUT -x chunks -c sinks.json 16
+expect 2 "more weights than sinks are a usage error" distribute -d PUT -x chunks -c sinks.json 8 8 8
+expect 0 "weights above nchunks keep copies on several sinks" distribute -d PUT -x chunks -c sinks.json 16 16
 rm -rf sink2
 expect 1 "PUT to a missing sink directory fails" distribute -d PUT -x chunks -c sinks.json 8 8
 echo '{ "sinks": [ { "type": "FTP", "name": "x" } ] }' > bad.json
