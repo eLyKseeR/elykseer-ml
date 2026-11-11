@@ -93,6 +93,13 @@ Variable this : processor.
 
 Definition block_sz := 32768.
 
+Definition read_block (fptr : Cstdio.fptr) (fb : blockinformation) : option BufferPlain.buffer_t :=
+    match Cstdio.fread fptr fb.(blocksize) with
+    | None => None
+    (* a short read means the file shrank since its blocks were planned *)
+    | Some (nread, b) => if (nread =? fb.(blocksize))%N then Some (BufferPlain.from_buffer b) else None
+    end.
+
 Local Program Fixpoint rec_file_backup_inner (tgtfbs : list blockinformation) (this : processor) (fhash : string) (fptr : Cstdio.fptr) : option processor :=
     match tgtfbs with
     | nil => Some this
@@ -107,12 +114,11 @@ Local Program Fixpoint rec_file_backup_inner (tgtfbs : list blockinformation) (t
         (fun _ => None)
         (Tracer.info) (None) (* no message for: Some _ *)
         (fun fptr' =>
-            Tracer.optionalTrace this.(config).(trace) (Cstdio.fread fptr fb.(blocksize))
-            (Tracer.warning) (Some ("failed to fread from file: " ++ fhash)%string)
+            Tracer.optionalTrace this.(config).(trace) (read_block fptr fb)
+            (Tracer.warning) (Some ("failed to read block (file changed during backup?) of file: " ++ fhash)%string)
             (fun _ => None)
             (Tracer.info) (None) (* no message for: Some _ *)
-            (fun '(nread, b) =>
-                    let b' := BufferPlain.from_buffer b in
+            (fun b' =>
                     (* compare for deduplication 2 *)
                     let found := if (fb.(bchecksum) =? "")
                         then false
@@ -149,7 +155,7 @@ Local Program Definition open_file_backup (fi : fileinformation) (tgtfbs : list 
     | Some fptr =>
         Tracer.optionalTrace this.(config).(trace) (rec_file_backup_inner tgtfbs this fi.(fhash) fptr)
           (Tracer.warning) (Some ("block backup failed of file: " ++ fi.(fname))%string)
-          (fun _ => None)
+          (fun _ => match Cstdio.fclose fptr with | Some _ => None | None => None end)
           (Tracer.info) (Some ("block backup succeeded of file: " ++ fi.(fname))%string)
           (fun proc' => match Cstdio.fclose fptr with
             | None => Some proc'

@@ -159,10 +159,27 @@ let test_nchunks_spec () =
 
 (* Runners *)
 
+(* Processor.read_block: a file that shrank since its blocks were planned
+   must not be stored as a full block *)
+let test_read_block () =
+  let fn = Filename.temp_file "lxr_read_block" ".bin" in
+  Out_channel.with_open_bin fn (fun oc -> output_string oc "0123456789");
+  let read sz =
+    match Cstdio.fopen fn Cstdio.read_mode with
+    | None -> Alcotest.fail "fopen"
+    | Some fptr ->
+      let r = Processor.read_block fptr (block 0 sz) in
+      ignore (Cstdio.fclose fptr);
+      Option.map (fun b -> Conversion.n2i (Cstdio.BufferPlain.buffer_len b)) r in
+  Alcotest.(check (option int)) "complete block" (Some 10) (read 10);
+  Alcotest.(check (option int)) "short read" None (read 100);
+  Sys.remove fn
+
 let test =
   let open Alcotest in
   "LXR Utils",
   [
+    test_case "read_block short read" `Quick test_read_block;
     test_case "consolidate files" `Quick test_consolidate_files;
     test_case "fsutils" `Quick test_fsutils;
     test_case "sink configuration" `Quick test_sinkconfig;

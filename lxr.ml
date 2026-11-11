@@ -1764,7 +1764,11 @@ module Assembly =
                   then Some (Cstdio.BufferEncrypted.from_buffer b)
                   else None
                 | None -> None)
-             | None -> None)
+             | None ->
+               let filtered_var1 = Cstdio.fclose fptr0 in
+               (match filtered_var1 with
+                | Some _ -> None
+                | None -> None))
           | None -> None)
     else None
 
@@ -1831,13 +1835,15 @@ module Assembly =
                          | Some cnt -> cnt
                          | None -> N0)
                       in
-                      let filtered_var0 = Cstdio.fflush fptr0 in
+                      let res' =
+                        let filtered_var0 = Cstdio.fflush fptr0 in
+                        (match filtered_var0 with
+                         | Some _ -> res
+                         | None -> N0)
+                      in
+                      let filtered_var0 = Cstdio.fclose fptr0 in
                       (match filtered_var0 with
-                       | Some fptr2 ->
-                         let filtered_var1 = Cstdio.fclose fptr2 in
-                         (match filtered_var1 with
-                          | Some _ -> res
-                          | None -> N0)
+                       | Some _ -> res'
                        | None -> N0)
                  else let filtered_var0 = Cstdio.fclose fptr0 in
                       (match filtered_var0 with
@@ -3364,6 +3370,19 @@ module Processor =
     Npos (XO (XO (XO (XO (XO (XO (XO (XO (XO (XO (XO (XO (XO (XO (XO
       XH)))))))))))))))
 
+  (** val read_block :
+      Cstdio.fptr -> Assembly.blockinformation -> Cstdio.BufferPlain.buffer_t
+      option **)
+
+  let read_block fptr0 fb =
+    match Cstdio.fread fptr0 fb.Assembly.blocksize with
+    | Some p ->
+      let (nread, b) = p in
+      if N.eqb nread fb.Assembly.blocksize
+      then Some (Cstdio.BufferPlain.from_buffer b)
+      else None
+    | None -> None
+
   (** val rec_file_backup_inner :
       Assembly.blockinformation list -> processor -> string -> Cstdio.fptr ->
       processor option **)
@@ -3377,11 +3396,10 @@ module Processor =
         ((^) "failed to fseek in file: " fhash0)) (fun _ -> None)
         Tracer.Coq_info None (fun fptr' ->
         Tracer.optionalTrace this0.config.Configuration.trace
-          (Cstdio.fread fptr0 fb.Assembly.blocksize) Tracer.Coq_warning (Some
-          ((^) "failed to fread from file: " fhash0)) (fun _ -> None)
-          Tracer.Coq_info None (fun pat ->
-          let (_, b) = pat in
-          let b' = Cstdio.BufferPlain.from_buffer b in
+          (read_block fptr0 fb) Tracer.Coq_warning (Some
+          ((^) "failed to read block (file changed during backup?) of file: "
+            fhash0))
+          (fun _ -> None) Tracer.Coq_info None (fun b' ->
           let found =
             if (=) fb.Assembly.bchecksum ""
             then false
@@ -3420,7 +3438,12 @@ module Processor =
          (rec_file_backup_inner tgtfbs this0 fi.Filesupport.fhash fptr0)
          Tracer.Coq_warning (Some
          ((^) "block backup failed of file: " fi.Filesupport.fname))
-         (fun _ -> None) Tracer.Coq_info (Some
+         (fun _ ->
+         let filtered_var0 = Cstdio.fclose fptr0 in
+         (match filtered_var0 with
+          | Some _ -> None
+          | None -> None))
+         Tracer.Coq_info (Some
          ((^) "block backup succeeded of file: " fi.Filesupport.fname))
          (fun proc' ->
          let filtered_var0 = Cstdio.fclose fptr0 in

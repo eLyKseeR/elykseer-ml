@@ -1599,6 +1599,10 @@ module Processor :
 
   val block_sz : n
 
+  val read_block :
+    Cstdio.fptr -> Assembly.blockinformation -> Cstdio.BufferPlain.buffer_t
+    option
+
   val rec_file_backup_inner :
     Assembly.blockinformation list -> processor -> string -> Cstdio.fptr ->
     processor option
