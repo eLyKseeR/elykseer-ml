@@ -53,7 +53,7 @@ lxr_restore
 
 ```sh
 mkdir -p restored
-lxr_restore -v -x ${ELYKSEER_chunks} -d ${ELYKSEER_db} -n 16 -o restored -i $MYID test1M test8M test4M
+lxr_restore -v -x ${ELYKSEER_chunks} -d ${ELYKSEER_db} -o restored -i $MYID test1M test8M test4M
 ```
 
 test the restored files:
@@ -65,7 +65,7 @@ test the restored files:
 verify all files of the identifier without keeping them (restores into a temporary directory and compares the checksums):
 
 ```sh
-lxr_restore --verify -x ${ELYKSEER_chunks} -d ${ELYKSEER_db} -n 16 -i $MYID
+lxr_restore --verify -x ${ELYKSEER_chunks} -d ${ELYKSEER_db} -i $MYID
 ```
 
 
@@ -165,6 +165,6 @@ and get them back into an empty chunk directory, then restore from there:
 ```sh
 lxr_distribute -d GET -n 16 -x ${PWD}/chunks.copy -i $MYID -a $AID -c sinks-fs.json 8 8
 mkdir -p restored.copy
-lxr_restore -x ${PWD}/chunks.copy -d ${ELYKSEER_db} -n 16 -o restored.copy -i $MYID test1M
+lxr_restore -x ${PWD}/chunks.copy -d ${ELYKSEER_db} -o restored.copy -i $MYID test1M
 cmp test1M restored.copy/test1M
 ```

@@ -11,11 +11,10 @@ let arg_files = ref []
 let arg_dbpath = ref ""
 let arg_chunkpath = ref ""
 let arg_outpath = ref (Filename.get_temp_dir_name ())
-let arg_nchunks = ref 16
 let arg_myid = ref Cli.default_myid
 let arg_verify = ref false
 
-let usage_msg = "lxr_restore -x chunkpath -d dbpath [-o outpath] [-v] [-n nchunks] [-i myid] <file1> [<file2>] ...\n       lxr_restore --verify -x chunkpath -d dbpath [-v] [-n nchunks] [-i myid] [<file1> ...]"
+let usage_msg = "lxr_restore -x chunkpath -d dbpath [-o outpath] [-v] [-i myid] <file1> [<file2>] ...\n       lxr_restore --verify -x chunkpath -d dbpath [-v] [-i myid] [<file1> ...]"
 
 let argspec =
   [
@@ -23,7 +22,7 @@ let argspec =
     ("-x", Arg.Set_string arg_chunkpath, "sets path for encrypted chunks");
     ("-o", Arg.Set_string arg_outpath, "sets output path for restored files (default: temp directory)");
     ("-d", Arg.Set_string arg_dbpath, "sets database path");
-    ("-n", Cli.nchunks_spec arg_nchunks, "sets number of chunks (16-256) per assembly");
+    ("-n", Arg.Int (fun _ -> prerr_endline "lxr_restore: parameter -n is obsolete and ignored, the number of chunks is read from the key information"), "obsolete, ignored");
     ("-i", Arg.Set_string arg_myid, "sets own identifier");
     ("--verify", Arg.Set arg_verify, "restores into a temporary directory, compares each file with its checksum from the meta data, and removes it; without file names: all files of the identifier");
   ]
@@ -137,14 +136,14 @@ let main () = Arg.parse argspec anon_args_fun usage_msg;
         Cli.require argspec usage_msg [("-x", !arg_chunkpath); ("-d", !arg_dbpath)];
         Cli.require_db !arg_dbpath;
         Cli.warn_default_myid !arg_myid end in
-    let nchunks = Nchunks.from_int !arg_nchunks in
     if (!arg_verify || List.length !arg_files > 0)
        && (!arg_verify || exists_output_dir !arg_outpath)
     then
       let myid = !arg_myid in
       let tracer = if !arg_verbose then Tracer.stdoutTracerDebug else Tracer.stdoutTracerWarning in
       let conf : configuration = {
-                    config_nchunks = nchunks;
+                    (* restore reads the number of chunks from the key information *)
+                    config_nchunks = Nchunks.from_int Cli.min_nchunks;
                     path_chunks = !arg_chunkpath;
                     path_db     = !arg_dbpath;
                     my_id       = myid;

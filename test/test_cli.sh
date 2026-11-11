@@ -34,7 +34,7 @@ check() {
 }
 
 backup()  { "${BIN}/lxr_backup.exe" -x chunks -d db -n 16 -i "${MYID}" "$@"; }
-restore() { "${BIN}/lxr_restore.exe" -x chunks -d db -n 16 -i "${MYID}" "$@"; }
+restore() { "${BIN}/lxr_restore.exe" -x chunks -d db -i "${MYID}" "$@"; }
 aid_of()  { "${BIN}/lxr_relfiles.exe" -d db -i "${MYID}" "$1" | sed -n 2p | cut -d, -f6 | tr -d '"'; }
 chunks_of() { find chunks -name '*.lxr' -newer "$1" | sort; }
 
@@ -60,9 +60,9 @@ check "restored files are identical" cmp -s a.bin o1/a.bin
 check "restored files are identical" cmp -s b.bin o1/b.bin
 mkdir -p o2
 expect 1 "restore with a different identifier finds no meta data" \
-  "${BIN}/lxr_restore.exe" -x chunks -d db -n 16 -i other -o o2 a.bin
+  "${BIN}/lxr_restore.exe" -x chunks -d db -i other -o o2 a.bin
 expect 1 "restore of an existing file fails" restore -o o1 a.bin
-expect 2 "restore from a missing database" "${BIN}/lxr_restore.exe" -x chunks -d nodb -n 16 -i "${MYID}" -o o2 a.bin
+expect 2 "restore from a missing database" "${BIN}/lxr_restore.exe" -x chunks -d nodb -i "${MYID}" -o o2 a.bin
 check "no database is created" test ! -e nodb
 
 # c.bin lives alone in the last assembly (written after "stamp")
@@ -81,7 +81,7 @@ cp saved.lxr "${FIRST_C}"
 expect 0 "restore after repairing the chunk" restore -o o3 c.bin
 check "repaired restore is identical" cmp -s c.bin o3/c.bin
 expect 0 "verify all files" restore --verify
-grep -q "verified 3 of 3 files" <("${BIN}/lxr_restore.exe" -v --verify -x chunks -d db -n 16 -i "${MYID}") ; check "verify covers all 3 files" test $? -eq 0
+grep -q "verified 3 of 3 files" <("${BIN}/lxr_restore.exe" -v --verify -x chunks -d db -i "${MYID}") ; check "verify covers all 3 files" test $? -eq 0
 
 echo "meta data errors"
 if [ "$(id -u)" -ne 0 ]; then
@@ -170,6 +170,8 @@ expect 0 "backup grown file with -n 32" "${BIN}/lxr_backup.exe" -x chunks.mix -d
 mkdir -p omix
 expect 0 "restore of mixed -n assemblies without -n" "${BIN}/lxr_restore.exe" -x chunks.mix -d db.mix -i "${MYID}" -o omix mix.bin
 check "mixed -n restore is identical" cmp -s mix.bin omix/mix.bin
+grep -q "obsolete" <("${BIN}/lxr_restore.exe" --verify -x chunks.mix -d db.mix -n 32 -i "${MYID}" mix.bin 2>&1); check "restore warns that -n is obsolete" test $? -eq 0
+expect 0 "restore still accepts the obsolete -n" "${BIN}/lxr_restore.exe" --verify -x chunks.mix -d db.mix -n 32 -i "${MYID}" mix.bin
 
 # a missing key fails only the files that need it
 if command -v git > /dev/null; then
@@ -178,9 +180,12 @@ if command -v git > /dev/null; then
   "${BIN}/lxr_backup.exe" -x chunks.key -d db.key -n 16 -i "${MYID}" k1.bin > /dev/null 2>&1
   "${BIN}/lxr_backup.exe" -x chunks.key -d db.key -n 16 -i "${MYID}" k2.bin > /dev/null 2>&1
   KAID=$("${BIN}/lxr_relfiles.exe" -d db.key -i "${MYID}" k1.bin | sed -n 2p | cut -d, -f6 | tr -d '"')
-  (export GIT_INDEX_FILE="${WORK}/key.idx"; G="git --git-dir=db.key/.git"
-   $G read-tree main && $G rm -q --cached -r "${MYID}/relkeys/${KAID:4:2}/${KAID}" \
-   && $G update-ref refs/heads/main "$($G commit-tree "$($G write-tree)" -p main -m "drop key")")
+  # CI has no git identity configured
+  (export GIT_INDEX_FILE="${WORK}/key.idx" GIT_AUTHOR_NAME=test GIT_AUTHOR_EMAIL=test@localhost \
+          GIT_COMMITTER_NAME=test GIT_COMMITTER_EMAIL=test@localhost; G="git --git-dir=db.key/.git"
+   set -e; $G read-tree main; $G rm -q --cached -r "${MYID}/relkeys/${KAID:4:2}/${KAID}"
+   $G update-ref refs/heads/main "$($G commit-tree "$($G write-tree)" -p main -m "drop key")") > /dev/null 2>&1
+  check "key removed from the database" test $? -eq 0
   mkdir -p okey
   expect 1 "restore with a missing key fails without crashing" "${BIN}/lxr_restore.exe" -x chunks.key -d db.key -i "${MYID}" -o okey k1.bin k2.bin
   check "file with a known key is still restored" cmp -s k2.bin okey/k2.bin
