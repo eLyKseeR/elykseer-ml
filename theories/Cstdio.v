@@ -134,9 +134,4 @@ Axiom aead_wrong_iv : forall c aad iv iv' pw,
 Definition decrypt (bin : BufferEncrypted.buffer_t) (aad : string) (iv : string) (pw : string) : option (N * BufferPlain.buffer_t) :=
   cpp_decrypt_buffer bin aad iv pw.
 
-Axiom cpp_ranbuf128 : unit -> cstdio_buffer.
-Program Definition ranbuf128 (_ : unit) : BufferPlain.buffer_t :=
-  let rb := cpp_ranbuf128 tt in
-  BufferPlain.from_buffer rb.
-
 End Cstdio.

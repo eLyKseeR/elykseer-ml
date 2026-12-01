@@ -8,6 +8,9 @@
   striped index `(pos mod nch) * chunksize + pos / nch` (`incremental_eq_stripe`)
 - CheckApos: prove the striped index is a bijection on `[0, nch * chunksize)` (`stripe_range`,
   `unstripe_stripe`, `stripe_unstripe`, `stripe_injective`)
+- format: no random header in new assemblies, data starts at apos 0 (leftover from AES-CBC; with
+  AES-256-GCM and a fresh key/nonce per assembly it added nothing). Existing assemblies restore
+  unchanged since each block stores its own `blockapos`.
 
 ## [0.10.3] - 2026-11-12
 

@@ -257,7 +257,6 @@ Extract Constant cpp_decrypt_buffer => "fun b saad siv spk -> if String.length s
 
 Extract Constant cpp_mk_key256 => "fun () -> Elykseer_crypto.Key256.mk () |> Elykseer_crypto.Key256.to_hex".
 Extract Constant cpp_mk_key128 => "fun () -> Elykseer_crypto.Key128.mk () |> Elykseer_crypto.Key128.to_hex".
-Extract Constant cpp_ranbuf128 => "fun () -> Elykseer_base.Helper.ranbuf128 ()".
 
 Extract Constant assembly_add_content => (* BufferPlain.buffer_t -> N -> N -> AssemblyPlainWritable.B -> N. *)
    "

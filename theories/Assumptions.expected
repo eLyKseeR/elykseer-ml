@@ -35,10 +35,7 @@
   Axioms: Cstdio.Cstdio.BufferPlain.buffer_create
   Axioms: Cstdio.Cstdio.BufferPlain.buffer_t
   Axioms: Cstdio.Cstdio.BufferPlain.calc_checksum
-  Axioms: Cstdio.Cstdio.BufferPlain.copy_sz_pos
-  Axioms: Cstdio.Cstdio.BufferPlain.from_buffer
   Axioms: Cstdio.Cstdio.cpp_decrypt_buffer
-  Axioms: Cstdio.Cstdio.cpp_ranbuf128
   Axioms: Cstdio.Cstdio.cstdio_buffer
   Axioms: Cstdio.Cstdio.fclose
   Axioms: Cstdio.Cstdio.fopen
@@ -63,11 +60,7 @@
   Axioms: Cstdio.Cstdio.BufferPlain.buffer_len
   Axioms: Cstdio.Cstdio.BufferPlain.buffer_t
   Axioms: Cstdio.Cstdio.BufferPlain.calc_checksum
-  Axioms: Cstdio.Cstdio.BufferPlain.copy_sz_pos
-  Axioms: Cstdio.Cstdio.BufferPlain.from_buffer
   Axioms: Cstdio.Cstdio.cpp_encrypt_buffer
-  Axioms: Cstdio.Cstdio.cpp_ranbuf128
-  Axioms: Cstdio.Cstdio.cstdio_buffer
   Axioms: Cstdio.Cstdio.fclose
   Axioms: Cstdio.Cstdio.fflush
   Axioms: Cstdio.Cstdio.fopen
@@ -193,11 +186,7 @@
   Axioms: Cstdio.Cstdio.BufferPlain.buffer_len
   Axioms: Cstdio.Cstdio.BufferPlain.buffer_t
   Axioms: Cstdio.Cstdio.BufferPlain.calc_checksum
-  Axioms: Cstdio.Cstdio.BufferPlain.copy_sz_pos
-  Axioms: Cstdio.Cstdio.BufferPlain.from_buffer
   Axioms: Cstdio.Cstdio.cpp_encrypt_buffer
-  Axioms: Cstdio.Cstdio.cpp_ranbuf128
-  Axioms: Cstdio.Cstdio.cstdio_buffer
   Axioms: Cstdio.Cstdio.fclose
   Axioms: Cstdio.Cstdio.fflush
   Axioms: Cstdio.Cstdio.fopen
@@ -241,10 +230,6 @@
 == LXR.Processor.Processor.prepare_processor
   Axioms: Cstdio.Cstdio.BufferPlain.buffer_create
   Axioms: Cstdio.Cstdio.BufferPlain.buffer_t
-  Axioms: Cstdio.Cstdio.BufferPlain.copy_sz_pos
-  Axioms: Cstdio.Cstdio.BufferPlain.from_buffer
-  Axioms: Cstdio.Cstdio.cpp_ranbuf128
-  Axioms: Cstdio.Cstdio.cstdio_buffer
   Axioms: Utilities.Utilities.rnd256
 == LXR.Processor.Processor.file_backup
   Axioms: Conversion.Conversion.i2s
@@ -258,10 +243,8 @@
   Axioms: Cstdio.Cstdio.BufferPlain.buffer_len
   Axioms: Cstdio.Cstdio.BufferPlain.buffer_t
   Axioms: Cstdio.Cstdio.BufferPlain.calc_checksum
-  Axioms: Cstdio.Cstdio.BufferPlain.copy_sz_pos
   Axioms: Cstdio.Cstdio.BufferPlain.from_buffer
   Axioms: Cstdio.Cstdio.cpp_encrypt_buffer
-  Axioms: Cstdio.Cstdio.cpp_ranbuf128
   Axioms: Cstdio.Cstdio.cstdio_buffer
   Axioms: Cstdio.Cstdio.fclose
   Axioms: Cstdio.Cstdio.fflush
@@ -339,11 +322,7 @@
   Axioms: Cstdio.Cstdio.BufferPlain.buffer_create
   Axioms: Cstdio.Cstdio.BufferPlain.buffer_len
   Axioms: Cstdio.Cstdio.BufferPlain.buffer_t
-  Axioms: Cstdio.Cstdio.BufferPlain.copy_sz_pos
-  Axioms: Cstdio.Cstdio.BufferPlain.from_buffer
   Axioms: Cstdio.Cstdio.cpp_encrypt_buffer
-  Axioms: Cstdio.Cstdio.cpp_ranbuf128
-  Axioms: Cstdio.Cstdio.cstdio_buffer
   Axioms: Cstdio.Cstdio.fclose
   Axioms: Cstdio.Cstdio.fflush
   Axioms: Cstdio.Cstdio.fopen
@@ -392,12 +371,10 @@
   Axioms: Cstdio.Cstdio.BufferPlain.buffer_len
   Axioms: Cstdio.Cstdio.BufferPlain.buffer_t
   Axioms: Cstdio.Cstdio.BufferPlain.calc_checksum
-  Axioms: Cstdio.Cstdio.BufferPlain.copy_sz_pos
   Axioms: Cstdio.Cstdio.BufferPlain.from_buffer
   Axioms: Cstdio.Cstdio.BufferPlain.to_buffer
   Axioms: Cstdio.Cstdio.cpp_decrypt_buffer
   Axioms: Cstdio.Cstdio.cpp_encrypt_buffer
-  Axioms: Cstdio.Cstdio.cpp_ranbuf128
   Axioms: Cstdio.Cstdio.cstdio_buffer
   Axioms: Cstdio.Cstdio.fclose
   Axioms: Cstdio.Cstdio.fflush

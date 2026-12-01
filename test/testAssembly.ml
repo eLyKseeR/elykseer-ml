@@ -151,13 +151,13 @@ let test_restore_wrong_checksum () =
     Alcotest.(check bool) "block with wrong checksum is not restored" true
       (Option.is_none (L.Assembly.restore bd bi'))
 
-(* random header: nchunks - tag_len bytes, at most 128; nchunks >= 145 overflowed before *)
-let test_header_size () =
-  List.iter (fun (n, expected) ->
+(* no random header: a fresh writable assembly starts at apos 0 *)
+let test_fresh_apos_zero () =
+  List.iter (fun n ->
       let c = { (gcm_config ()) with L.Configuration.config_nchunks = L.Nchunks.from_int n } in
       let a, _ = L.Assembly.AssemblyPlainWritable.create c in
-      Alcotest.(check int) (Printf.sprintf "header for %d chunks" n) expected (L.Conversion.n2i (L.Assembly.apos a)))
-    [(16, 0); (32, 16); (144, 128); (145, 128); (256, 128)]
+      Alcotest.(check int) (Printf.sprintf "apos for %d chunks" n) 0 (L.Conversion.n2i (L.Assembly.apos a)))
+    [16; 32; 145; 256]
 
 (* fill an assembly through EnvironmentWritable.backup until it is finalised,
    then every block must restore; with 1001-byte blocks the last block
@@ -238,7 +238,7 @@ let test =
   [
     test_case "add content" `Quick test_add_content;
     test_case "add content error" `Quick test_add_content_error;
-    test_case "header size" `Quick test_header_size;
+    test_case "fresh apos is 0" `Quick test_fresh_apos_zero;
     test_case "gcm roundtrip" `Quick test_gcm_roundtrip;
     test_case "gcm encrypted size" `Quick test_gcm_size;
     test_case "gcm wrong key" `Quick test_gcm_wrong_key;

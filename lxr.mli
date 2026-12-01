@@ -339,10 +339,6 @@ module Cstdio :
   val decrypt :
     BufferEncrypted.buffer_t -> string -> string -> string ->
     (n * BufferPlain.buffer_t) option
-
-  val cpp_ranbuf128 : unit -> cstdio_buffer
-
-  val ranbuf128 : unit -> BufferPlain.buffer_t
  end
 
 module Tracer :

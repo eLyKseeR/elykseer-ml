@@ -26,8 +26,7 @@ Logical layout:
 
 | logical range | content |
 |---|---|
-| `[0, h)` | random header, h = min(n − 16, 128) bytes (0 for n = 16) |
-| `[h, apos)` | blocks, in the order they were backed up |
+| `[0, apos)` | blocks, in the order they were backed up |
 | up to `n·262144 − 16·n` | capacity for data |
 | last `16·n` bytes | reserved: their last row holds the GCM tag (see below) |
 
@@ -39,6 +38,8 @@ Physical layout:
 | last 16 bytes (end of the last chunk) | GCM authentication tag |
 
 Note: up to version 0.10.0 only 16 logical bytes were reserved. Data in the last rows of an assembly could then share physical positions with the tag and was overwritten on encryption; such blocks fail their checksum on restore. Fixed in 0.10.1.
+
+Note: up to version 0.10.3 a writable assembly started with random bytes at the physical positions `[0, h)`, h = min(n − 16, 128), and data at logical position h. Readers locate every block by its stored `blockapos`, so these assemblies restore unchanged.
 
 ## Encryption
 

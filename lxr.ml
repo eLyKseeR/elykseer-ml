@@ -1126,15 +1126,6 @@ module Cstdio =
 
   let decrypt =
     cpp_decrypt_buffer
-
-  (** val cpp_ranbuf128 : unit -> cstdio_buffer **)
-
-  let cpp_ranbuf128 = fun () -> Elykseer_base.Helper.ranbuf128 ()
-
-  (** val ranbuf128 : unit -> BufferPlain.buffer_t **)
-
-  let ranbuf128 _ =
-    let rb = cpp_ranbuf128 () in BufferPlain.from_buffer rb
  end
 
 module Tracer =
@@ -1784,14 +1775,7 @@ module Assembly =
         Cstdio.BufferPlain.buffer_create
           (N.mul chunksize_N (Nchunks.to_N chunks))
       in
-      let rb = Cstdio.ranbuf128 () in
-      let nb =
-        Cstdio.BufferPlain.copy_sz_pos rb N0
-          (N.min (N.sub (Nchunks.to_N chunks) Cstdio.tag_len) (Npos (XO (XO
-            (XO (XO (XO (XO (XO XH)))))))))
-          b N0
-      in
-      ({ nchunks = chunks; aid = (mkaid c); apos = nb }, b)
+      ({ nchunks = chunks; aid = (mkaid c); apos = N0 }, b)
    end
 
   module AssemblyEncrypted =
