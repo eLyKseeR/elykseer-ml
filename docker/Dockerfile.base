@@ -11,6 +11,10 @@
 #   docker buildx imagetools inspect debian:trixie-YYYYMMDD
 FROM debian:trixie-20261104@sha256:9c6e381421d0f48d1b8133e573f33c185ee16cbf505eda9c4a8a4791b25ea8a6
 
+LABEL org.opencontainers.image.source=https://github.com/eLyKseeR/elykseer-ml
+LABEL org.opencontainers.image.description="OCaml + Rocq toolchain base for building eLyKseeR"
+LABEL org.opencontainers.image.licenses=GPL-3.0-or-later
+
 ARG OCAML_VERSION=5.2.1
 ARG COQ_VERSION=9.0.0
 # third-party sources pinned to commits (DEP-1); update deliberately

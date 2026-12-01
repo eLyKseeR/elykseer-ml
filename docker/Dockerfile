@@ -3,9 +3,11 @@
 #   docker buildx build --build-arg BASE_VERSION=3 --build-context elykseer-ml-git=../.git -t codieplusplus/elykseer-ml:latest .
 # the base image comes from Dockerfile.base
 
+# bump BASE_VERSION when Dockerfile.base changes; CI builds ghcr.io/<repo>-base:<BASE_VERSION> if missing
 ARG BASE_VERSION=3
+ARG BASE_IMAGE=codieplusplus/elykseer-ml:base_${BASE_VERSION}
 
-FROM codieplusplus/elykseer-ml:base_${BASE_VERSION} AS build-env
+FROM ${BASE_IMAGE} AS build-env
 
 # third-party sources pinned to commits (DEP-1); update deliberately
 # v0.3.7
