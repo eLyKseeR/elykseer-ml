@@ -45,8 +45,7 @@ jobs:
     runs-on: docker
     container:
       # keep the tag in sync with ARG BASE_VERSION in docker/Dockerfile
-      image: ghcr.io/elykseer/elykseer-ml-base:4
-      #image: codieplusplus/elykseer-ml:v0.10.3-1
+      image: ghcr.io/elykseer/elykseer-ml-base:5
     timeout-minutes: 45
     steps:
       - name: Checkout

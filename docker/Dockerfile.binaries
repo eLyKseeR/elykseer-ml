@@ -1,7 +1,7 @@
-# DOCKER_BUILDKIT=1 docker build -f Dockerfile.binaries --build-arg FROM_VERSION=v0.10.3 -t codieplusplus/elykseer-ml-binaries:arm64 .
+# DOCKER_BUILDKIT=1 docker build -f Dockerfile.binaries --build-arg FROM_VERSION=v0.10.4 -t codieplusplus/elykseer-ml-binaries:arm64 .
 
 # build from a released image, not from a moving tag
-ARG FROM_VERSION=v0.10.3
+ARG FROM_VERSION=v0.10.4
 
 FROM codieplusplus/elykseer-ml:${FROM_VERSION} AS build-env
 

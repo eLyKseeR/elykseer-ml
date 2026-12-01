@@ -13,7 +13,7 @@ on:
   workflow_call:
     outputs:
       image:
-        description: "base image reference, e.g. ghcr.io/elykseer/elykseer-ml-base:4"
+        description: "base image reference, e.g. ghcr.io/elykseer/elykseer-ml-base:5"
         value: ${{ jobs.check.outputs.image }}
   workflow_dispatch:
 

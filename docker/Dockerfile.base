@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1
 # OCaml + Rocq toolchain base image; rebuild only when upgrading.
 # run from within docker/:
-#   VERSION=4
+#   VERSION=5
 #   docker buildx build -f Dockerfile.base --platform linux/amd64,linux/arm64 \
 #     --build-context ext=../ext \
 #     -t codieplusplus/elykseer-ml:base_${VERSION} --push .
@@ -28,7 +28,7 @@ ARG ML_CPP_FILESYSTEM_COMMIT=b3e2039ee7018070c8175aa5490b427077167b82
 # v2.2.0
 ARG ELYKSEER_CRYPTO_COMMIT=a58a3d4a4adb2605aff78d0ad080a75c6ca11c02
 
-RUN apt update && apt upgrade -y && apt install -y opam bash git binutils texinfo automake autoconf less vim cmake ninja-build clang clang-tools gcc g++ gettext sed curl pandoc pkg-config cppcheck libdigest-sha3-perl libgmp-dev libffi-dev libcurl4-gnutls-dev time
+RUN apt update && apt upgrade -y && apt install -y opam bash git binutils jq texinfo automake autoconf less vim cmake ninja-build clang clang-tools gcc g++ gettext sed curl pandoc pkg-config cppcheck libdigest-sha3-perl libgmp-dev libffi-dev libcurl4-gnutls-dev nodejs time
 
 RUN addgroup --gid 1000 coq && adduser --disabled-password --uid 1000 --gid 1000 coq
 
