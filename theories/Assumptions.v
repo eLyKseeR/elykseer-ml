@@ -35,6 +35,22 @@ Locate CheckApos.CheckApos.idx2apos32_fits_32bit.
 Print Assumptions CheckApos.CheckApos.idx2apos32_fits_32bit.
 Locate CheckApos.CheckApos.nchunks_idempotent.
 Print Assumptions CheckApos.CheckApos.nchunks_idempotent.
+Locate CheckApos.CheckApos.step_spec.
+Print Assumptions CheckApos.CheckApos.step_spec.
+Locate CheckApos.CheckApos.iter_step.
+Print Assumptions CheckApos.CheckApos.iter_step.
+Locate CheckApos.CheckApos.incremental_eq_stripe.
+Print Assumptions CheckApos.CheckApos.incremental_eq_stripe.
+Locate CheckApos.CheckApos.stripe_range.
+Print Assumptions CheckApos.CheckApos.stripe_range.
+Locate CheckApos.CheckApos.unstripe_range.
+Print Assumptions CheckApos.CheckApos.unstripe_range.
+Locate CheckApos.CheckApos.unstripe_stripe.
+Print Assumptions CheckApos.CheckApos.unstripe_stripe.
+Locate CheckApos.CheckApos.stripe_unstripe.
+Print Assumptions CheckApos.CheckApos.stripe_unstripe.
+Locate CheckApos.CheckApos.stripe_injective.
+Print Assumptions CheckApos.CheckApos.stripe_injective.
 Locate AssemblyCache.emptyread_id.
 Print Assumptions AssemblyCache.emptyread_id.
 Locate AssemblyCache.emptywrite_id.

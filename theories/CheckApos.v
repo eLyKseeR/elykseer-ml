@@ -572,4 +572,138 @@ Qed.
 
 End Non_Local_Assembly.
 
+Section Striped_Assembly.
+
+(** The production layout (elykseer-base/assembly.cxx: cpp_add_content, cpp_get_content):
+    logical position pos lives in chunk (pos mod nch) at offset (pos / nch). *)
+Definition stripe (nch pos : N) : N := (pos mod nch) * Assembly.chunksize_N + pos / nch.
+
+(** inverse: linear byte lin sits in chunk (lin / C) at offset (lin mod C) *)
+Definition unstripe (nch lin : N) : N := nch * (lin mod Assembly.chunksize_N) + lin / Assembly.chunksize_N.
+
+(** one iteration of the C++ loop: if (++cnum == nchunks) { cnum = 0; cidx++; } *)
+Definition step (nch : N) (s : N * N) : N * N :=
+  let (cnum, cidx) := s in
+  if N.eqb (cnum + 1) nch then (0, cidx + 1) else (cnum + 1, cidx).
+
+Lemma chunksize_pos : 0 < Assembly.chunksize_N.
+Proof. pose proof chunksize_m1_pos. lia. Qed.
+
+(** one step of the loop moves the split (cnum, cidx) of pos to the split of pos + 1 *)
+Lemma step_spec : forall nch pos,
+  0 < nch ->
+  step nch (pos mod nch, pos / nch) = ((pos + 1) mod nch, (pos + 1) / nch).
+Proof.
+  intros nch pos Hn. unfold step.
+  assert (Hr: pos mod nch < nch) by (apply N.mod_lt; lia).
+  pose proof (N.div_mod pos nch ltac:(lia)) as Hd.
+  destruct (N.eqb_spec (pos mod nch + 1) nch) as [Heq | Hne].
+  - f_equal.
+    + apply N.mod_unique with (q := pos / nch + 1); nia.
+    + apply N.div_unique with (r := 0); nia.
+  - f_equal.
+    + apply N.mod_unique with (q := pos / nch); lia.
+    + apply N.div_unique with (r := pos mod nch + 1); lia.
+Qed.
+
+Lemma iter_step : forall nch pos k,
+  0 < nch ->
+  Nat.iter k (step nch) (pos mod nch, pos / nch) =
+  ((pos + N.of_nat k) mod nch, (pos + N.of_nat k) / nch).
+Proof.
+  intros nch pos k Hn. induction k as [| k IH].
+  - simpl. rewrite N.add_0_r. reflexivity.
+  - change (Nat.iter (S k) (step nch) ?x) with (step nch (Nat.iter k (step nch) x)).
+    rewrite IH, step_spec by exact Hn.
+    replace (pos + N.of_nat (S k)) with (pos + N.of_nat k + 1) by lia.
+    reflexivity.
+Qed.
+
+(** Equivalence: the k-th byte touched by the incremental C++ loop starting at pos
+    is the closed-form address of logical position pos + k. *)
+Theorem incremental_eq_stripe : forall nch pos k,
+  0 < nch ->
+  let '(cnum, cidx) := Nat.iter k (step nch) (pos mod nch, pos / nch) in
+  cnum * Assembly.chunksize_N + cidx = stripe nch (pos + N.of_nat k).
+Proof.
+  intros nch pos k Hn. rewrite iter_step by exact Hn. reflexivity.
+Qed.
+
+(* positions 15, 16, 17, 18 with 17 chunks: the third step wraps to chunk 0, next row *)
+Example step_wraps :
+  Nat.iter 3 (step 17) (15 mod 17, 15 / 17) = (1, 1) /\ stripe 17 18 = 1 * Assembly.chunksize_N + 1.
+Proof. split; reflexivity. Qed.
+
+(** Bijectivity of stripe on [0, nch * C) *)
+Theorem stripe_range : forall nch pos,
+  0 < nch -> pos < nch * Assembly.chunksize_N ->
+  stripe nch pos < nch * Assembly.chunksize_N.
+Proof.
+  intros nch pos Hn Hp. unfold stripe.
+  pose proof chunksize_pos as HC.
+  set (C := Assembly.chunksize_N) in *.
+  assert (Hr: pos mod nch < nch) by (apply N.mod_lt; lia).
+  assert (Hq: pos / nch < C) by (apply N.div_lt_upper_bound; lia).
+  nia.
+Qed.
+
+Theorem unstripe_range : forall nch lin,
+  0 < nch -> lin < nch * Assembly.chunksize_N ->
+  unstripe nch lin < nch * Assembly.chunksize_N.
+Proof.
+  intros nch lin Hn Hl. unfold unstripe.
+  pose proof chunksize_pos as HC.
+  set (C := Assembly.chunksize_N) in *.
+  assert (Ho: lin mod C < C) by (apply N.mod_lt; lia).
+  assert (Hc: lin / C < nch) by (apply N.div_lt_upper_bound; lia).
+  nia.
+Qed.
+
+Theorem unstripe_stripe : forall nch pos,
+  0 < nch -> pos < nch * Assembly.chunksize_N ->
+  unstripe nch (stripe nch pos) = pos.
+Proof.
+  intros nch pos Hn Hp. unfold unstripe, stripe.
+  pose proof chunksize_pos as HC.
+  set (C := Assembly.chunksize_N) in *.
+  assert (Hr: pos mod nch < nch) by (apply N.mod_lt; lia).
+  assert (Hq: pos / nch < C) by (apply N.div_lt_upper_bound; lia).
+  assert (E1: (pos mod nch * C + pos / nch) mod C = pos / nch).
+  { symmetry. apply N.mod_unique with (q := pos mod nch); lia. }
+  assert (E2: (pos mod nch * C + pos / nch) / C = pos mod nch).
+  { symmetry. apply N.div_unique with (r := pos / nch); lia. }
+  rewrite E1, E2.
+  pose proof (N.div_mod pos nch ltac:(lia)). lia.
+Qed.
+
+Theorem stripe_unstripe : forall nch lin,
+  0 < nch -> lin < nch * Assembly.chunksize_N ->
+  stripe nch (unstripe nch lin) = lin.
+Proof.
+  intros nch lin Hn Hl. unfold unstripe, stripe.
+  pose proof chunksize_pos as HC.
+  set (C := Assembly.chunksize_N) in *.
+  assert (Ho: lin mod C < C) by (apply N.mod_lt; lia).
+  assert (Hc: lin / C < nch) by (apply N.div_lt_upper_bound; lia).
+  assert (E1: (nch * (lin mod C) + lin / C) mod nch = lin / C).
+  { symmetry. apply N.mod_unique with (q := lin mod C); lia. }
+  assert (E2: (nch * (lin mod C) + lin / C) / nch = lin mod C).
+  { symmetry. apply N.div_unique with (r := lin / C); lia. }
+  rewrite E1, E2.
+  pose proof (N.div_mod lin C ltac:(lia)). lia.
+Qed.
+
+(** distinct logical positions never share a physical byte *)
+Theorem stripe_injective : forall nch p1 p2,
+  0 < nch -> p1 < nch * Assembly.chunksize_N -> p2 < nch * Assembly.chunksize_N ->
+  stripe nch p1 = stripe nch p2 -> p1 = p2.
+Proof.
+  intros nch p1 p2 Hn H1 H2 Heq.
+  apply (f_equal (unstripe nch)) in Heq.
+  do 2 rewrite unstripe_stripe in Heq by assumption.
+  exact Heq.
+Qed.
+
+End Striped_Assembly.
+
 End CheckApos.

@@ -1,5 +1,14 @@
 # Changelog
 
+## unreleased - 2026-12-01
+
+### Change
+
+- CheckApos: prove the incremental (cnum, cidx) stepping in `assembly.cxx` equals the closed-form
+  striped index `(pos mod nch) * chunksize + pos / nch` (`incremental_eq_stripe`)
+- CheckApos: prove the striped index is a bijection on `[0, nch * chunksize)` (`stripe_range`,
+  `unstripe_stripe`, `stripe_unstripe`, `stripe_injective`)
+
 ## [0.10.3] - 2026-11-12
 
 ### Fix

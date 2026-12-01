@@ -10,6 +10,22 @@
   (closed under the global context)
 == LXR.CheckApos.CheckApos.nchunks_idempotent
   Axioms: ProofIrrelevance.proof_irrelevance
+== LXR.CheckApos.CheckApos.step_spec
+  (closed under the global context)
+== LXR.CheckApos.CheckApos.iter_step
+  (closed under the global context)
+== LXR.CheckApos.CheckApos.incremental_eq_stripe
+  (closed under the global context)
+== LXR.CheckApos.CheckApos.stripe_range
+  (closed under the global context)
+== LXR.CheckApos.CheckApos.unstripe_range
+  (closed under the global context)
+== LXR.CheckApos.CheckApos.unstripe_stripe
+  (closed under the global context)
+== LXR.CheckApos.CheckApos.stripe_unstripe
+  (closed under the global context)
+== LXR.CheckApos.CheckApos.stripe_injective
+  (closed under the global context)
 == LXR.AssemblyCache.AssemblyCache.emptyread_id
   Axioms: Cstdio.Cstdio.BufferEncrypted.buffer_create
   Axioms: Cstdio.Cstdio.BufferEncrypted.buffer_len
