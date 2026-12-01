@@ -8,12 +8,11 @@ name: Docker
 on:
   #schedule:
   #  - cron: '42 8 * * *'
+  # only on merges to main and release tags; PRs do not build the image
   push:
     branches: [ "main" ]
     # Publish semver tags as releases.
     tags: [ 'v*.*.*' ]
-  pull_request:
-    branches: [ "main" ]
 
 env:
   # Use docker.io for Docker Hub if empty
@@ -93,8 +92,6 @@ jobs:
           file: docker/Dockerfile
           build-contexts: |
             elykseer-ml-git=.git
-          # shortcut: a PR that bumps BASE_VERSION fails here until the new base is pushed;
-          # run the "Docker base" workflow by hand first
           build-args: |
             BASE_IMAGE=${{ needs.base.outputs.image }}
           platforms: ${{ matrix.platform }}
