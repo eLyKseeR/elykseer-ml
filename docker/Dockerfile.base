@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1
 # OCaml + Rocq toolchain base image; rebuild only when upgrading.
 # run from within docker/:
-#   VERSION=3
+#   VERSION=4
 #   docker buildx build -f Dockerfile.base --platform linux/amd64,linux/arm64 \
 #     --build-context ext=../ext \
 #     -t codieplusplus/elykseer-ml:base_${VERSION} --push .
@@ -20,6 +20,13 @@ ARG COQ_VERSION=9.0.0
 # third-party sources pinned to commits (DEP-1); update deliberately
 ARG OCURL_COMMIT=dc00dcb3ec5c1b55a28448a2f301fa1ce6af3019
 ARG EZCURL_COMMIT=3a7d246b7e29935dee96007f47c66ee2356e90cf
+# v0.3.7
+ARG COQ_RECORD_UPDATE_COMMIT=2732f29e98d1bcb0a636c05810873e6e3cfaab25
+ARG ML_CPP_CSTDIO_COMMIT=ef6ebd4dcc23ab1536a1293e2fce2fe11ff1cb63
+ARG ML_CPP_CHRONO_COMMIT=4919fc3329dacc11853369f25723b9ab1aa114a8
+ARG ML_CPP_FILESYSTEM_COMMIT=b3e2039ee7018070c8175aa5490b427077167b82
+# v2.2.0
+ARG ELYKSEER_CRYPTO_COMMIT=a58a3d4a4adb2605aff78d0ad080a75c6ca11c02
 
 RUN apt update && apt upgrade -y && apt install -y opam bash git binutils texinfo automake autoconf less vim cmake ninja-build clang clang-tools gcc g++ gettext sed curl pandoc pkg-config cppcheck libdigest-sha3-perl libgmp-dev libffi-dev libcurl4-gnutls-dev time
 
@@ -47,4 +54,25 @@ RUN --mount=type=bind,from=ext,target=/ext \
  eval $(opam env) && opam pin add -y -n coq-simple-io.1.11.0 /ext/rocq-simple-io-1.11.0.tar.gz \
  && opam install -y coq-quickchick.2.1.1 "rocq-mathcomp-ssreflect<2.6"
 
-RUN rm -rf /tmp/ocurl.git /tmp/ezcurl.git && opam clean -a -c -s --logs
+# install into ~/.local: boost-1.83.0, zlib-1.3 (prebuilt, see prebuilt/README.md);
+# the tarball must match its recorded checksum
+RUN --mount=type=bind,source=prebuilt,target=/tmp/prebuilt \
+ cd /tmp/prebuilt && grep " dot.local-$(uname -m).tgz\$" SHA256SUMS | sha256sum -c - \
+ && tar xzf dot.local-$(uname -m).tgz -C /home/coq
+
+ENV PKG_CONFIG_PATH=/home/coq/.local/lib
+ENV BOOST_ROOT=/home/coq/.local
+ENV ZLIB_ROOT=/home/coq/.local
+
+RUN eval $(opam env) && cd /tmp/ && git clone https://github.com/tchajed/coq-record-update.git coq-record-update.git && cd coq-record-update.git && git checkout --detach ${COQ_RECORD_UPDATE_COMMIT} && make && make install
+RUN eval $(opam env) && cd /tmp/ && git clone https://github.com/CodiePP/ml-cpp-cstdio.git ml-cpp-cstdio.git && cd ml-cpp-cstdio.git && git checkout --detach ${ML_CPP_CSTDIO_COMMIT} && dune build && dune install
+RUN eval $(opam env) && cd /tmp/ && git clone https://github.com/CodiePP/ml-cpp-chrono.git ml-cpp-chrono.git && cd ml-cpp-chrono.git && git checkout --detach ${ML_CPP_CHRONO_COMMIT} && dune build && dune install
+RUN eval $(opam env) && cd /tmp/ && git clone https://github.com/CodiePP/ml-cpp-filesystem.git ml-cpp-filesystem.git && cd ml-cpp-filesystem.git && git checkout --detach ${ML_CPP_FILESYSTEM_COMMIT} && dune build && dune install
+# dev.gnupg.org is unreliable (connection refused / HTTP 429); use the official GitHub mirrors
+RUN git config --global url."https://github.com/gpg/".insteadOf "https://dev.gnupg.org/source/"
+RUN cd /tmp/ && git clone https://github.com/eLyKseeR/elykseer-crypto.git elykseer-crypto.git && cd elykseer-crypto.git && git checkout --detach ${ELYKSEER_CRYPTO_COMMIT} && git submodule update --init && make -C ext
+# C++20 modules need the Ninja generator; GCC 14 crashes (ICE) on elykseer-crypto's modules, so use Clang
+# the prebuilt Boost in ~/.local is static only
+RUN eval $(opam env) && cd /tmp/elykseer-crypto.git && sed -i 's/set(Boost_USE_STATIC_LIBS OFF)/set(Boost_USE_STATIC_LIBS ON)/' test/cpp/CMakeLists.txt && cmake -S . -B build -G Ninja --fresh -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER=clang++ && cmake --build build --target static_lib -j$(nproc) && cd src/ml && dune build -p elykseer_crypto && dune install -p elykseer_crypto
+
+RUN rm -rf /tmp/*.git && opam clean -a -c -s --logs
