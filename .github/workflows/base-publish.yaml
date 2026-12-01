@@ -17,6 +17,10 @@ on:
         value: ${{ jobs.check.outputs.image }}
   workflow_dispatch:
 
+  # temporary: publish base:3 from this branch before merge; remove before merging
+  push:
+    branches: [ ghcr_images ]
+
 env:
   REGISTRY: ghcr.io
 
