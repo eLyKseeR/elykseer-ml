@@ -14,12 +14,18 @@ on:
 
 permissions:
   contents: read
+  # pull the base image from ghcr.io
+  packages: read
 
 jobs:
   spec-and-extraction:
     runs-on: ubuntu-latest
     container:
-      image: codieplusplus/elykseer-ml:v0.10.3-1
+      # keep the tag in sync with ARG BASE_VERSION in docker/Dockerfile
+      image: ghcr.io/elykseer/elykseer-ml-base:4
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ secrets.GITHUB_TOKEN }}
       # the workspace belongs to the runner, not to the image user "coq"
       options: --user root
     env:
@@ -33,6 +39,9 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+
+      - name: Container image matches BASE_VERSION
+        run: grep -qx 'ARG BASE_VERSION=4' docker/Dockerfile || { echo "::error::bump the base image tag in ci.yaml and it.yaml"; exit 1; }
 
       - name: Set aside the committed extraction
         run: |
@@ -53,11 +62,6 @@ jobs:
       - name: Property tests of the Rocq spec (QuickChick)
         run: |
           eval "$(opam env)"
-          # images before the one with QuickChick (docker/Dockerfile) install it here
-          if ! opam list --installed --silent coq-quickchick; then
-            opam pin add -y -n coq-simple-io.1.11.0 ./ext/rocq-simple-io-1.11.0.tar.gz
-            opam install -y coq-quickchick.2.1.1 "rocq-mathcomp-ssreflect<2.6"
-          fi
           theories/tests/quickchick.sh
 
       - name: Verify extraction matches committed lxr.ml / lxr.mli

@@ -14,6 +14,8 @@ on:
 
 permissions:
   contents: read
+  # pull the base image from ghcr.io
+  packages: read
 
 env:
   NCHUNKS: 16
@@ -24,7 +26,11 @@ jobs:
   tests-and-roundtrip:
     runs-on: ubuntu-latest
     container:
-      image: codieplusplus/elykseer-ml:v0.10.3-1
+      # keep the tag in sync with ARG BASE_VERSION in docker/Dockerfile
+      image: ghcr.io/elykseer/elykseer-ml-base:4
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ secrets.GITHUB_TOKEN }}
       # the workspace belongs to the runner, not to the image user "coq"
       options: --user root
     env:
@@ -39,8 +45,9 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Make ~/.local/bin (irmin) available on PATH
-        run: echo "/home/coq/.local/bin" >> "$GITHUB_PATH"
+      # shortcut: jq is only in the version image; move it into Dockerfile.base on the next base bump
+      - name: Install jq (EXAMPLES.md)
+        run: apt-get update -q && apt-get install -y -q jq
 
       - name: Build binaries from committed lxr.ml / lxr.mli
         run: |
@@ -56,7 +63,6 @@ jobs:
       - name: Test coverage (bisect_ppx)
         run: |
           eval "$(opam env)"
-          opam list --installed bisect_ppx > /dev/null 2>&1 || opam install -y bisect_ppx
           bash test/coverage.sh
           tail -n 1 _coverage/summary.txt >> "$GITHUB_STEP_SUMMARY"
 
