@@ -56,6 +56,8 @@ jobs:
         with:
           # .git is copied into the image as build context; it must not hold the token
           persist-credentials: false
+          # docker/prebuilt/*.tgz are in Git LFS; without this they are pointer files
+          lfs: true
 
       # image references must be lowercase
       - name: Image name
