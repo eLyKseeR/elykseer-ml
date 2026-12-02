@@ -111,8 +111,8 @@ The build is split into two images, all tags live in `codieplusplus/elykseer-ml`
 
 | image | Dockerfile | tag | contents | rebuild when |
 | ----- | ---------- | --- | -------- | ------------ |
-| base  | [docker/Dockerfile.base](docker/Dockerfile.base) | `base_${BASE_VERSION}` | Debian, OCaml, Rocq, opam packages (irmin, lwt, ezcurl, ...) | upgrading OCaml, Rocq or opam packages |
-| main  | [docker/Dockerfile](docker/Dockerfile) | `${VERSION}`, `latest` | C++ dependencies, elykseer-crypto, proofs, extracted code, `lxr_*` binaries | every release |
+| base  | [docker/Dockerfile.base](docker/Dockerfile.base) | `base_${BASE_VERSION}` | Debian, OCaml, Rocq, opam packages (irmin, lwt, ezcurl, ...), Boost/zlib, ml-cpp-*, elykseer-crypto | upgrading OCaml, Rocq, opam packages or the pinned C++ dependencies |
+| main  | [docker/Dockerfile](docker/Dockerfile) | `${VERSION}`, `latest` | proofs, extracted code, `lxr_*` binaries | every release |
 
 Building the base image takes a long time; it only needs to be done once, and again on upgrades.
 All commands are run from within `docker/` and need `docker buildx`.
@@ -121,8 +121,8 @@ Both images in one step, without pushing the base image first ([docker/docker-ba
 
 ```sh
 cd docker/
-export BASE_VERSION=3
-export VERSION=v0.10.3
+export BASE_VERSION=5
+export VERSION=v0.10.4
 
 # Build for both platforms (linux/amd64, linux/arm64) locally
 docker buildx bake --allow=fs.read=../.git
@@ -139,8 +139,8 @@ Use different VERSION values or tags for each leg, then combine:
 
 ```sh
 cd docker/
-export BASE_VERSION=3
-export IMG_VERSION=v0.10.3
+export BASE_VERSION=5
+export IMG_VERSION=v0.10.4
 
 # Build amd64 leg
 PLATFORMS=linux/amd64 VERSION=${IMG_VERSION}-amd64 docker buildx bake --allow=fs.read=../.git --push
@@ -166,7 +166,7 @@ in one step, both architectures:
 
 ```sh
 cd docker/
-BASE_VERSION=3  # increment on every upgrade
+BASE_VERSION=5  # increment on every upgrade
 
 docker buildx build -f Dockerfile.base --platform linux/amd64,linux/arm64 \
   --build-context ext=../ext \
@@ -179,7 +179,7 @@ or, in two separate steps (each on a native builder, which avoids slow emulation
 
 ```sh
 cd docker/
-BASE_VERSION=3
+BASE_VERSION=5
 
 # amd64 leg
 docker buildx build -f Dockerfile.base --platform linux/amd64 \
@@ -209,8 +209,8 @@ in one step, both architectures:
 
 ```sh
 cd docker/
-VERSION="v0.10.3"  # adapt
-BASE_VERSION=3
+VERSION="v0.10.4"  # adapt
+BASE_VERSION=5
 
 docker buildx build --build-context elykseer-ml-git=../.git \
   --build-arg BASE_VERSION=${BASE_VERSION} \
@@ -224,8 +224,8 @@ or, in two separate steps, then combined (the legs pull `base_${BASE_VERSION}` f
 
 ```sh
 cd docker/
-VERSION="v0.10.3"  # adapt
-BASE_VERSION=3
+VERSION="v0.10.4"  # adapt
+BASE_VERSION=5
 
 # inspect base image
 docker buildx imagetools inspect codieplusplus/elykseer-ml:base_${BASE_VERSION}

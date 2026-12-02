@@ -44,7 +44,8 @@ jobs:
     # adjust the label to whatever your Forgejo runner advertises
     runs-on: docker
     container:
-      image: codieplusplus/elykseer-ml:v0.10.3-1
+      # keep the tag in sync with ARG BASE_VERSION in docker/Dockerfile
+      image: ghcr.io/elykseer/elykseer-ml-base:5
     timeout-minutes: 45
     steps:
       - name: Checkout
