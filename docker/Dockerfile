@@ -23,6 +23,7 @@ RUN HEAD=$(git --git-dir=/tmp/elykseer-ml.git rev-parse HEAD) \
  && cd /tmp/src/elykseer-ml.git \
  && git checkout -q --detach && git branch -D -q lxr-image && git update-ref -d refs/remotes/origin/lxr-image \
  && git remote set-url origin https://github.com/eLyKseeR/elykseer-ml.git \
+ && git remote set-branches origin '*' \
  && rm -rf /tmp/elykseer-ml.git
 
 RUN tar cvzf /tmp/coq.home.tgz -C /home/coq --exclude ./prebuilt/\* --exclude ./.local/\* --exclude ./.opam/download-cache/\* .

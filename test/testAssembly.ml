@@ -185,9 +185,12 @@ let test_full_assembly_restores () =
   ignore (Sys.command (Filename.quote_command "rm" ["-rf"; chunkdir]));
   Alcotest.(check int) (Printf.sprintf "all %d blocks of a full assembly restore" (List.length bis)) 0 nfailed
 
+(* below a device file: not even root (CI) can create it *)
+let unwritable_chunks = "/dev/null/lxr_chunks"
+
 (* if a full assembly cannot be written, backup fails and appends nothing *)
 let test_backup_fails_if_finalise_fails () =
-  let conf = { (gcm_config ()) with L.Configuration.path_chunks = "/nonexistent/lxr_chunks" } in
+  let conf = { (gcm_config ()) with L.Configuration.path_chunks = unwritable_chunks } in
   let content = String.make 32768 'x' in
   let rec fill e i =
     let b = L.Cstdio.BufferPlain.from_buffer (Cstdio.File.Buffer.from_string content) in
@@ -201,7 +204,7 @@ let test_backup_fails_if_finalise_fails () =
 
 (* close and flush fail if the open assembly cannot be written, but not if there is nothing to write *)
 let test_close_fails_if_finalise_fails () =
-  let conf = { (gcm_config ()) with L.Configuration.path_chunks = "/nonexistent/lxr_chunks" } in
+  let conf = { (gcm_config ()) with L.Configuration.path_chunks = unwritable_chunks } in
   let proc = L.Processor.prepare_processor conf in
   Alcotest.(check bool) "empty cache closes" true (Option.is_some (L.Processor.close proc));
   Alcotest.(check bool) "empty cache flushes" true (Option.is_some (L.AssemblyCache.flush proc.cache));

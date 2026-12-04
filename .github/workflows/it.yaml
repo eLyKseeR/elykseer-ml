@@ -31,8 +31,12 @@ jobs:
       credentials:
         username: ${{ github.actor }}
         password: ${{ secrets.GITHUB_TOKEN }}
-      # the workspace belongs to the runner, not to the image user "coq"
+      # the workspace belongs to the runner, not to the image user "coq":
+      # actions run as root, run steps drop to "coq" (defaults below)
       options: --user root
+    defaults:
+      run:
+        shell: runuser -u coq -- bash -eo pipefail {0}
     env:
       HOME: /home/coq
       OPAMROOT: /home/coq/.opam
@@ -46,8 +50,11 @@ jobs:
           persist-credentials: false
 
       # shortcut: jq is only in the version image; move it into Dockerfile.base on the next base bump
-      - name: Install jq (EXAMPLES.md)
-        run: apt-get update -q && apt-get install -y -q jq
+      - name: Install jq (EXAMPLES.md), hand the workspace to coq
+        shell: bash
+        run: |
+          apt-get update -q && apt-get install -y -q jq
+          chown -R coq:coq "$GITHUB_WORKSPACE"
 
       - name: Build binaries from committed lxr.ml / lxr.mli
         run: |
@@ -64,7 +71,11 @@ jobs:
         run: |
           eval "$(opam env)"
           bash test/coverage.sh
-          tail -n 1 _coverage/summary.txt >> "$GITHUB_STEP_SUMMARY"
+
+      # as root: the summary file belongs to the runner
+      - name: Coverage summary
+        shell: bash
+        run: tail -n 1 _coverage/summary.txt >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload coverage report
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1

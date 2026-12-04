@@ -26,8 +26,12 @@ jobs:
       credentials:
         username: ${{ github.actor }}
         password: ${{ secrets.GITHUB_TOKEN }}
-      # the workspace belongs to the runner, not to the image user "coq"
+      # the workspace belongs to the runner, not to the image user "coq":
+      # actions run as root, run steps drop to "coq" (defaults below)
       options: --user root
+    defaults:
+      run:
+        shell: runuser -u coq -- bash -eo pipefail {0}
     env:
       HOME: /home/coq
       OPAMROOT: /home/coq/.opam
@@ -39,6 +43,10 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+
+      - name: Hand the workspace to coq
+        shell: bash
+        run: chown -R coq:coq "$GITHUB_WORKSPACE"
 
       - name: Container image matches BASE_VERSION
         run: grep -qx 'ARG BASE_VERSION=6' docker/Dockerfile || { echo "::error::bump the base image tag in ci.yaml and it.yaml"; exit 1; }
