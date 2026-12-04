@@ -1828,6 +1828,40 @@ module Assembly =
       ({ nchunks = chunks; aid = (mkaid c); apos = sz }, b)
    end
 
+  type sealed_slot = Elykseer_base.Slot.t
+
+  (** val sealed_slot_len : sealed_slot -> n **)
+
+  let sealed_slot_len = fun s -> Conversion.i2n (Elykseer_base.Slot.length s)
+
+  (** val sealed_slot_create : n -> sealed_slot **)
+
+  let sealed_slot_create = fun n -> Elykseer_base.Slot.adopt (Mlcpp_cstdio.Cstdio.File.Buffer.create (Conversion.n2i n))
+
+  module AssemblyPlainSealed =
+   struct
+    type coq_B = sealed_slot
+
+    (** val buffer_len : coq_B -> n **)
+
+    let buffer_len =
+      sealed_slot_len
+
+    (** val calc_checksum : coq_B -> string **)
+
+    let calc_checksum _ =
+      "<>"
+
+    (** val create :
+        Configuration.configuration -> assemblyinformation * coq_B **)
+
+    let create c =
+      let chunks = c.Configuration.config_nchunks in
+      let sz = N.mul chunksize_N (Nchunks.to_N chunks) in
+      ({ nchunks = chunks; aid = (mkaid c); apos = sz },
+      (sealed_slot_create sz))
+   end
+
   (** val set_apos : assemblyinformation -> n -> assemblyinformation **)
 
   let set_apos a apos0 =
@@ -1902,17 +1936,17 @@ module Assembly =
      | None -> None)
 
   (** val assembly_get_content :
-      AssemblyPlainFull.coq_B -> n -> n -> Cstdio.BufferPlain.buffer_t -> n **)
+      AssemblyPlainSealed.coq_B -> n -> n -> Cstdio.BufferPlain.buffer_t -> n **)
 
   let assembly_get_content = 
     fun src sz_N pos_N tgt ->
       let sz = Conversion.n2i sz_N
       and pos = Conversion.n2i pos_N in
-      Elykseer_base.Assembly.get_content ~src:src ~sz:sz ~pos:pos ~tgt:tgt |> Conversion.i2n
+      Elykseer_base.Slot.get ~src:src ~sz:sz ~pos:pos ~tgt:tgt |> Conversion.i2n
    
 
   (** val restore :
-      AssemblyPlainFull.coq_B -> blockinformation ->
+      AssemblyPlainSealed.coq_B -> blockinformation ->
       Cstdio.BufferPlain.buffer_t option **)
 
   let restore b bi =
@@ -1929,14 +1963,14 @@ module Assembly =
 
   let id_buffer_t_from_enc = fun b -> Elykseer_base.Helper.cpp_buffer_id b
 
-  (** val id_assembly_plain_buffer_t_from_buf :
-      Cstdio.BufferPlain.buffer_t -> AssemblyPlainFull.coq_B **)
+  (** val adopt_sealed :
+      Cstdio.BufferPlain.buffer_t -> AssemblyPlainSealed.coq_B option **)
 
-  let id_assembly_plain_buffer_t_from_buf = fun b -> Elykseer_base.Helper.cpp_buffer_id b
+  let adopt_sealed = fun b -> try Some (Elykseer_base.Slot.adopt b) with Elykseer_base.Assembly.Content_error _ -> None
 
   (** val decrypt :
       assemblyinformation -> AssemblyEncrypted.coq_B -> keyinformation ->
-      (assemblyinformation * AssemblyPlainFull.coq_B) option **)
+      (assemblyinformation * AssemblyPlainSealed.coq_B) option **)
 
   let decrypt a b ki =
     let a' = set_apos a N0 in
@@ -1946,7 +1980,10 @@ module Assembly =
     (match filtered_var with
      | Some p ->
        let (_, bdec) = p in
-       let b' = id_assembly_plain_buffer_t_from_buf bdec in Some (a', b')
+       let filtered_var0 = adopt_sealed bdec in
+       (match filtered_var0 with
+        | Some b' -> Some (a', b')
+        | None -> None)
      | None -> None)
 
   (** val chunk_identifier :
@@ -2398,9 +2435,9 @@ module Environment =
 
     (** val backup :
         coq_AB environment -> string -> n -> Cstdio.BufferPlain.buffer_t ->
-        coq_AB
+        (coq_AB
         environment * (Assembly.blockinformation * (Assembly.aid_t * Assembly.keyinformation)
-        option) **)
+        option)) option **)
 
     let backup e0 _ fpos content =
       let nch = Nchunks.to_N e0.econfig.Configuration.config_nchunks in
@@ -2412,31 +2449,35 @@ module Environment =
           (N.mul Cstdio.tag_len nch)
       in
       let blen = Cstdio.BufferPlain.buffer_len content in
-      let (ki, e1) =
+      let room =
         if N.ltb afree blen
         then let filtered_var = finalise_and_recreate_assembly e0 in
              (match filtered_var with
-              | Some p -> let (e0', ki') = p in ((Some ki'), e0')
-              | None -> (None, e0))
-        else (None, e0)
+              | Some p -> let (e0', ki') = p in Some ((Some ki'), e0')
+              | None -> None)
+        else Some (None, e0)
       in
-      let (a', bi) =
-        Assembly.backup e1.cur_assembly e1.cur_buffer fpos content
-      in
-      ({ cur_assembly = a'; cur_buffer = e1.cur_buffer; econfig =
-      e1.econfig }, (bi, ki))
+      (match room with
+       | Some p ->
+         let (ki, e1) = p in
+         let (a', bi) =
+           Assembly.backup e1.cur_assembly e1.cur_buffer fpos content
+         in
+         Some ({ cur_assembly = a'; cur_buffer = e1.cur_buffer; econfig =
+         e1.econfig }, (bi, ki))
+       | None -> None)
    end
 
   module EnvironmentReadable =
    struct
-    type coq_AB = Assembly.AssemblyPlainFull.coq_B
+    type coq_AB = Assembly.AssemblyPlainSealed.coq_B
 
     type coq_E = coq_AB environment
 
     (** val initial_environment : Configuration.configuration -> coq_E **)
 
     let initial_environment c =
-      let (a, b) = Assembly.AssemblyPlainFull.create c in
+      let (a, b) = Assembly.AssemblyPlainSealed.create c in
       { cur_assembly = a; cur_buffer = b; econfig = c }
 
     (** val restore_assembly :
@@ -2758,10 +2799,10 @@ module AssemblyCache =
        | None -> (res, ac0))
 
   (** val run_write_requests :
-      assemblycache -> writequeueentity list -> assemblycache **)
+      assemblycache -> writequeueentity list -> assemblycache option **)
 
   let rec run_write_requests ac0 = function
-  | [] -> ac0
+  | [] -> Some ac0
   | h :: r ->
     let fhash0 = h.qfhash in
     let fpos = h.qfpos in
@@ -2769,20 +2810,23 @@ module AssemblyCache =
       Environment.EnvironmentWritable.backup ac0.acwriteenv fhash0 fpos
         h.qbuffer
     in
-    let (env, p) = filtered_var in
-    let (bi, kis) = p in
-    let ackstore' =
-      match kis with
-      | Some p0 ->
-        let (aid0, ki) = p0 in Store.KeyListStore.add aid0 ki ac0.ackstore
-      | None -> ac0.ackstore
-    in
-    let ac1 = { acenvs = ac0.acenvs; acsize = ac0.acsize; acwriteenv = env;
-      acconfig = ac0.acconfig; acwriteq = []; acreadq = ac0.acreadq;
-      acfbstore = (Store.FBlockListStore.add fhash0 bi ac0.acfbstore);
-      ackstore = ackstore'; acfistore = ac0.acfistore }
-    in
-    run_write_requests ac1 r
+    (match filtered_var with
+     | Some p ->
+       let (env, p0) = p in
+       let (bi, kis) = p0 in
+       let ackstore' =
+         match kis with
+         | Some p1 ->
+           let (aid0, ki) = p1 in Store.KeyListStore.add aid0 ki ac0.ackstore
+         | None -> ac0.ackstore
+       in
+       let ac1 = { acenvs = ac0.acenvs; acsize = ac0.acsize; acwriteenv =
+         env; acconfig = ac0.acconfig; acwriteq = []; acreadq = ac0.acreadq;
+         acfbstore = (Store.FBlockListStore.add fhash0 bi ac0.acfbstore);
+         ackstore = ackstore'; acfistore = ac0.acfistore }
+       in
+       run_write_requests ac1 r
+     | None -> None)
 
   (** val iterate_read_queue :
       assemblycache -> readqueueresult list * assemblycache **)
@@ -2800,15 +2844,15 @@ module AssemblyCache =
        in
        run_read_requests ac1 rq [])
 
-  (** val iterate_write_queue : assemblycache -> assemblycache **)
+  (** val iterate_write_queue : assemblycache -> assemblycache option **)
 
   let iterate_write_queue ac0 =
     let filtered_var = ac0.acwriteq in
     (match filtered_var with
-     | [] -> ac0
+     | [] -> Some ac0
      | w :: l -> let wq = w :: l in run_write_requests ac0 wq)
 
-  (** val flush : assemblycache -> assemblycache **)
+  (** val flush : assemblycache -> assemblycache option **)
 
   let flush ac0 =
     let filtered_var =
@@ -2820,13 +2864,16 @@ module AssemblyCache =
        let (env', p0) = p in
        let (aid0, ki) = p0 in
        let ackstore' = Store.KeyListStore.add aid0 ki ac0.ackstore in
-       { acenvs = []; acsize = ac0.acsize; acwriteenv = env'; acconfig =
+       Some { acenvs = []; acsize = ac0.acsize; acwriteenv = env'; acconfig =
        ac0.acconfig; acwriteq = ac0.acwriteq; acreadq = ac0.acreadq;
        acfbstore = ac0.acfbstore; ackstore = ackstore'; acfistore =
        ac0.acfistore }
-     | None -> ac0)
+     | None ->
+       if N.eqb ac0.acwriteenv.Environment.cur_assembly.Assembly.apos N0
+       then Some ac0
+       else None)
 
-  (** val close : assemblycache -> assemblycache **)
+  (** val close : assemblycache -> assemblycache option **)
 
   let close ac0 =
     let filtered_var =
@@ -2836,12 +2883,15 @@ module AssemblyCache =
      | Some p ->
        let (aid0, ki) = p in
        let ackstore' = Store.KeyListStore.add aid0 ki ac0.ackstore in
-       { acenvs = []; acsize = ac0.acsize; acwriteenv =
+       Some { acenvs = []; acsize = ac0.acsize; acwriteenv =
        (Environment.EnvironmentWritable.initial_environment ac0.acconfig);
        acconfig = ac0.acconfig; acwriteq = ac0.acwriteq; acreadq =
        ac0.acreadq; acfbstore = ac0.acfbstore; ackstore = ackstore';
        acfistore = ac0.acfistore }
-     | None -> ac0)
+     | None ->
+       if N.eqb ac0.acwriteenv.Environment.cur_assembly.Assembly.apos N0
+       then Some ac0
+       else None)
  end
 
 type 'x compare2 =
@@ -4069,29 +4119,38 @@ module Processor =
     { config = this0.config; cache = ac }
 
   (** val backup_block :
-      processor -> AssemblyCache.writequeueentity -> processor **)
+      processor -> AssemblyCache.writequeueentity -> processor option **)
 
   let backup_block this0 wqe =
     let filtered_var = AssemblyCache.enqueue_write_request this0.cache wqe in
     let (b, cache') = filtered_var in
     if b
-    then update_cache this0 cache'
-    else let cache'0 = AssemblyCache.iterate_write_queue this0.cache in
-         let filtered_var0 = AssemblyCache.enqueue_write_request cache'0 wqe
-         in
-         let (b0, cache'') = filtered_var0 in
-         if b0 then update_cache this0 cache'' else this0
+    then Some (update_cache this0 cache')
+    else let filtered_var0 = AssemblyCache.iterate_write_queue this0.cache in
+         (match filtered_var0 with
+          | Some cache'0 ->
+            let filtered_var1 =
+              AssemblyCache.enqueue_write_request cache'0 wqe
+            in
+            let (b0, cache'') = filtered_var1 in
+            if b0 then Some (update_cache this0 cache'') else None
+          | None -> None)
 
-  (** val run_write_requests : processor -> processor **)
+  (** val run_write_requests : processor -> processor option **)
 
   let run_write_requests this0 =
-    let cache' = AssemblyCache.iterate_write_queue this0.cache in
-    update_cache this0 cache'
+    let filtered_var = AssemblyCache.iterate_write_queue this0.cache in
+    (match filtered_var with
+     | Some cache' -> Some (update_cache this0 cache')
+     | None -> None)
 
-  (** val close : processor -> processor **)
+  (** val close : processor -> processor option **)
 
   let close this0 =
-    let ac = AssemblyCache.close this0.cache in update_cache this0 ac
+    let filtered_var = AssemblyCache.close this0.cache in
+    (match filtered_var with
+     | Some ac -> Some (update_cache this0 ac)
+     | None -> None)
 
   (** val block_sz : n **)
 
@@ -4114,21 +4173,21 @@ module Processor =
 
   (** val rec_file_backup_inner :
       Assembly.blockinformation list -> processor -> string -> Cstdio.fptr ->
-      processor option **)
+      (bool * processor) option **)
 
   let rec rec_file_backup_inner tgtfbs this0 fhash0 fptr0 =
     match tgtfbs with
-    | [] -> Some this0
+    | [] -> Some (true, this0)
     | fb :: tgtfbs' ->
       Tracer.optionalTrace this0.config.Configuration.trace
         (Cstdio.fseek fptr0 fb.Assembly.filepos) Tracer.Coq_warning (Some
-        ((^) "failed to fseek in file: " fhash0)) (fun _ -> None)
-        Tracer.Coq_info None (fun fptr' ->
+        ((^) "failed to fseek in file: " fhash0)) (fun _ -> Some (false,
+        this0)) Tracer.Coq_info None (fun fptr' ->
         Tracer.optionalTrace this0.config.Configuration.trace
           (read_block fptr0 fb) Tracer.Coq_warning (Some
           ((^) "failed to read block (file changed during backup?) of file: "
             fhash0))
-          (fun _ -> None) Tracer.Coq_info None (fun b' ->
+          (fun _ -> Some (false, this0)) Tracer.Coq_info None (fun b' ->
           let found =
             if (=) fb.Assembly.bchecksum ""
             then false
@@ -4149,7 +4208,7 @@ module Processor =
                 AssemblyCache.qfpos = fb.Assembly.filepos;
                 AssemblyCache.qbuffer = b' }
               in
-              Some (backup_block this0 wqe))
+              backup_block this0 wqe)
           in
           (match filtered_var with
            | Some this' -> rec_file_backup_inner tgtfbs' this' fhash0 fptr'
@@ -4160,36 +4219,32 @@ module Processor =
       list -> processor option **)
 
   let open_file_backup this0 fi tgtfbs =
-    let filtered_var = Cstdio.fopen fi.Filesupport.fname Cstdio.read_mode in
-    (match filtered_var with
-     | Some fptr0 ->
-       Tracer.optionalTrace this0.config.Configuration.trace
-         (rec_file_backup_inner tgtfbs this0 fi.Filesupport.fhash fptr0)
-         Tracer.Coq_warning (Some
-         ((^) "block backup failed of file: " fi.Filesupport.fname))
-         (fun _ ->
-         let filtered_var0 = Cstdio.fclose fptr0 in
-         (match filtered_var0 with
-          | Some _ -> None
-          | None -> None))
-         Tracer.Coq_info (Some
-         ((^) "block backup succeeded of file: " fi.Filesupport.fname))
-         (fun proc' ->
-         let filtered_var0 = Cstdio.fclose fptr0 in
-         (match filtered_var0 with
-          | Some _ ->
-            Some
-              (update_cache proc'
-                (AssemblyCache.add_fileinformation proc'.cache fi))
-          | None -> Some proc'))
-     | None ->
-       let filtered_var0 =
-         Tracer.log this0.config.Configuration.trace Tracer.Coq_warning
-           ((^) "failed to open file: " fi.Filesupport.fname)
-       in
-       (match filtered_var0 with
-        | Some _ -> None
-        | None -> None))
+    Tracer.optionalTrace this0.config.Configuration.trace
+      (Cstdio.fopen fi.Filesupport.fname Cstdio.read_mode) Tracer.Coq_warning
+      (Some ((^) "failed to open file: " fi.Filesupport.fname)) (fun _ ->
+      Some this0) Tracer.Coq_info None (fun fptr0 ->
+      let filtered_var =
+        rec_file_backup_inner tgtfbs this0 fi.Filesupport.fhash fptr0
+      in
+      (match filtered_var with
+       | Some p ->
+         let (complete, proc') = p in
+         let closed =
+           let filtered_var0 = Cstdio.fclose fptr0 in
+           (match filtered_var0 with
+            | Some _ -> true
+            | None -> false)
+         in
+         Tracer.conditionalTrace this0.config.Configuration.trace
+           ((&&) complete closed) Tracer.Coq_info (Some
+           ((^) "block backup succeeded of file: " fi.Filesupport.fname))
+           (fun _ -> Some
+           (update_cache proc'
+             (AssemblyCache.add_fileinformation proc'.cache fi)))
+           Tracer.Coq_warning (Some
+           ((^) "block backup failed of file: " fi.Filesupport.fname))
+           (fun _ -> Some proc')
+       | None -> None))
 
   (** val internal_restore_to :
       processor -> Cstdio.fptr -> AssemblyCache.readqueueresult list -> n **)
@@ -4314,7 +4369,7 @@ module Processor =
 
   (** val file_backup :
       processor -> (string -> string option) -> (string ->
-      Assembly.blockinformation list) -> Filesystem.path -> processor **)
+      Assembly.blockinformation list) -> Filesystem.path -> processor option **)
 
   let file_backup this0 find_fchecksum find_fblocks fp =
     let fn = Filesystem.Path.to_string fp in
@@ -4329,17 +4384,17 @@ module Processor =
       Tracer.conditionalTrace this0.config.Configuration.trace found
         Tracer.Coq_info (Some
         ((^) "file content checksum identical to meta data: " fn)) (fun _ ->
-        Some this0) Tracer.Coq_info None (fun _ ->
+        Some (Some this0)) Tracer.Coq_info None (fun _ ->
         let curbs = find_fblocks fi.Filesupport.fhash in
         let tgtbs = prepare_blocks curbs fi.Filesupport.fsize in
         let filtered_var = open_file_backup this0 fi tgtbs in
         (match filtered_var with
-         | Some proc1 -> let proc2 = run_write_requests proc1 in Some proc2
-         | None -> Some this0))
+         | Some proc1 -> Some (run_write_requests proc1)
+         | None -> Some None))
     in
     (match filtered_var with
-     | Some proc' -> proc'
-     | None -> this0)
+     | Some res -> res
+     | None -> Some this0)
 
   (** val file_restore :
       processor -> Filesystem.path -> Filesystem.path ->
@@ -4419,7 +4474,7 @@ module Version =
   (** val build : string **)
 
   let build =
-    "3"
+    "4"
 
   (** val version : string **)
 

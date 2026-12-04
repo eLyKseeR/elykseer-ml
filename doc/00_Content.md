@@ -11,6 +11,8 @@
 
 ## 05 [Caching](05_AssemblyCache.md) data
 
+## 05a [Sealed cache slots](05a_Sealed_Slots.md) for decrypted assemblies
+
 ## 06 File backup [Processor](06_Processor.md)
 
 ## 07 Encryption [keys and nonces](07_Keys_and_Nonces.md)

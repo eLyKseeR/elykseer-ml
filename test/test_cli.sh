@@ -62,6 +62,7 @@ mkdir -p o2
 expect 1 "restore with a different identifier finds no meta data" \
   "${BIN}/lxr_restore.exe" -x chunks -d db -i other -o o2 a.bin
 expect 1 "restore of an existing file fails" restore -o o1 a.bin
+expect 1 "restore into a missing output directory fails" restore -o no.such.dir a.bin
 expect 2 "restore from a missing database" "${BIN}/lxr_restore.exe" -x chunks -d nodb -i "${MYID}" -o o2 a.bin
 check "no database is created" test ! -e nodb
 
@@ -188,6 +189,13 @@ if [ "$(id -u)" -ne 0 ]; then
   for i in $(seq 0 255); do x=$(printf %02x "$i"); mkdir "chunks.part/$x"; [ "$i" -lt 128 ] && chmod 555 "chunks.part/$x"; done
   head -c 5000 /dev/urandom > p.bin
   expect 1 "backup with unwritable chunks fails" "${BIN}/lxr_backup.exe" -x chunks.part -d db.part -n 16 -i "${MYID}" p.bin
+  mkdir -p o.part
+  expect 1 "failed close saved no meta data" "${BIN}/lxr_restore.exe" -x chunks.part -d db.part -i "${MYID}" -o o.part p.bin
+  # larger than an assembly: it cannot be finalised during the backup, which must abort
+  head -c 5000000 /dev/urandom > q.bin
+  expect 1 "backup aborts when a full assembly cannot be written" "${BIN}/lxr_backup.exe" -x chunks.part -d db.abort -n 16 -i "${MYID}" q.bin
+  mkdir -p o.abort
+  expect 1 "aborted backup saved no meta data" "${BIN}/lxr_restore.exe" -x chunks.part -d db.abort -i "${MYID}" -o o.abort q.bin
   chmod -R u+w chunks.part
 else
   echo "  skip  unwritable chunks (running as root)"

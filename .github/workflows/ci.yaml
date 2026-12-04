@@ -22,7 +22,7 @@ jobs:
     runs-on: ubuntu-latest
     container:
       # keep the tag in sync with ARG BASE_VERSION in docker/Dockerfile
-      image: ghcr.io/elykseer/elykseer-ml-base:5
+      image: ghcr.io/elykseer/elykseer-ml-base:6
       credentials:
         username: ${{ github.actor }}
         password: ${{ secrets.GITHUB_TOKEN }}
@@ -41,7 +41,7 @@ jobs:
           persist-credentials: false
 
       - name: Container image matches BASE_VERSION
-        run: grep -qx 'ARG BASE_VERSION=5' docker/Dockerfile || { echo "::error::bump the base image tag in ci.yaml and it.yaml"; exit 1; }
+        run: grep -qx 'ARG BASE_VERSION=6' docker/Dockerfile || { echo "::error::bump the base image tag in ci.yaml and it.yaml"; exit 1; }
 
       - name: Set aside the committed extraction
         run: |

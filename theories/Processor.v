@@ -45,24 +45,33 @@ Variable this : processor.
 Local Program Definition update_cache (ac : AssemblyCache.assemblycache) : processor :=
     {| config := this.(config); cache := ac |}.
 
-Program Definition backup_block (wqe : AssemblyCache.writequeueentity) : processor :=
+(* None in backup_block and run_write_requests: an assembly could not be written;
+   the backup must be aborted *)
+Program Definition backup_block (wqe : AssemblyCache.writequeueentity) : option processor :=
     match AssemblyCache.enqueue_write_request this.(cache) wqe with
     | (false, _) => (* the queue is full *)
-        let cache' := AssemblyCache.iterate_write_queue this.(cache) in
-        match AssemblyCache.enqueue_write_request cache' wqe with
-        | (false, _) => (* bad bad *) this
-        | (true, cache'') => update_cache cache''
+        match AssemblyCache.iterate_write_queue this.(cache) with
+        | None => None
+        | Some cache' =>
+            match AssemblyCache.enqueue_write_request cache' wqe with
+            | (false, _) => None
+            | (true, cache'') => Some (update_cache cache'')
+            end
         end
-    | (true, cache') => update_cache cache'
+    | (true, cache') => Some (update_cache cache')
     end.
 
-Program Definition run_write_requests : processor :=
-    let cache' := AssemblyCache.iterate_write_queue this.(cache) in
-    update_cache cache'.
+Program Definition run_write_requests : option processor :=
+    match AssemblyCache.iterate_write_queue this.(cache) with
+    | None => None
+    | Some cache' => Some (update_cache cache')
+    end.
 
-Program Definition close : processor :=
-    let ac := AssemblyCache.close this.(cache) in
-    update_cache ac.
+Program Definition close : option processor :=
+    match AssemblyCache.close this.(cache) with
+    | None => None
+    | Some ac => Some (update_cache ac)
+    end.
 
 End Methods.
 
@@ -79,18 +88,20 @@ Definition read_block (fptr : Cstdio.fptr) (fb : blockinformation) : option Buff
     | Some (nread, b) => if (nread =? fb.(blocksize))%N then Some (BufferPlain.from_buffer b) else None
     end.
 
-Local Program Fixpoint rec_file_backup_inner (tgtfbs : list blockinformation) (this : processor) (fhash : string) (fptr : Cstdio.fptr) : option processor :=
+(* None: an assembly could not be written, abort. Some (false, _): this file failed; the
+   processor still has to be used, as assemblies may have been finalised meanwhile *)
+Local Program Fixpoint rec_file_backup_inner (tgtfbs : list blockinformation) (this : processor) (fhash : string) (fptr : Cstdio.fptr) : option (bool * processor) :=
     match tgtfbs with
-    | nil => Some this
+    | nil => Some (true, this)
     | fb :: tgtfbs' =>
         Tracer.optionalTrace this.(config).(trace) (Cstdio.fseek fptr fb.(filepos))
         (Tracer.warning) (Some ("failed to fseek in file: " ++ fhash)%string)
-        (fun _ => None)
+        (fun _ => Some (false, this))
         (Tracer.info) (None) (* no message for: Some _ *)
         (fun fptr' =>
             Tracer.optionalTrace this.(config).(trace) (read_block fptr fb)
             (Tracer.warning) (Some ("failed to read block (file changed during backup?) of file: " ++ fhash)%string)
-            (fun _ => None)
+            (fun _ => Some (false, this))
             (Tracer.info) (None) (* no message for: Some _ *)
             (fun b' =>
                     (* compare for deduplication 2 *)
@@ -114,7 +125,7 @@ Local Program Fixpoint rec_file_backup_inner (tgtfbs : list blockinformation) (t
                                 ; qfpos   := fb.(filepos)
                                 ; qbuffer := b'
                             |} in
-                        Some (backup_block this wqe)
+                        backup_block this wqe
                         ) with
                     | None => None
                     | Some this' => rec_file_backup_inner tgtfbs' this' fhash fptr'
@@ -124,25 +135,23 @@ Local Program Fixpoint rec_file_backup_inner (tgtfbs : list blockinformation) (t
     end.
 
 
+(* None: abort the backup. File information is only recorded for a completely backed up file *)
 Local Program Definition open_file_backup (fi : fileinformation) (tgtfbs : list blockinformation) : option processor :=
-    match Cstdio.fopen fi.(fname) Cstdio.read_mode with
-    | Some fptr =>
-        Tracer.optionalTrace this.(config).(trace) (rec_file_backup_inner tgtfbs this fi.(fhash) fptr)
-          (Tracer.warning) (Some ("block backup failed of file: " ++ fi.(fname))%string)
-          (fun _ => match Cstdio.fclose fptr with | Some _ => None | None => None end)
-          (Tracer.info) (Some ("block backup succeeded of file: " ++ fi.(fname))%string)
-          (fun proc' => match Cstdio.fclose fptr with
-            | None => Some proc'
-            | Some _ =>
-                Some (update_cache proc' (AssemblyCache.add_fileinformation proc'.(cache) fi))
-           end
-          )
-    | None =>
-        match Tracer.log this.(config).(trace) (Tracer.warning) ("failed to open file: " ++ fi.(fname))
-        with | Some tt => None
-             | None => None
-        end
-    end.
+    Tracer.optionalTrace this.(config).(trace) (Cstdio.fopen fi.(fname) Cstdio.read_mode)
+    (Tracer.warning) (Some ("failed to open file: " ++ fi.(fname))%string)
+    (fun _ => Some this)
+    (Tracer.info) (None)
+    (fun fptr =>
+        match rec_file_backup_inner tgtfbs this fi.(fhash) fptr with
+        | None => None
+        | Some (complete, proc') =>
+            let closed := match Cstdio.fclose fptr with Some _ => true | None => false end in
+            Tracer.conditionalTrace this.(config).(trace) (andb complete closed)
+              (Tracer.info) (Some ("block backup succeeded of file: " ++ fi.(fname))%string)
+              (fun _ => Some (update_cache proc' (AssemblyCache.add_fileinformation proc'.(cache) fi)))
+              (Tracer.warning) (Some ("block backup failed of file: " ++ fi.(fname))%string)
+              (fun _ => Some proc')
+        end).
 
 Local Program Definition internal_restore_to (fptr: Cstdio.fptr) (lrres : list readqueueresult) : N :=
     List.fold_left (fun acc rres =>
@@ -220,7 +229,8 @@ Local Program Definition prepare_blocks (curbs : list blockinformation) (fsz : N
         | _ => zip_blocks newbs curbs []
     end.
 
-Program Definition file_backup (find_fchecksum : string -> option string) (find_fblocks : string -> list blockinformation) (fp : Filesystem.path) : processor :=
+(* None: an assembly could not be written, the backup must be aborted *)
+Program Definition file_backup (find_fchecksum : string -> option string) (find_fblocks : string -> list blockinformation) (fp : Filesystem.path) : option processor :=
     let fn := Filesystem.Path.to_string fp in
     let fi := get_file_information this.(config) fn in
     (* deduplication level 1: compare file checksums *)
@@ -232,20 +242,18 @@ Program Definition file_backup (find_fchecksum : string -> option string) (find_
     in
     match Tracer.conditionalTrace this.(config).(trace) (found)
         (Tracer.info) (Some ("file content checksum identical to meta data: " ++ fn)%string)
-        (fun _ => Some this)
+        (fun _ => Some (Some this))
         (Tracer.info) None
         (fun _ =>
             let curbs := find_fblocks fi.(fhash) in
             let tgtbs := prepare_blocks curbs fi.(fsize) in
             match open_file_backup fi tgtbs with
-            | None => Some this
-            | Some proc1 =>
-                let proc2 := run_write_requests proc1 in
-                Some proc2
+            | None => Some None
+            | Some proc1 => Some (run_write_requests proc1)
             end
         ) with
-    | Some proc' => proc'
-    | None => this
+    | Some res => res
+    | None => Some this
     end.
 
 Program Definition file_restore (basep : Filesystem.path) (fp : Filesystem.path) (blocks : list blockinformation) : (N * processor) :=

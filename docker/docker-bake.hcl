@@ -1,11 +1,11 @@
 # Builds the base and the main image in one go; the main image uses the
 # base image from this build (no need to push the base image first).
 # run from within docker/:
-#   BASE_VERSION=4 VERSION=v0.10.4 docker buildx bake --allow=fs.read=../.git main     # build only (stays in the build cache)
-#   BASE_VERSION=4 VERSION=v0.10.4 docker buildx bake --allow=fs.read=../.git --push main  # build and push both
+#   BASE_VERSION=6 VERSION=v0.10.4 docker buildx bake --allow=fs.read=../.git main     # build only (stays in the build cache)
+#   BASE_VERSION=6 VERSION=v0.10.4 docker buildx bake --allow=fs.read=../.git --push main  # build and push both
 
 variable "BASE_VERSION" {
-  default = "5"
+  default = "6"
 }
 
 variable "VERSION" {

@@ -123,7 +123,7 @@ let prop_full_assembly_restores =
          | [] -> (None, List.rev bis)  (* Ran out of sizes before full *)
          | sz::rest ->
              let b = L.Cstdio.BufferPlain.from_buffer (Cstdio.File.Buffer.from_string (content i sz)) in
-             let e', (bi, ki) = L.Environment.EnvironmentWritable.backup e "f" (L.Conversion.i2n (i * 1001)) b in
+             let e', (bi, ki) = Option.get (L.Environment.EnvironmentWritable.backup e "f" (L.Conversion.i2n (i * 1001)) b) in
              match ki with
              | Some (aid, ki) -> (Some (aid, ki), List.rev bis)  (* Finalized *)
              | None -> fill e' (i + 1) ((i, sz, bi) :: bis) rest

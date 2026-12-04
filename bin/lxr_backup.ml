@@ -113,6 +113,13 @@ let readable_file fp =
           | () -> Ok ()
           | exception Unix.Unix_error (e, _, _) -> Error (Unix.error_message e))
 
+exception Backup_aborted
+
+(* blocks of earlier files may be lost with the assembly: write no meta data *)
+let abort where why =
+  let%lwt () = Lwt_io.eprintlf "backup aborted %s: %s; no meta data saved" where why in
+  Lwt.fail Backup_aborted
+
 let run_file_backup (proc : Processor.processor) filepath =
   match readable_file (Filesystem.Path.to_string filepath) with
   | Error msg ->
@@ -122,12 +129,12 @@ let run_file_backup (proc : Processor.processor) filepath =
   let%lwt (fchecksum_map, fblocks_map) = file_meta_maps proc.config (Filesystem.Path.to_string filepath) in
   let (find_fchecksum, find_fblocks) = meta_search_funs fchecksum_map fblocks_map
   in
+  let at = "at file '" ^ Filesystem.Path.to_string filepath ^ "'" in
   match Processor.file_backup proc find_fchecksum find_fblocks filepath with
-  | proc' -> Lwt.return proc'
-  | exception Elykseer_base.Assembly.Content_error msg ->
-    (* the processor before this file is still consistent: its apos was not advanced *)
-    fail "cannot backup file '%s': %s" (Filesystem.Path.to_string filepath) msg;
-    Lwt.return proc
+  | Some proc' -> Lwt.return proc'
+  | None -> abort at "an assembly could not be written"
+  (* the state of the cache is unknown: the buffer may have been encrypted meanwhile *)
+  | exception Elykseer_base.Assembly.Content_error msg -> abort at msg
 
 let run_dir_backup (proc : Processor.processor) dirpath =
   let (lfiles, _) = Processor.list_directory_entries dirpath in
@@ -191,7 +198,9 @@ let main () = Arg.parse argspec anon_args_fun usage_msg;
       end
     in
     (* close the processor - will extract chunks from current writable environment *)
-    let proc'' = Processor.close proc' in
+    let%lwt proc'' = match Processor.close proc' with
+      | Some p -> Lwt.return p
+      | None -> abort "while closing" "the last assembly could not be written" in
     let%lwt () = output_relations proc''.cache in
     let%lwt () = check_keys conf proc''.cache in
     let nfailed = !failures + nwarnings () in
@@ -205,4 +214,7 @@ let main () = Arg.parse argspec anon_args_fun usage_msg;
       else Lwt.return () in
     Lwt.return nfailed
 
-let () = if Lwt_main.run (main ()) > 0 then exit 1
+let () =
+  match Lwt_main.run (main ()) with
+  | n -> if n > 0 then exit 1
+  | exception Backup_aborted -> exit 1

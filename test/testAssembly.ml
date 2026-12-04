@@ -169,7 +169,7 @@ let test_full_assembly_restores () =
   let content i = String.init 1001 (fun j -> Char.chr ((i * 31 + j * 7) land 0xff)) in
   let rec fill e i bis =
     let b = L.Cstdio.BufferPlain.from_buffer (Cstdio.File.Buffer.from_string (content i)) in
-    let e', (bi, ki) = L.Environment.EnvironmentWritable.backup e "f" (L.Conversion.i2n (i * 1001)) b in
+    let e', (bi, ki) = Option.get (L.Environment.EnvironmentWritable.backup e "f" (L.Conversion.i2n (i * 1001)) b) in
     match ki with
     | Some (aid, ki) -> (aid, ki, List.rev bis)   (* bi went into the next assembly *)
     | None -> fill e' (i + 1) ((i, bi) :: bis) in
@@ -184,6 +184,66 @@ let test_full_assembly_restores () =
       |> List.length in
   ignore (Sys.command (Filename.quote_command "rm" ["-rf"; chunkdir]));
   Alcotest.(check int) (Printf.sprintf "all %d blocks of a full assembly restore" (List.length bis)) 0 nfailed
+
+(* if a full assembly cannot be written, backup fails and appends nothing *)
+let test_backup_fails_if_finalise_fails () =
+  let conf = { (gcm_config ()) with L.Configuration.path_chunks = "/nonexistent/lxr_chunks" } in
+  let content = String.make 32768 'x' in
+  let rec fill e i =
+    let b = L.Cstdio.BufferPlain.from_buffer (Cstdio.File.Buffer.from_string content) in
+    match L.Environment.EnvironmentWritable.backup e "f" (L.Conversion.i2n (i * 32768)) b with
+    | None -> i
+    | Some (e', (_, ki)) ->
+      Alcotest.(check bool) "no key reported" true (Option.is_none ki);
+      if i > 1000 then Alcotest.fail "backup never failed" else fill e' (i + 1) in
+  let n = fill (L.Environment.EnvironmentWritable.initial_environment conf) 0 in
+  Alcotest.(check bool) "failed only once the assembly was full" true (n > 0)
+
+(* close and flush fail if the open assembly cannot be written, but not if there is nothing to write *)
+let test_close_fails_if_finalise_fails () =
+  let conf = { (gcm_config ()) with L.Configuration.path_chunks = "/nonexistent/lxr_chunks" } in
+  let proc = L.Processor.prepare_processor conf in
+  Alcotest.(check bool) "empty cache closes" true (Option.is_some (L.Processor.close proc));
+  Alcotest.(check bool) "empty cache flushes" true (Option.is_some (L.AssemblyCache.flush proc.cache));
+  let file = Filename.temp_file "lxr_test" ".bin" in
+  Out_channel.with_open_bin file (fun oc -> output_string oc gcm_content);
+  let proc' = Option.get (L.Processor.file_backup proc (fun _ -> None) (fun _ -> [])
+                            (Mlcpp_filesystem.Filesystem.Path.from_string file)) in
+  Sys.remove file;
+  Alcotest.(check bool) "close fails" true (Option.is_none (L.Processor.close proc'));
+  (* the failed close encrypted the buffer in place; None does not depend on its content *)
+  Alcotest.(check bool) "flush fails" true (Option.is_none (L.AssemblyCache.flush proc'.cache))
+
+(* a file that shrinks during its backup, after an assembly was finalised within it: the
+   backup goes on, the key of that assembly is kept, and the next file restores *)
+let test_failed_file_keeps_state () =
+  let chunkdir = Filename.temp_dir "lxr_test_chunks" "" in
+  let file = Filename.temp_file "lxr_test" ".big" and file2 = Filename.temp_file "lxr_test" ".small" in
+  Out_channel.with_open_bin file (fun oc -> output_string oc (String.make 20_000_000 'a'));
+  Out_channel.with_open_bin file2 (fun oc -> output_string oc gcm_content);
+  let shrunk = ref false in
+  let logInfo m =
+    if not !shrunk && String.starts_with ~prefix:"finalising assembly" m then (shrunk := true; Unix.truncate file 0);
+    Some () in
+  let conf = { (gcm_config ()) with L.Configuration.path_chunks = chunkdir
+             ; trace = { L.Tracer.nullTracer with logInfo } } in
+  let backup proc f = Option.get (L.Processor.file_backup proc (fun _ -> None) (fun _ -> [])
+                                    (Mlcpp_filesystem.Filesystem.Path.from_string f)) in
+  let proc = backup (backup (L.Processor.prepare_processor conf) file) file2 in
+  let ac = (Option.get (L.Processor.close proc)).cache in
+  Alcotest.(check bool) "file shrank during its backup" true !shrunk;
+  Alcotest.(check (list string)) "only the second file is recorded" [ file2 ]
+    (List.map (fun (_, (fi : L.Filesupport.fileinformation)) -> fi.fname) ac.acfistore.entries);
+  let restores (_, (bi : L.Assembly.blockinformation)) =
+    match List.assoc_opt bi.blockaid ac.ackstore.entries with
+    | None -> false
+    | Some ki ->
+      match L.Environment.EnvironmentReadable.restore_assembly conf bi.blockaid ki with
+      | None -> false
+      | Some e -> Option.is_some (L.Assembly.restore (L.Environment.cur_buffer e) bi) in
+  let ok = List.for_all restores ac.acfbstore.entries in
+  ignore (Sys.command (Filename.quote_command "rm" ["-rf"; chunkdir; file; file2]));
+  Alcotest.(check bool) "every recorded block restores" true ok
 
 (* GCM nonce = first 12 bytes (24 hex chars) of the ivec *)
 let gcm_nonce (ki : L.Assembly.keyinformation) = String.sub ki.ivec 0 24
@@ -211,7 +271,7 @@ let test_finalise_fresh_keys () =
   let finalise () =
     let e0 = L.Environment.EnvironmentWritable.initial_environment conf in
     let content = L.Cstdio.BufferPlain.from_buffer (Cstdio.File.Buffer.from_string gcm_content) in
-    let e1, _ = L.Environment.EnvironmentWritable.backup e0 "testfile" (L.Conversion.i2n 0) content in
+    let e1, _ = Option.get (L.Environment.EnvironmentWritable.backup e0 "testfile" (L.Conversion.i2n 0) content) in
     match L.Environment.EnvironmentWritable.finalise_assembly e1 with
     | None -> Alcotest.fail "finalise_assembly failed"
     | Some (aid, ki) -> (aid, ki) in
@@ -250,6 +310,9 @@ let test =
     test_case "gcm truncated" `Quick test_gcm_truncated;
     test_case "restore wrong checksum" `Quick test_restore_wrong_checksum;
     test_case "full assembly restores" `Quick test_full_assembly_restores;
+    test_case "backup fails if finalise fails" `Quick test_backup_fails_if_finalise_fails;
+    test_case "close fails if finalise fails" `Quick test_close_fails_if_finalise_fails;
+    test_case "failed file keeps state" `Quick test_failed_file_keeps_state;
     test_case "key and nonce uniqueness" `Quick test_key_uniqueness;
     test_case "finalise uses fresh keys" `Quick test_finalise_fresh_keys;
     test_case "tracer disabled level" `Quick test_tracer_disabled_level;

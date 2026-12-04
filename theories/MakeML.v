@@ -245,7 +245,11 @@ Extract Constant BufferPlain.to_buffer => "fun b -> Elykseer_base.Helper.cpp_buf
 
 Extract Constant id_buffer_t_from_enc => "fun b -> Elykseer_base.Helper.cpp_buffer_id b".
 Extract Constant id_buffer_t_from_full => "fun b -> Elykseer_base.Helper.cpp_buffer_id b".
-Extract Constant id_assembly_plain_buffer_t_from_buf => "fun b -> Elykseer_base.Helper.cpp_buffer_id b".
+(* decrypted assemblies are held as sealed, linearised slots (elykseer-base/slot_core.cpp) *)
+Extract Constant sealed_slot => "Elykseer_base.Slot.t".
+Extract Constant sealed_slot_len => "fun s -> Conversion.i2n (Elykseer_base.Slot.length s)".
+Extract Constant sealed_slot_create => "fun n -> Elykseer_base.Slot.adopt (Mlcpp_cstdio.Cstdio.File.Buffer.create (Conversion.n2i n))".
+Extract Constant adopt_sealed => "fun b -> try Some (Elykseer_base.Slot.adopt b) with Elykseer_base.Assembly.Content_error _ -> None".
 Extract Constant id_assembly_enc_buffer_t_from_buf => "fun b -> Elykseer_base.Helper.cpp_buffer_id b".
 Extract Constant id_enc_from_buffer_t => "fun b -> Elykseer_base.Helper.cpp_buffer_id b".
 Extract Constant id_assembly_full_buffer_from_writable => "fun b -> Elykseer_base.Helper.cpp_buffer_id b".
@@ -266,12 +270,12 @@ Extract Constant assembly_add_content => (* BufferPlain.buffer_t -> N -> N -> As
       Elykseer_base.Assembly.add_content ~src:src ~sz:sz ~pos:pos ~tgt:tgt |> Conversion.i2n
    ".
 
-Extract Constant assembly_get_content => (* AssemblyPlainWritable.B -> N -> N -> BufferPlain.buffer_t -> N. *)
+Extract Constant assembly_get_content => (* AssemblyPlainSealed.B -> N -> N -> BufferPlain.buffer_t -> N. *)
    "
     fun src sz_N pos_N tgt ->
       let sz = Conversion.n2i sz_N
       and pos = Conversion.n2i pos_N in
-      Elykseer_base.Assembly.get_content ~src:src ~sz:sz ~pos:pos ~tgt:tgt |> Conversion.i2n
+      Elykseer_base.Slot.get ~src:src ~sz:sz ~pos:pos ~tgt:tgt |> Conversion.i2n
    ".
 
 Extract Constant BufferEncrypted.copy_sz_pos =>

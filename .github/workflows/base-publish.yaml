@@ -13,12 +13,12 @@ on:
   workflow_call:
     outputs:
       image:
-        description: "base image reference, e.g. ghcr.io/elykseer/elykseer-ml-base:5"
+        description: "base image reference, e.g. ghcr.io/elykseer/elykseer-ml-base:6"
         value: ${{ jobs.check.outputs.image }}
   workflow_dispatch:
   # temporary: publish the base image from this branch before merge; remove before merging
   push:
-    branches: [ ghcr_images ]
+    branches: [ hiperf_assembly_cache ]
 env:
   REGISTRY: ghcr.io
 

@@ -115,6 +115,24 @@ Module AssemblyPlainFull : ASS.
 End AssemblyPlainFull.
 (* Print AssemblyPlainFull. *)
 
+(** A decrypted assembly held by the cache: linearised and sealed (elykseer-base/slot_core.cpp).
+    The type is opaque; the content is reached through [assembly_get_content] with the same
+    specification as for the striped plain buffer. *)
+Axiom sealed_slot : Type.
+Axiom sealed_slot_len : sealed_slot -> N.
+Axiom sealed_slot_create : N -> sealed_slot.
+
+Module AssemblyPlainSealed : ASS.
+    Definition B := sealed_slot.
+    Definition buffer_len : B -> N := sealed_slot_len.
+    Definition calc_checksum : B -> string := fun _ => "<>".
+    Definition create (c : configuration) : assemblyinformation * B :=
+        let chunks := config_nchunks c in
+        let sz := chunksize_N * Nchunks.to_N chunks in
+        (mkassembly chunks (mkaid c) sz, sealed_slot_create sz).
+End AssemblyPlainSealed.
+(* Print AssemblyPlainSealed. *)
+
 Local Program Definition set_apos (a : assemblyinformation) (apos : N) : assemblyinformation :=
     {| nchunks := a.(nchunks); aid := a.(aid); apos := apos; |}.
 
@@ -158,7 +176,7 @@ End Code_Writeable.
 
 
 Section Code_Readable.
-(** operations on AssemblyPlainFull *)
+(** operations on AssemblyPlainFull (writer side, before encryption) and AssemblyPlainSealed (reader side, after decryption) *)
 
 Axiom id_buffer_t_from_full : AssemblyPlainFull.B -> BufferPlain.buffer_t.
 Axiom id_assembly_enc_buffer_t_from_buf : BufferEncrypted.buffer_t -> AssemblyEncrypted.B.
@@ -177,15 +195,15 @@ Program Definition encrypt (a : assemblyinformation) (b : AssemblyPlainFull.B) (
         Some (a', b')
     end.
 
-Axiom assembly_get_content : AssemblyPlainFull.B -> N -> N -> BufferPlain.buffer_t -> N.
+Axiom assembly_get_content : AssemblyPlainSealed.B -> N -> N -> BufferPlain.buffer_t -> N.
 
 (** Specification: assembly_get_content reads sz bytes from src starting at pos into tgt.
     When preconditions hold, it returns sz (the number of bytes read). *)
 Axiom get_content_spec : forall src sz pos tgt,
-  0 < sz -> pos + sz <= AssemblyPlainFull.buffer_len src -> sz <= BufferPlain.buffer_len tgt ->
+  0 < sz -> pos + sz <= AssemblyPlainSealed.buffer_len src -> sz <= BufferPlain.buffer_len tgt ->
   assembly_get_content src sz pos tgt = sz.
 
-Program Definition restore (b : AssemblyPlainFull.B) (bi : blockinformation) : option BufferPlain.buffer_t :=
+Program Definition restore (b : AssemblyPlainSealed.B) (bi : blockinformation) : option BufferPlain.buffer_t :=
     let bsz := bi.(blocksize) in
     let b' := BufferPlain.buffer_create bsz in
     let nw := assembly_get_content b bsz bi.(blockapos) b' in
@@ -204,21 +222,25 @@ Section Code_Encrypted.
 (** operations on AssemblyEncrypted *)
 
 Axiom id_buffer_t_from_enc : AssemblyEncrypted.B -> BufferEncrypted.buffer_t.
-Axiom id_assembly_plain_buffer_t_from_buf : BufferPlain.buffer_t -> AssemblyPlainFull.B.
+(** Transposes the striped plaintext into a linear slot and seals it (the source buffer is wiped).
+    Fails if the size is not a whole number of chunks. *)
+Axiom adopt_sealed : BufferPlain.buffer_t -> option AssemblyPlainSealed.B.
 
 (** Specification: identity casts preserve buffer length. *)
 Axiom id_buffer_from_enc_spec : forall (b : AssemblyEncrypted.B),
   BufferEncrypted.buffer_len (id_buffer_t_from_enc b) = AssemblyEncrypted.buffer_len b.
-Axiom id_plain_buffer_from_buf_spec : forall (b : BufferPlain.buffer_t),
-  AssemblyPlainFull.buffer_len (id_assembly_plain_buffer_t_from_buf b) = BufferPlain.buffer_len b.
-Program Definition decrypt (a : assemblyinformation) (b : AssemblyEncrypted.B) (ki : keyinformation) : option (assemblyinformation * AssemblyPlainFull.B) :=
+Axiom adopt_sealed_spec : forall (b : BufferPlain.buffer_t) (s : AssemblyPlainSealed.B),
+  adopt_sealed b = Some s -> AssemblyPlainSealed.buffer_len s = BufferPlain.buffer_len b.
+Program Definition decrypt (a : assemblyinformation) (b : AssemblyEncrypted.B) (ki : keyinformation) : option (assemblyinformation * AssemblyPlainSealed.B) :=
     let a' := set_apos a 0 in
     (* fails if the key, the ivec, or the aid do not match, or the data was tampered with *)
     match Cstdio.decrypt (id_buffer_t_from_enc b) (aid a) (ivec ki) (pkey ki) with
     | None => None
     | Some (_bsz, bdec) =>
-        let b' := id_assembly_plain_buffer_t_from_buf bdec in
-        Some (a', b')
+        match adopt_sealed bdec with
+        | None => None
+        | Some b' => Some (a', b')
+        end
     end.
 
 Axiom chunk_identifier : configuration -> aid_t -> positive -> string.

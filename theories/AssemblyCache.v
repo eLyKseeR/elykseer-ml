@@ -155,7 +155,7 @@ Program Definition ensure_assembly (ac0 : assemblycache) (sel_aid : Assembly.aid
            Some (env, set_envs ac0 (env :: nil))
         end
     | e1 :: nil =>
-        if String.eqb (aid e1.(cur_assembly AssemblyPlainFull.B)) sel_aid then
+        if String.eqb (aid e1.(cur_assembly AssemblyPlainSealed.B)) sel_aid then
             Some (e1, ac0)
         else
             match try_restore_assembly ac0 sel_aid with
@@ -166,15 +166,15 @@ Program Definition ensure_assembly (ac0 : assemblycache) (sel_aid : Assembly.aid
                 else Some (env, set_envs ac0 (env :: e1 :: nil))
             end
     | e1 :: r =>
-        if String.eqb (aid e1.(cur_assembly AssemblyPlainFull.B)) sel_aid then
+        if String.eqb (aid e1.(cur_assembly AssemblyPlainSealed.B)) sel_aid then
             (* found in first position *)
             Some (e1, ac0)
         else
-            let found := List.filter (fun e => String.eqb (aid e.(cur_assembly AssemblyPlainFull.B)) sel_aid) r in
+            let found := List.filter (fun e => String.eqb (aid e.(cur_assembly AssemblyPlainSealed.B)) sel_aid) r in
             match found with
             | efound :: _ =>
                 (* found further down -> move to first position *)
-                let r' := List.filter (fun e => negb (String.eqb (aid e.(cur_assembly AssemblyPlainFull.B)) sel_aid)) r in
+                let r' := List.filter (fun e => negb (String.eqb (aid e.(cur_assembly AssemblyPlainSealed.B)) sel_aid)) r in
                 Some (efound, set_envs ac0 (efound :: e1 :: r'))
             | nil =>
                 match try_restore_assembly ac0 sel_aid with
@@ -198,7 +198,7 @@ Program Fixpoint run_read_requests (ac0 : assemblycache) (reqs : list readqueuee
         | None => (res, ac0)
         | Some (env, ac1) =>
             let buf := BufferPlain.buffer_create h.(rqrlen) in
-            let n := assembly_get_content env.(cur_buffer AssemblyPlainFull.B) h.(rqrlen) h.(rqapos) buf in
+            let n := assembly_get_content env.(cur_buffer AssemblyPlainSealed.B) h.(rqrlen) h.(rqapos) buf in
             (* the checksum catches a meta data entry that points to the wrong place *)
             let ok := andb (N.ltb 0 n)
                         (orb (String.eqb h.(rqchecksum) "") (String.eqb (BufferPlain.calc_checksum buf) h.(rqchecksum))) in
@@ -207,14 +207,17 @@ Program Fixpoint run_read_requests (ac0 : assemblycache) (reqs : list readqueuee
         end
     end.
 
+(* None: an assembly could not be written; the cache must be discarded *)
 Program Fixpoint run_write_requests (ac0 : assemblycache) (reqs : list writequeueentity)
-                                  : assemblycache :=
+                                  : option assemblycache :=
     match reqs with
-    | nil => ac0
+    | nil => Some ac0
     | h :: r =>
         let fhash := h.(qfhash) in
         let fpos := h.(qfpos) in
-        let '(env, (bi, kis)) := EnvironmentWritable.backup ac0.(acwriteenv) fhash fpos h.(qbuffer) in
+        match EnvironmentWritable.backup ac0.(acwriteenv) fhash fpos h.(qbuffer) with
+        | None => None
+        | Some (env, (bi, kis)) =>
         let ackstore' := match kis with
                         | None => ac0.(ackstore)
                         | Some (aid, ki) => KeyListStore.add aid ki ac0.(ackstore)
@@ -229,6 +232,7 @@ Program Fixpoint run_write_requests (ac0 : assemblycache) (reqs : list writequeu
                     rqfpos := fpos |} in *)
 
         run_write_requests ac1 r
+        end
     end.
 
 
@@ -248,31 +252,35 @@ Program Definition iterate_read_queue (ac0 : assemblycache) : (list readqueueres
 (* iterate through the write queue and fulfill each request.
    eliminates the selected requests (by aid) from the queue.
    returns a list of results. *)
-Program Definition iterate_write_queue (ac0 : assemblycache) : assemblycache :=
+Program Definition iterate_write_queue (ac0 : assemblycache) : option assemblycache :=
     match ac0.(acwriteq).(wqueue) with
-    | nil => ac0
+    | nil => Some ac0
     | wq =>
         run_write_requests ac0 wq
     end.
 
-(* finalise and recreate writable environment, and extract chunks from it *)
-Program Definition flush (ac0 : assemblycache) : assemblycache :=
+(* finalise and recreate writable environment, and extract chunks from it.
+   None: a non-empty assembly could not be written; the cache must be discarded *)
+Program Definition flush (ac0 : assemblycache) : option assemblycache :=
     match EnvironmentWritable.finalise_and_recreate_assembly ac0.(acwriteenv) with
-    | None => ac0
+    | None => (* an empty assembly needs no finalising *)
+        if N.eqb (apos ac0.(acwriteenv).(cur_assembly EnvironmentWritable.AB)) 0 then Some ac0 else None
     | Some (env', (aid, ki)) =>
         let ackstore' := KeyListStore.add aid ki ac0.(ackstore) in
-        {| acenvs := nil; acsize := ac0.(acsize); acwriteenv := env'; acconfig := ac0.(acconfig);
+        Some {| acenvs := nil; acsize := ac0.(acsize); acwriteenv := env'; acconfig := ac0.(acconfig);
         acreadq := ac0.(acreadq); acwriteq := ac0.(acwriteq);
         acfbstore := ac0.(acfbstore); ackstore := ackstore'; acfistore := ac0.(acfistore) |}
     end.
 
-(* terminate cache: finalise writable environment and extract chunks from it *)
-Program Definition close (ac0 : assemblycache) : assemblycache :=
+(* terminate cache: finalise writable environment and extract chunks from it.
+   None: a non-empty assembly could not be written; the cache must be discarded *)
+Program Definition close (ac0 : assemblycache) : option assemblycache :=
     match EnvironmentWritable.finalise_assembly ac0.(acwriteenv) with
-    | None => ac0
+    | None => (* an empty assembly needs no finalising *)
+        if N.eqb (apos ac0.(acwriteenv).(cur_assembly EnvironmentWritable.AB)) 0 then Some ac0 else None
     | Some (aid, ki) =>
         let ackstore' := KeyListStore.add aid ki ac0.(ackstore) in
-        {| acenvs := nil; acsize := ac0.(acsize); acwriteenv := EnvironmentWritable.initial_environment ac0.(acconfig); acconfig := ac0.(acconfig);
+        Some {| acenvs := nil; acsize := ac0.(acsize); acwriteenv := EnvironmentWritable.initial_environment ac0.(acconfig); acconfig := ac0.(acconfig);
         acreadq := ac0.(acreadq); acwriteq := ac0.(acwriteq);
         acfbstore := ac0.(acfbstore); ackstore := ackstore'; acfistore := ac0.(acfistore) |}
     end.
@@ -288,7 +296,7 @@ Proof.
     reflexivity.
 Qed.
 
-Lemma emptywrite_id : forall c k, let ac := prepare_assemblycache c k in iterate_write_queue ac = ac.
+Lemma emptywrite_id : forall c k, let ac := prepare_assemblycache c k in iterate_write_queue ac = Some ac.
 Proof.
     intros.
     unfold iterate_write_queue. simpl.

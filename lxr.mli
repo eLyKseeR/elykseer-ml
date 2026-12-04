@@ -644,6 +644,15 @@ module Assembly :
   module AssemblyPlainFull :
    ASS
 
+  type sealed_slot = Elykseer_base.Slot.t
+
+  val sealed_slot_len : sealed_slot -> n
+
+  val sealed_slot_create : n -> sealed_slot
+
+  module AssemblyPlainSealed :
+   ASS
+
   val set_apos : assemblyinformation -> n -> assemblyinformation
 
   val id_assembly_full_ainfo_from_writable :
@@ -674,21 +683,21 @@ module Assembly :
     (assemblyinformation * AssemblyEncrypted.coq_B) option
 
   val assembly_get_content :
-    AssemblyPlainFull.coq_B -> n -> n -> Cstdio.BufferPlain.buffer_t -> n
+    AssemblyPlainSealed.coq_B -> n -> n -> Cstdio.BufferPlain.buffer_t -> n
 
   val restore :
-    AssemblyPlainFull.coq_B -> blockinformation ->
+    AssemblyPlainSealed.coq_B -> blockinformation ->
     Cstdio.BufferPlain.buffer_t option
 
   val id_buffer_t_from_enc :
     AssemblyEncrypted.coq_B -> Cstdio.BufferEncrypted.buffer_t
 
-  val id_assembly_plain_buffer_t_from_buf :
-    Cstdio.BufferPlain.buffer_t -> AssemblyPlainFull.coq_B
+  val adopt_sealed :
+    Cstdio.BufferPlain.buffer_t -> AssemblyPlainSealed.coq_B option
 
   val decrypt :
     assemblyinformation -> AssemblyEncrypted.coq_B -> keyinformation ->
-    (assemblyinformation * AssemblyPlainFull.coq_B) option
+    (assemblyinformation * AssemblyPlainSealed.coq_B) option
 
   val chunk_identifier :
     Configuration.configuration -> aid_t -> positive -> string
@@ -872,14 +881,14 @@ module Environment :
 
     val backup :
       coq_AB environment -> string -> n -> Cstdio.BufferPlain.buffer_t ->
-      coq_AB
+      (coq_AB
       environment * (Assembly.blockinformation * (Assembly.aid_t * Assembly.keyinformation)
-      option)
+      option)) option
    end
 
   module EnvironmentReadable :
    sig
-    type coq_AB = Assembly.AssemblyPlainFull.coq_B
+    type coq_AB = Assembly.AssemblyPlainSealed.coq_B
 
     type coq_E = coq_AB environment
 
@@ -995,16 +1004,16 @@ module AssemblyCache :
     readqueueresult list * assemblycache
 
   val run_write_requests :
-    assemblycache -> writequeueentity list -> assemblycache
+    assemblycache -> writequeueentity list -> assemblycache option
 
   val iterate_read_queue :
     assemblycache -> readqueueresult list * assemblycache
 
-  val iterate_write_queue : assemblycache -> assemblycache
+  val iterate_write_queue : assemblycache -> assemblycache option
 
-  val flush : assemblycache -> assemblycache
+  val flush : assemblycache -> assemblycache option
 
-  val close : assemblycache -> assemblycache
+  val close : assemblycache -> assemblycache option
  end
 
 type 'x compare2 =
@@ -1801,11 +1810,12 @@ module Processor :
 
   val update_cache : processor -> AssemblyCache.assemblycache -> processor
 
-  val backup_block : processor -> AssemblyCache.writequeueentity -> processor
+  val backup_block :
+    processor -> AssemblyCache.writequeueentity -> processor option
 
-  val run_write_requests : processor -> processor
+  val run_write_requests : processor -> processor option
 
-  val close : processor -> processor
+  val close : processor -> processor option
 
   val block_sz : n
 
@@ -1815,7 +1825,7 @@ module Processor :
 
   val rec_file_backup_inner :
     Assembly.blockinformation list -> processor -> string -> Cstdio.fptr ->
-    processor option
+    (bool * processor) option
 
   val open_file_backup :
     processor -> Filesupport.fileinformation -> Assembly.blockinformation
@@ -1845,7 +1855,7 @@ module Processor :
 
   val file_backup :
     processor -> (string -> string option) -> (string ->
-    Assembly.blockinformation list) -> Filesystem.path -> processor
+    Assembly.blockinformation list) -> Filesystem.path -> processor option
 
   val file_restore :
     processor -> Filesystem.path -> Filesystem.path ->

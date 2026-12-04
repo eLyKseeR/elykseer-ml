@@ -44,11 +44,12 @@
   Axioms: Filesystem.Filesystem.Path.file_exists
   Axioms: Filesystem.Filesystem.Path.from_string
   Axioms: Utilities.Utilities.rnd256
+  Axioms: adopt_sealed
   Axioms: assembly_get_content
   Axioms: chunk_identifier_path
-  Axioms: id_assembly_plain_buffer_t_from_buf
   Axioms: id_buffer_t_from_enc
   Axioms: id_enc_from_buffer_t
+  Axioms: sealed_slot
 == LXR.AssemblyCache.AssemblyCache.emptywrite_id
   Axioms: Conversion.Conversion.i2s
   Axioms: Conversion.Conversion.n2i
@@ -82,6 +83,7 @@
   Axioms: id_assembly_full_buffer_from_writable
   Axioms: id_buffer_t_from_enc
   Axioms: id_buffer_t_from_full
+  Axioms: sealed_slot
 == LXR.Distribution.Distribution.plan_covers
   (closed under the global context)
 == LXR.Distribution.Distribution.ok_plan_complete
@@ -135,8 +137,9 @@
   Axioms: Cstdio.Cstdio.BufferEncrypted.buffer_t
   Axioms: Cstdio.Cstdio.BufferPlain.buffer_t
   Axioms: Cstdio.Cstdio.cpp_decrypt_buffer
-  Axioms: id_assembly_plain_buffer_t_from_buf
+  Axioms: adopt_sealed
   Axioms: id_buffer_t_from_enc
+  Axioms: sealed_slot
 == LXR.Assembly.Assembly.recall
   Axioms: Cstdio.Cstdio.BufferEncrypted.buffer_create
   Axioms: Cstdio.Cstdio.BufferEncrypted.buffer_len
@@ -157,6 +160,7 @@
   Axioms: Cstdio.Cstdio.BufferPlain.buffer_t
   Axioms: Cstdio.Cstdio.BufferPlain.calc_checksum
   Axioms: assembly_get_content
+  Axioms: sealed_slot
 == LXR.Assembly.Assembly.extract
   Axioms: Cstdio.Cstdio.BufferEncrypted.buffer_create
   Axioms: Cstdio.Cstdio.BufferEncrypted.buffer_t
@@ -223,14 +227,16 @@
   Axioms: Cstdio.Cstdio.fread
   Axioms: Filesystem.Filesystem.Path.file_exists
   Axioms: Filesystem.Filesystem.Path.from_string
+  Axioms: adopt_sealed
   Axioms: chunk_identifier_path
-  Axioms: id_assembly_plain_buffer_t_from_buf
   Axioms: id_buffer_t_from_enc
   Axioms: id_enc_from_buffer_t
+  Axioms: sealed_slot
 == LXR.Processor.Processor.prepare_processor
   Axioms: Cstdio.Cstdio.BufferPlain.buffer_create
   Axioms: Cstdio.Cstdio.BufferPlain.buffer_t
   Axioms: Utilities.Utilities.rnd256
+  Axioms: sealed_slot
 == LXR.Processor.Processor.file_backup
   Axioms: Conversion.Conversion.i2s
   Axioms: Conversion.Conversion.n2i
@@ -271,6 +277,7 @@
   Axioms: id_assembly_full_buffer_from_writable
   Axioms: id_buffer_t_from_enc
   Axioms: id_buffer_t_from_full
+  Axioms: sealed_slot
 == LXR.Processor.Processor.file_restore
   Axioms: Conversion.Conversion.i2s
   Axioms: Conversion.Conversion.n2i
@@ -299,11 +306,12 @@
   Axioms: Filesystem.Filesystem.Path.to_string
   Axioms: Filesystem.Filesystem.create_directories
   Axioms: Filesystem.Filesystem.path
+  Axioms: adopt_sealed
   Axioms: assembly_get_content
   Axioms: chunk_identifier_path
-  Axioms: id_assembly_plain_buffer_t_from_buf
   Axioms: id_buffer_t_from_enc
   Axioms: id_enc_from_buffer_t
+  Axioms: sealed_slot
 == LXR.Processor.Processor.list_directory_entries
   Axioms: Filesystem.Filesystem.Direntry.as_path
   Axioms: Filesystem.Filesystem.Direntry.is_directory
@@ -343,6 +351,7 @@
   Axioms: id_assembly_full_buffer_from_writable
   Axioms: id_buffer_t_from_enc
   Axioms: id_buffer_t_from_full
+  Axioms: sealed_slot
 == LXR.Distribution.Distribution.run
   Axioms: Filesystem.Filesystem.Path.file_exists
   Axioms: Filesystem.Filesystem.Path.file_size
@@ -405,6 +414,7 @@
   Axioms: Utilities.Utilities.now_ms
   Axioms: Utilities.Utilities.rnd256
   Axioms: Utilities.Utilities.sleep_until
+  Axioms: adopt_sealed
   Axioms: assembly_add_content
   Axioms: assembly_get_content
   Axioms: chunk_identifier_path
@@ -413,9 +423,9 @@
   Axioms: id_assembly_enc_buffer_t_from_buf
   Axioms: id_assembly_full_ainfo_from_writable
   Axioms: id_assembly_full_buffer_from_writable
-  Axioms: id_assembly_plain_buffer_t_from_buf
   Axioms: id_buffer_t_from_enc
   Axioms: id_buffer_t_from_full
   Axioms: id_enc_from_buffer_t
   Axioms: s3_get_object
   Axioms: s3_put_object
+  Axioms: sealed_slot

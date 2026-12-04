@@ -16,3 +16,7 @@ val add_content : src:b -> sz:int -> pos:int -> tgt:b -> int
     @raise Content_error if the copy is rejected
  *)
 val get_content : src:b -> sz:int -> pos:int -> tgt:b -> int
+
+(** [check op sz pos res] returns [res] if it is not negative, otherwise raises [Content_error]
+    with the description of the error code of the C++ code (shared with {!Slot}) *)
+val check : string -> int -> int -> int -> int

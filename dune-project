@@ -26,7 +26,7 @@
    (ocaml (>= 5.1.1))
    dune
    yojson
-   (elykseer_crypto (and (>= 2.2.0) (< 3.0.0)))
+   (elykseer_crypto (and (>= 3.0.1) (< 4.0.0)))
    (mlcpp_chrono (and (>= 0.9.0) (< 0.10.0)))
    (alcotest :with-test)
    (alcotest-lwt :with-test)

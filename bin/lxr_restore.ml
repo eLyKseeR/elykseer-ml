@@ -13,8 +13,12 @@ let arg_chunkpath = ref ""
 let arg_outpath = ref (Filename.get_temp_dir_name ())
 let arg_myid = ref Cli.default_myid
 let arg_verify = ref false
+(* cache of decrypted assemblies; unset = defaults / environment (see Elykseer_base.Slot) *)
+let arg_noseal = ref false
+let arg_cipher = ref ""
+let arg_threads = ref (-1)
 
-let usage_msg = "lxr_restore -x chunkpath -d dbpath [-o outpath] [-v] [-i myid] <file1> [<file2>] ...\n       lxr_restore --verify -x chunkpath -d dbpath [-v] [-i myid] [<file1> ...]"
+let usage_msg = "lxr_restore -x chunkpath -d dbpath [-o outpath] [-v] [-i myid] [--no-seal] [--cipher chacha20|aes256ctr] [--threads n] <file1> [<file2>] ...\n       lxr_restore --verify -x chunkpath -d dbpath [-v] [-i myid] [<file1> ...]"
 
 let argspec =
   [
@@ -24,6 +28,9 @@ let argspec =
     ("-d", Arg.Set_string arg_dbpath, "sets database path");
     ("-n", Arg.Int (fun _ -> prerr_endline "lxr_restore: parameter -n is obsolete and ignored, the number of chunks is read from the key information"), "obsolete, ignored");
     ("-i", Arg.Set_string arg_myid, "sets own identifier");
+    ("--no-seal", Arg.Set arg_noseal, "keep decrypted assemblies in memory unsealed (also: LXR_SEAL=0); for debugging and measurements");
+    ("--cipher", Arg.Symbol (["chacha20"; "aes256ctr"], fun c -> arg_cipher := c), " cipher that seals decrypted assemblies in memory (default aes256ctr; also: LXR_CIPHER); chacha20 for CPUs without AES instructions");
+    ("--threads", Arg.Set_int arg_threads, "number of threads that load a decrypted assembly into the cache (default: performance cores, at most 8; also: LXR_THREADS)");
     ("--verify", Arg.Set arg_verify, "restores into a temporary directory, compares each file with its checksum from the meta data, and removes it; without file names: all files of the identifier");
   ]
 
@@ -132,12 +139,17 @@ let exists_output_dir d =
     end
 
 let main () = Arg.parse argspec anon_args_fun usage_msg;
+    let () = Elykseer_base.Slot.configure
+        ?seal:(if !arg_noseal then Some false else None)
+        ?cipher:(match !arg_cipher with "chacha20" -> Some Elykseer_base.Slot.Chacha20 | "aes256ctr" -> Some Elykseer_base.Slot.Aes256ctr | _ -> None)
+        ?threads:(if !arg_threads >= 0 then Some !arg_threads else None) () in
     let () = if !arg_files <> [] || !arg_verify then begin
         Cli.require argspec usage_msg [("-x", !arg_chunkpath); ("-d", !arg_dbpath)];
         Cli.require_db !arg_dbpath;
         Cli.warn_default_myid !arg_myid end in
-    if (!arg_verify || List.length !arg_files > 0)
-       && (!arg_verify || exists_output_dir !arg_outpath)
+    if not !arg_verify && !arg_files <> [] && not (exists_output_dir !arg_outpath) then
+      Lwt.return 1
+    else if !arg_verify || !arg_files <> []
     then
       let myid = !arg_myid in
       let tracer = if !arg_verbose then Tracer.stdoutTracerDebug else Tracer.stdoutTracerWarning in

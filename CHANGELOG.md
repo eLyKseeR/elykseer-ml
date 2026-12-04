@@ -1,16 +1,66 @@
 # Changelog
 
-## unreleased - 2026-12-01
+## [0.10.4] - 2026-12-04
 
 ### Change
+
+- AssemblyCache: decrypted assemblies are held as sealed, linearised slots (`elykseer-base/slot_core.*`,
+  `Slot`): one SIMD transpose when an assembly is loaded, reads are a copy plus an XOR of the keystream;
+  the cache no longer keeps them in plaintext. Slots are sealed with AES-256-CTR (default) or ChaCha20,
+  with a random key per process and a random nonce per slot. Restoring a 200 MB file with 64 MiB
+  assemblies: 3.4-4.1 s -> 1.95 s. See `doc/05a_Sealed_Slots.md`
+- "lxr_restore": new options `--cipher`, `--threads` and `--no-seal`; environment `LXR_CIPHER`,
+  `LXR_THREADS`, `LXR_SEAL`
+- "lxr_distribute": plan, copies and retries are now Coq code (`theories/Distribution.v`). Transient
+  failures are retried with exponential backoff, configurable per sink (`retry`: `max_attempts`,
+  `base_delay_ms`, `max_delay_ms`, `deadline_ms`); GET succeeds if every chunk was restored from at least
+  one sink
+- format: no random header in new assemblies, data starts at apos 0 (leftover from AES-CBC; with
+  AES-256-GCM and a fresh key/nonce per assembly it added nothing). Existing assemblies restore
+  unchanged since each block stores its own `blockapos`.
+
+### Fix
+
+- **data loss:** if a full assembly could not be written during a backup, "lxr_backup" kept appending to
+  the same, possibly already encrypted, buffer. It now aborts, saves no meta data and exits with code 1
+- if the last assembly cannot be written at the end of a backup, "lxr_backup" aborts without saving meta
+  data
+- a file that fails during its backup no longer rolls the cache back; assemblies finalised while reading it
+  keep their keys
+- "lxr_backup": an `Elykseer_base.Assembly.Content_error` now aborts the run; before, it continued with
+  the next file
+- "lxr_restore" exits with code 1 if the output directory does not exist
+
+### Incompatible
+
+- requires elykseer-crypto >= 3.0.1 (stream ciphers)
+- library API: `EnvironmentWritable.backup`, `AssemblyCache.iterate_write_queue`, `AssemblyCache.flush`,
+  `AssemblyCache.close`, `Processor.file_backup`, `Processor.close` and related functions return `option`;
+  `None` means an assembly could not be written and the state must be discarded
+- library API: `Assembly.restore` and `assembly_get_content` use the sealed slot type
+
+### Proofs
 
 - CheckApos: prove the incremental (cnum, cidx) stepping in `assembly.cxx` equals the closed-form
   striped index `(pos mod nch) * chunksize + pos / nch` (`incremental_eq_stripe`)
 - CheckApos: prove the striped index is a bijection on `[0, nch * chunksize)` (`stripe_range`,
   `unstripe_stripe`, `stripe_unstripe`, `stripe_injective`)
-- format: no random header in new assemblies, data starts at apos 0 (leftover from AES-CBC; with
-  AES-256-GCM and a fresh key/nonce per assembly it added nothing). Existing assemblies restore
-  unchanged since each block stores its own `blockapos`.
+- Distribution: proofs on the plan (every chunk is covered, group sizes follow the weights) and on the
+  retry schedule (bounded attempts and delays, deadline respected, one result per planned copy)
+- trust base (`Assumptions.expected`): axiom `adopt_sealed` and type `sealed_slot` replace the identity
+  cast `id_assembly_plain_buffer_t_from_buf`
+
+### Test
+
+- unit tests for sealed slots (`test/testSlot.ml`, standalone `qa/bench/slot_test.cpp`) and for failing
+  backups; command line tests for the new exit codes and for retries in "lxr_distribute"
+- QuickChick tests for the distribution (`theories/tests/quickchick.sh`)
+
+### Build
+
+- container images are published to ghcr.io; the base image is built only if its `BASE_VERSION` tag does
+  not exist yet
+- GitHub workflows renamed to `*.yaml`
 
 ## [0.10.3] - 2026-11-12
 

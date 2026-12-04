@@ -2,6 +2,7 @@ let plain = [
   TestPBT.test;
   TestAssembly.test;
   TestSecurity.test;
+  TestSlot.test;
   TestUtils.test;
 ]
 
