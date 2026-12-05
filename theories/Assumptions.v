@@ -17,7 +17,7 @@
  To accept a change on purpose: `theories/assumptions.sh update` and commit the result.
  *)
 
-From LXR Require Import Assembly AssemblyCache CheckApos Distribution Environment Nchunks Processor.
+From LXR Require Import Assembly AssemblyCache CheckApos Distribution DistributionReplicas Environment Nchunks Processor.
 
 (** * Proved statements
 
@@ -57,6 +57,10 @@ Locate AssemblyCache.emptywrite_id.
 Print Assumptions AssemblyCache.emptywrite_id.
 Locate Distribution.plan_covers.
 Print Assumptions Distribution.plan_covers.
+Locate DistributionReplicas.copies_exact.
+Print Assumptions DistributionReplicas.copies_exact.
+Locate DistributionReplicas.plan_replicas.
+Print Assumptions DistributionReplicas.plan_replicas.
 Locate Distribution.ok_plan_complete.
 Print Assumptions Distribution.ok_plan_complete.
 Locate Distribution.attempts_bounded.

@@ -15,7 +15,7 @@
 
 From QuickChick Require Import QuickChick.
 From Stdlib Require Import ZArith NArith Lists.List Bool.
-From LXR Require Import Distribution.
+From LXR Require Import Distribution DistributionReplicas.
 Import ListNotations QcNotation.
 
 Open Scope nat_scope.
@@ -64,6 +64,15 @@ Definition prop_group_sizes :=
                                        (List.map (fun w => Nat.min w (length ks)) ws)
         then true else false)).
 QuickChick prop_group_sizes.
+
+(* copies_exact *)
+Definition prop_copies_exact :=
+    forAll genKeys (fun ks => forAll genWeights (fun ws =>
+        let gs := distribute_by_weight ks (Ns ws) in
+        forallb (fun i =>
+            Nat.eqb (length (filter (holds nat Nat.eq_dec i) gs))
+                    (copies (length ks) (total_weight (length ks) (Ns ws)) i)) ks)).
+QuickChick prop_copies_exact.
 
 (* plan_covers and plan_only_chunks *)
 Definition prop_plan_covers :=

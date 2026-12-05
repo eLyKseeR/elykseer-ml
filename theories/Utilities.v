@@ -92,6 +92,12 @@ Proof.
    - f_equal; auto.
 Qed.
 
+Lemma take_list_firstn : forall [B : Set] n (ls : list B), take_list n ls = List.firstn n ls.
+Proof. intros B n ls; revert n; induction ls; destruct n; simpl; f_equal; auto. Qed.
+
+Lemma drop_drop : forall [B : Set] n m (ls : list B), drop_list m (drop_list n ls) = drop_list (n + m) ls.
+Proof. intros B n; induction n; intros m ls; destruct ls; simpl; auto; destruct m; reflexivity. Qed.
+
 Lemma take_list_app_ge : forall [B : Set] n (l1 l2 : list B),
    List.length l1 <= n -> take_list n (l1 ++ l2) = l1 ++ take_list (n - List.length l1) l2.
 Proof.

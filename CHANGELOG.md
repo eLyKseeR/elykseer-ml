@@ -47,6 +47,8 @@
   `unstripe_stripe`, `stripe_unstripe`, `stripe_injective`)
 - Distribution: proofs on the plan (every chunk is covered, group sizes follow the weights) and on the
   retry schedule (bounded attempts and delays, deadline respected, one result per planned copy)
+- Distribution: proofs on replication: the exact number of sinks that hold a chunk (`copies_exact`);
+  weights summing to `k` times the number of chunks give at least `k` copies (`plan_replicas`)
 - trust base (`Assumptions.expected`): axiom `adopt_sealed` and type `sealed_slot` replace the identity
   cast `id_assembly_plain_buffer_t_from_buf`
 

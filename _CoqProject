@@ -5,6 +5,7 @@ theories/Filesystem.v
 theories/Filesupport.v
 theories/Environment.v
 theories/Distribution.v
+theories/DistributionReplicas.v
 theories/Nchunks.v
 theories/Assembly.v
 theories/Tracer.v

@@ -86,6 +86,10 @@
   Axioms: sealed_slot
 == LXR.Distribution.Distribution.plan_covers
   (closed under the global context)
+== LXR.DistributionReplicas.DistributionReplicas.copies_exact
+  (closed under the global context)
+== LXR.DistributionReplicas.DistributionReplicas.plan_replicas
+  (closed under the global context)
 == LXR.Distribution.Distribution.ok_plan_complete
   (closed under the global context)
 == LXR.Distribution.Distribution.attempts_bounded
