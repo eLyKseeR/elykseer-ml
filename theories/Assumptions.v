@@ -57,6 +57,10 @@ Locate AssemblyCache.emptywrite_id.
 Print Assumptions AssemblyCache.emptywrite_id.
 Locate Distribution.plan_covers.
 Print Assumptions Distribution.plan_covers.
+Locate Distribution.plan_get_only_holders.
+Print Assumptions Distribution.plan_get_only_holders.
+Locate Distribution.plan_get_covers.
+Print Assumptions Distribution.plan_get_covers.
 Locate DistributionReplicas.copies_exact.
 Print Assumptions DistributionReplicas.copies_exact.
 Locate DistributionReplicas.plan_replicas.

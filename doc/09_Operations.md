@@ -6,10 +6,10 @@
 
 | item | option | if lost |
 |---|---|---|
-| meta data database (irmin git store) | `-d` | **nothing can be restored**: it holds the encryption keys and the file → block → assembly mapping |
+| meta data database (irmin git store) | `-d` (`-D` of `lxr_distribute`) | **nothing can be restored**: it holds the encryption keys and the file → block → assembly mapping, and the record of which sink holds which chunk |
 | chunks | `-x` (and sinks of `lxr_distribute`) | files with blocks in a lost assembly cannot be restored |
 | identifier | `-i` | meta data and chunks cannot be found (all identifiers depend on it) |
-| number of chunks per assembly | `-n` | assemblies cannot be read; use the same value for backup, restore and distribute |
+| number of chunks per assembly | `-n` | assemblies cannot be read; use the same value for backup, restore and distribute (`lxr_distribute` requires it without `-D`, with `-D` it takes it from the database) |
 | file names as given to `lxr_backup` | | restore is by name; list them with `lxr_relfiles` |
 
 Record `-i` and `-n` next to the database, they are not secret.
@@ -25,6 +25,7 @@ The keys are stored in plain text (see [Format](08_Format.md#meta-data-database)
   git -C "$DB" bundle create /secure/lxr-db-$(date +%F).bundle --all   # absolute path: -C changes the directory
   ```
 - keep several generations: a damaged database copy is only noticed on restore
+- distribute with `lxr_distribute -D <dbpath>` and copy the database **after** that: only then does the copy record where the chunks are. Do not run it while a backup writes to the same database
 
 ## Restore drill
 
@@ -36,8 +37,10 @@ mkdir -p drill/chunks drill/out
 # 1. database from the off-site copy (or unpack the tar archive)
 git clone --no-checkout /secure/lxr-db-YYYY-MM-DD.bundle drill/db
 # 2. chunks from the sinks, for each assembly id (see lxr_relfiles output, column "aid"),
-#    with the same weights as for PUT (e.g. 8 8 for two sinks)
-lxr_distribute -d GET -a "$AID" -n $NCHUNKS -i $MYID -x drill/chunks -c sinks.json 8 8
+#    from the sinks recorded in the database
+lxr_distribute -d GET -D drill/db -a "$AID" -i $MYID -x drill/chunks -c sinks.json
+#    chunks distributed without -D: give the same weights as for PUT (e.g. 8 8 for two sinks)
+#    lxr_distribute -d GET -a "$AID" -n $NCHUNKS -i $MYID -x drill/chunks -c sinks.json 8 8
 # 3. verify all files against their checksums
 lxr_restore --verify -x drill/chunks -d drill/db -i $MYID
 # 4. restore a sample of files and compare with the originals
@@ -53,7 +56,7 @@ A drill passes if all commands exit with 0 and the files compare equal.
 |---|---|---|---|
 | `lxr_backup` | all files backed up | a file could not be read or backed up, or a block refers to an assembly without key | usage error |
 | `lxr_restore` | all files restored (or verified) completely | a file has no meta data, already exists, escapes `-o`, could not be restored completely (it is removed), or fails `--verify` | usage error, no database |
-| `lxr_distribute` | all chunks copied or already present | a chunk could not be copied | usage error, invalid sink configuration |
+| `lxr_distribute` | all chunks copied or already present | a chunk could not be copied, no configured sink holds it, or the record (`-D`) is missing, damaged or could not be written | usage error, invalid sink configuration, `-n` missing without `-D`, `-D` without database or without a key for the assembly |
 
 ## Failure modes
 

@@ -3775,6 +3775,12 @@ module Distribution =
   | S3 s0 -> f s0
   | FS s0 -> f0 s0
 
+  (** val sink_name : sink_type -> string **)
+
+  let sink_name = function
+  | S3 x -> x.name
+  | FS x -> x.name
+
   (** val chunk_key_of_cid : string -> string **)
 
   let chunk_key_of_cid cid =
@@ -3819,6 +3825,27 @@ module Distribution =
     if valid_weights (length sinks) (N.of_nat (length ks)) ws
     then Some (combine sinks (distribute_by_weight ks ws))
     else None
+
+  (** val held_by : string -> (string * string list) -> bool **)
+
+  let held_by n0 e =
+    existsb ((=) n0) (snd e)
+
+  (** val plan_get :
+      ('a1 -> string) -> 'a1 list -> (string * string list) list ->
+      ('a1 * string list) list **)
+
+  let plan_get sname sinks hs =
+    map (fun s -> (s, (map fst (filter (held_by (sname s)) hs)))) sinks
+
+  (** val unheld :
+      ('a1 -> string) -> 'a1 list -> (string * string list) list -> string
+      list **)
+
+  let unheld sname sinks hs =
+    map fst
+      (filter (fun e -> negb (existsb (fun s -> held_by (sname s) e) sinks))
+        hs)
 
   (** val delay : retrypolicy -> nat -> n **)
 

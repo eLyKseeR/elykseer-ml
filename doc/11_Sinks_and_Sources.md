@@ -2,7 +2,7 @@
 
 # Sinks and sources — plan
 
-Status: **proposal**. This document plans (1) a record of which sink holds which chunk, (2) checking
+Status: **phase 1 (§12) is implemented**, the rest is a proposal. This document plans (1) a record of which sink holds which chunk, (2) checking
 that the sinks still hold what they should, and (3) **sourcing** chunks from several places, with
 access latency, transfer speed and cost, so that faster and cheaper sources get priority. It also
 lists further sinks (WebDAV, SFTP, IMAP, NFS, SMB, …).
@@ -10,6 +10,8 @@ lists further sinks (WebDAV, SFTP, IMAP, NFS, SMB, …).
 ---
 
 ## 1. Current state
+
+Before phase 1:
 
 | piece | where | what it does |
 |---|---|---|
@@ -208,7 +210,13 @@ backup. One entry per assembly; numbers are strings, as in the other relations:
 ```
 
 * `lxr_distribute -D <db>` records every successful copy, one commit per run (as
-  `Relkeys.add_all`); a repeated `PUT` merges the copies. Without `-D` it behaves as today.
+  `Relkeys.add_all`); a repeated `PUT` merges the copies. Without `-D` nothing is recorded, and `-n` is required.
+* With `-D` the number of chunks comes from the key of the assembly in the database, and the entry
+  lists all of them, also those without a copy.
+* A chunk whose hashes differ from the recorded ones keeps its record; `lxr_distribute` reports it
+  and exits with 1. A damaged entry is reported, not replaced.
+* A copy reported as `Present` is recorded too: an FS sink only compares the size (§5.1), checking
+  the content is phase 2.
 * The history of the distribution is the git log of the database.
 * The entry only changes when the placement changes. Check results go to `relmetrics` (§6.2), so
   audits do not grow the database that holds the keys.
@@ -230,10 +238,12 @@ a check that the runtime lock is released during transfers.
 
 ### 6.1 Which sources hold which chunk
 
-1. **Manifest** (`relchunks`) — authoritative when present.
+1. **Manifest** (`relchunks`) — used by `-d GET -D <db>` without weights: `plan_get`, with
+   `plan_get_only_holders` and `plan_get_covers`.
 2. **Weights replay** — with the old `-d GET <weights>` arguments, compute the same placement as
    before (backward compatibility).
-3. **Discovery** — otherwise ask the sinks with `size`, and record the answers in the manifest.
+3. **Discovery** (phase 2) — otherwise ask the sinks with `size`, and record the answers in the
+   manifest.
 
 The local chunk directory is itself a source: a chunk that is already there is `Present`.
 
@@ -482,7 +492,7 @@ on what to back up, once implemented.
 
 | phase | content | done when |
 |---|---|---|
-| **1 manifest** | `relchunks`, unique sink names, `GET` without weights | restore of chunks with only database, identifier and `sinks.json` |
+| **1 manifest** (done) | `relchunks`, unique sink names, `GET` without weights | restore of chunks with only database, identifier and `sinks.json` |
 | **2 check** | `size` / `get_range`, `lxr_probe`, `lxr_audit`, check results in `relmetrics` | a lost or damaged copy is reported |
 | **3 sourcing** | transfer measurements, cost in the score, selection in Coq, `lxr_restore --sources`, parallel transfers | faster and cheaper sources measurably preferred |
 | **4 more** | WebDAV, SFTP, rclone, IMAP, SMB, NFS; `lxr_audit --repair`; hedging; sourcing inside `Assembly.recall` | each sink passes the conformance tests |

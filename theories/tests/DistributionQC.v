@@ -86,6 +86,22 @@ Definition prop_plan_covers :=
         end)).
 QuickChick prop_plan_covers.
 
+(* plan_get_only_holders and plan_get_covers: sinks are their names "a" or "b" *)
+Definition genHolders : G (list String.string) :=
+    freq [ (1, returnGen []); (1, returnGen ["a"%string]); (1, returnGen ["b"%string]);
+           (1, returnGen ["a"%string; "b"%string]); (1, returnGen ["c"%string]) ].
+Definition prop_plan_get :=
+    forAll (vectorOf 4 genHolders) (fun nss =>
+        let hs := combine ["k1"; "k2"; "k3"; "k4"]%string nss in
+        let sinks := ["a"; "b"]%string in
+        let p := plan_get _ (fun s => s) sinks hs in
+        let planned k := existsb (fun sg => existsb (String.eqb k) (snd sg)) p in
+        let lost k := existsb (String.eqb k) (unheld _ (fun s => s) sinks hs) in
+        forallb (fun sg => forallb (fun k =>
+                    existsb (fun e => String.eqb k (fst e) && held_by (fst sg) e) hs) (snd sg)) p
+        && forallb (fun e => xorb (planned (fst e)) (lost (fst e))) hs).
+QuickChick prop_plan_get.
+
 (* a plan exists exactly for the weights the CLI accepts: one per sink, summing up to the chunks *)
 Definition prop_valid_weights :=
     forAll genKeys (fun ks => forAll genWeights (fun ws => forAll (choose (0, 4)) (fun nsinks =>

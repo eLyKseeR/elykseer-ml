@@ -445,6 +445,10 @@ Inductive sink_type : Type :=
 
 End Typing.
 
+(* the record of a distribution refers to a sink by its name *)
+Definition sink_name (s : sink_type) : string :=
+    match s with S3 x => x.(name) | FS x => x.(name) end.
+
 (** * Plan: which chunk goes to which sink *)
 
 Section Plan.
@@ -622,6 +626,59 @@ Proof.
 Qed.
 
 End Plan.
+
+(** * Plan from the record: GET every chunk from the sinks that hold it *)
+
+Section Recorded.
+Open Scope list_scope.
+Variable Snk : Type.
+Variable sname : Snk -> string.
+
+(* an entry is a chunk key with the names of the sinks that hold a copy *)
+Definition held_by (n : string) (e : string * list string) : bool :=
+    List.existsb (String.eqb n) (snd e).
+
+Definition plan_get (sinks : list Snk) (hs : list (string * list string)) : list (Snk * list string) :=
+    List.map (fun s => (s, List.map fst (List.filter (held_by (sname s)) hs))) sinks.
+
+(* the chunks that none of the sinks holds *)
+Definition unheld (sinks : list Snk) (hs : list (string * list string)) : list string :=
+    List.map fst (List.filter (fun e => negb (List.existsb (fun s => held_by (sname s) e) sinks)) hs).
+
+Lemma held_by_in : forall n e, held_by n e = true <-> List.In n (snd e).
+Proof.
+    intros n e; unfold held_by; rewrite existsb_exists; split.
+    - intros [x [Hx E]]. apply String.eqb_eq in E. subst; auto.
+    - intro H; exists n; split; auto. apply String.eqb_refl.
+Qed.
+
+(* a chunk is only asked from a sink that holds it *)
+Theorem plan_get_only_holders : forall sinks hs s g k,
+    List.In (s, g) (plan_get sinks hs) -> List.In k g ->
+    List.In s sinks /\ exists ns, List.In (k, ns) hs /\ List.In (sname s) ns.
+Proof.
+    intros sinks hs s g k H Hk. unfold plan_get in H.
+    apply in_map_iff in H. destruct H as [s' [E Hs]]. injection E as -> <-.
+    split; auto. apply in_map_iff in Hk. destruct Hk as [[k' ns] [E He]]. simpl in E; subst k'.
+    apply filter_In in He. destruct He as [He Hh]. apply held_by_in in Hh. exists ns; auto.
+Qed.
+
+(* every recorded chunk that is not reported as unheld is planned *)
+Theorem plan_get_covers : forall sinks hs k ns,
+    List.In (k, ns) hs -> ~ List.In k (unheld sinks hs) ->
+    exists s g, List.In (s, g) (plan_get sinks hs) /\ List.In k g.
+Proof.
+    intros sinks hs k ns He Hu.
+    destruct (List.existsb (fun s => held_by (sname s) (k, ns)) sinks) eqn:E.
+    - apply existsb_exists in E. destruct E as [s [Hs Hh]].
+      exists s, (List.map fst (List.filter (held_by (sname s)) hs)). split.
+      + unfold plan_get. apply in_map_iff. exists s; auto.
+      + apply in_map_iff. exists (k, ns); split; auto. apply filter_In; auto.
+    - exfalso; apply Hu. unfold unheld. apply in_map_iff. exists (k, ns); split; auto.
+      apply filter_In; split; auto. rewrite E; reflexivity.
+Qed.
+
+End Recorded.
 
 (** * Schedule: try every planned chunk, retry transient failures *)
 

@@ -145,9 +145,9 @@ Credentials:
 - only `https` is accepted as protocol, `http` only for `localhost`/loopback.
 - `--insecure` disables the last two checks.
 
-There is one weight per sink: the number of chunks this sink gets. The weights must add up to at least the number of chunks (`-n`); a larger sum stores chunks on more than one sink, e.g. `16 16` puts a full copy on each of two sinks.
+Without the database (`-D`, below), `-n` is required. There is one weight per sink: the number of chunks this sink gets. The weights must add up to at least the number of chunks (`-n`); a larger sum stores chunks on more than one sink, e.g. `16 16` puts a full copy on each of two sinks.
 
-An invalid sink in the configuration (unknown type, missing field, rejected protocol) or weights that do not cover all chunks make `lxr_distribute` exit with code 2; a chunk that could not be copied makes it exit with code 1.
+Sink names must be unique. An invalid sink in the configuration (unknown type, missing field, rejected protocol, name used twice) or weights that do not cover all chunks make `lxr_distribute` exit with code 2; a chunk that could not be copied makes it exit with code 1.
 
 Here, with two filesystem sinks: copy half of the chunks of the assembly to each:
 
@@ -170,3 +170,12 @@ mkdir -p restored.copy
 lxr_restore -x ${PWD}/chunks.copy -d ${ELYKSEER_db} -o restored.copy -i $MYID test1M
 cmp test1M restored.copy/test1M
 ```
+
+With the meta data database (`-D`), `PUT` records which sink holds which chunk, and `GET` needs neither weights nor `-n`:
+
+```sh
+lxr_distribute -d PUT -D ${ELYKSEER_db} -x ${ELYKSEER_chunks} -i $MYID -a $AID -c sinks-fs.json 16 16
+lxr_distribute -d GET -D ${ELYKSEER_db} -x ${PWD}/chunks.record -i $MYID -a $AID -c sinks-fs.json
+```
+
+A repeated `PUT` adds copies to the record. The record refers to sinks by their name: do not rename them.

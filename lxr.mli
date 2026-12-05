@@ -1684,6 +1684,8 @@ module Distribution :
   val sink_type_rec :
     (S3Sink.coq_Sink -> 'a1) -> (FSSink.coq_Sink -> 'a1) -> sink_type -> 'a1
 
+  val sink_name : sink_type -> string
+
   val chunk_key_of_cid : string -> string
 
   val enumerate_chunk_keys :
@@ -1696,6 +1698,15 @@ module Distribution :
   val valid_weights : nat -> n -> n list -> bool
 
   val plan : 'a1 list -> n list -> 'a2 list -> ('a1 * 'a2 list) list option
+
+  val held_by : string -> (string * string list) -> bool
+
+  val plan_get :
+    ('a1 -> string) -> 'a1 list -> (string * string list) list ->
+    ('a1 * string list) list
+
+  val unheld :
+    ('a1 -> string) -> 'a1 list -> (string * string list) list -> string list
 
   val delay : retrypolicy -> nat -> n
 

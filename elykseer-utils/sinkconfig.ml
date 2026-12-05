@@ -93,10 +93,22 @@ let from_json_sink ~insecure c s =
   | Some "S3" -> Option.map (fun s -> Distribution.S3 s) (from_json_s3_sink ~insecure c nm cs ac)
   | _ -> None
 
+(* the record of a distribution refers to a sink by its name: a name used twice is invalid *)
+let unique_names sinks =
+  List.fold_left_map (fun seen sink ->
+      match sink with
+      | None -> (seen, None)
+      | Some s ->
+        let n = Distribution.sink_name s in
+        if List.mem n seen then begin
+          Printf.eprintf "sink name '%s' is used twice\n" n; (seen, None) end
+        else (n :: seen, sink))
+    [] sinks |> snd
+
 let from_json_sinks ~insecure c j =
   match Yojson.Basic.Util.member "sinks" j with
   | `Null -> []
-  | j' -> Yojson.Basic.Util.to_list j' |> List.map (from_json_sink ~insecure c)
+  | j' -> Yojson.Basic.Util.to_list j' |> List.map (from_json_sink ~insecure c) |> unique_names
 
 let has_inline_secrets j =
   match Yojson.Basic.Util.member "sinks" j with

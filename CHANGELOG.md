@@ -15,6 +15,11 @@
   failures are retried with exponential backoff, configurable per sink (`retry`: `max_attempts`,
   `base_delay_ms`, `max_delay_ms`, `deadline_ms`); GET succeeds if every chunk was restored from at least
   one sink
+- "lxr_distribute": new option `-D <db>`: `PUT` records which sink holds which chunk, with the SHA3 of the
+  encrypted chunk and of its 16 KiB segments (new relation `relchunks`); `GET` without weights fetches the
+  chunks from the recorded sinks. Sink names must be unique, a name used twice is a configuration error
+- **breaking:** "lxr_distribute" without `-D` requires `-n`; it defaulted to 16, which silently left out
+  chunks of larger assemblies. With `-D` the number comes from the database
 - format: no random header in new assemblies, data starts at apos 0 (leftover from AES-CBC; with
   AES-256-GCM and a fresh key/nonce per assembly it added nothing). Existing assemblies restore
   unchanged since each block stores its own `blockapos`.
@@ -49,6 +54,8 @@
   retry schedule (bounded attempts and delays, deadline respected, one result per planned copy)
 - Distribution: proofs on replication: the exact number of sinks that hold a chunk (`copies_exact`);
   weights summing to `k` times the number of chunks give at least `k` copies (`plan_replicas`)
+- Distribution: the plan of a `GET` from the record only asks a sink for a chunk it holds, and plans every
+  chunk that a configured sink holds (`plan_get_only_holders`, `plan_get_covers`)
 - trust base (`Assumptions.expected`): axiom `adopt_sealed` and type `sealed_slot` replace the identity
   cast `id_assembly_plain_buffer_t_from_buf`
 

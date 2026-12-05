@@ -304,6 +304,42 @@ let test_scheduler () =
     (match outcome (fake_run (policy ~attempts:0 ~deadline:100000) script [("s1", ["b"])]) with
      | [(_, n, _)] -> n | _ -> -1)
 
+(* the record of a distribution *)
+
+let test_sink_names () =
+  let sink name = Printf.sprintf {|{ "type": "FS", "name": "%s", "credentials": { "user": "*" }, "access": { "basepath": "/tmp" } }|} name in
+  let j = Yojson.Basic.from_string (Printf.sprintf {|{ "sinks": [ %s, %s, %s ] }|} (sink "a") (sink "b") (sink "a")) in
+  Alcotest.(check (list string)) "a name used twice is invalid"
+    ["FS"; "FS"; "none"] (Sinkconfig.from_json_sinks ~insecure:false (config ()) j |> kinds)
+
+let test_chunk_record () =
+  let open Alcotest in
+  let dir = Filename.temp_dir "lxr_record" "" in
+  let size = Conversion.n2i Distribution.chunk_size in
+  (* binary content: the hashes must cover the bytes after a NUL *)
+  let data = String.init size (fun i -> if i = size - 1 then 'x' else '\000') in
+  write_file (Filename.concat dir "aa/bb/k1.lxr") 0;
+  Out_channel.with_open_bin (Filename.concat dir "aa/bb/k1.lxr") (fun oc -> output_string oc data);
+  write_file (Filename.concat dir "aa/bb/k2.lxr") 10;
+  let keys = ["aa/bb/k1.lxr"; "aa/bb/k2.lxr"] in
+  let describe copied = Relchunks.describe ~chunkpath:dir ~stored:"t1" keys ~copied in
+  let r = describe ["s1", "aa/bb/k1.lxr"] in
+  let c1 = List.hd r and c2 = List.nth r 1 in
+  check string "chunk hash" (Elykseer_crypto.Sha3_256.file (Filename.concat dir "aa/bb/k1.lxr")) c1.sha3;
+  check int "segments" (size / Relchunks.segment_size) (List.length c1.segments);
+  check bool "the last segment differs from the first" true (List.hd c1.segments <> List.nth c1.segments 15);
+  check string "no hash of a partial chunk" "" c2.sha3;
+  check (list string) "copies" ["s1"] (Relchunks.sinks_of "aa/bb/k1.lxr" r);
+  check (list string) "no copy" [] (Relchunks.sinks_of "aa/bb/k2.lxr" r);
+  let m, conflicts = Relchunks.merge r (describe ["s1", "aa/bb/k1.lxr"; "s2", "aa/bb/k1.lxr"]) in
+  check (list string) "copies add up" ["s1"; "s2"] (Relchunks.sinks_of "aa/bb/k1.lxr" m);
+  check (list string) "no conflict" [] conflicts;
+  let other = List.map (fun (c : Relchunks.chunk) ->
+      if c.cid = 1 then { c with sha3 = "other"; copies = [ { sink = "s3"; stored = "t2" } ] } else c) r in
+  let m', conflicts = Relchunks.merge m other in
+  check (list string) "a changed chunk is a conflict" ["aa/bb/k1.lxr"] conflicts;
+  check bool "and keeps the record" true (m' = m)
+
 let test =
   let open Alcotest in
   "LXR Utils",
@@ -314,6 +350,8 @@ let test =
     test_case "cid subdir" `Quick test_mk_cid_subdir;
     test_case "sink configuration" `Quick test_sinkconfig;
     test_case "sinks.json example" `Quick test_sinks_example;
+    test_case "unique sink names" `Quick test_sink_names;
+    test_case "chunk record" `Quick test_chunk_record;
     test_case "relutils" `Quick test_relutils;
     test_case "counting tracer" `Quick test_tracing;
     test_case "nchunks range" `Quick test_nchunks_spec;
@@ -321,9 +359,24 @@ let test =
     test_case "retry scheduler" `Quick test_scheduler;
   ]
 
+let test_relchunks_roundtrip _ () =
+  let path_db = Filename.temp_dir "lxr_relchunks" "" in
+  let%lwt db = Relchunks.new_map (config ~path_db ()) in
+  let chunks : Relchunks.chunk list =
+    [ { cid = 1; key = "aa/bb/k.lxr"; sha3 = "h"; segments = ["a"; "b"]; copies = [ { sink = "s1"; stored = "t" } ] } ] in
+  let aid = "abcdef0123" in
+  let%lwt none = Relchunks.find aid db in
+  Alcotest.(check bool) "nothing recorded" true (none = Ok None);
+  let%lwt added = Relchunks.add aid chunks db in
+  Alcotest.(check bool) "stored" true (Result.is_ok added);
+  let%lwt found = Relchunks.find aid db in
+  Alcotest.(check bool) "found" true (found = Ok (Some chunks));
+  Relchunks.close_map db
+
 let test_lwt =
   let open Alcotest_lwt in
   "LXR Relfiles",
   [
     test_case "add and find" `Quick test_relfiles_roundtrip;
+    test_case "chunk record add and find" `Quick test_relchunks_roundtrip;
   ]

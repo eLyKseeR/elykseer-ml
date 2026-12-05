@@ -133,6 +133,8 @@ cat > sinks.json <<EOF
 EOF
 distribute() { "${BIN}/lxr_distribute.exe" -a "${AID}" -n 16 -i "${MYID}" "$@"; }
 expect 2 "missing -a/-x/-c is a usage error" "${BIN}/lxr_distribute.exe" 8 8
+expect 2 "without -D, -n is required" "${BIN}/lxr_distribute.exe" -a "${AID}" -i "${MYID}" -d PUT -x chunks -c sinks.json 8 8
+check "it says so" grep -q "missing -n" out.log
 expect 0 "PUT to two filesystem sinks" distribute -d PUT -x chunks -c sinks.json 8 8
 check "all 16 chunks distributed" test "$(find sink1 sink2 -name '*.lxr' | wc -l | tr -d ' ')" -eq 16
 expect 0 "PUT again skips existing chunks" distribute -d PUT -x chunks -c sinks.json 8 8
@@ -181,6 +183,34 @@ if [ "$(id -u)" -ne 0 ]; then
   check "the deadline stops the retries" grep -q "after 1 attempt$" out.log
   chmod 755 sinkro
 fi
+
+echo "lxr_distribute with a record (-D)"
+rm -rf sink1 sink2 && mkdir sink1 sink2
+"${BIN}/lxr_distribute.exe" -a "${AID}" -i "${MYID}" -d GET -D db -x r0 -c sinks.json > out.log 2>&1
+check "GET of an unrecorded assembly fails with 1" test $? -eq 1
+expect 2 "PUT without weights is a usage error" distribute -d PUT -D db -x chunks -c sinks.json
+expect 2 "GET without weights needs -D" distribute -d GET -x r0 -c sinks.json
+expect 2 "-D without a database is a usage error" distribute -d PUT -D nodb -x chunks -c sinks.json 16 16
+expect 2 "-D with an unknown assembly is a usage error" "${BIN}/lxr_distribute.exe" -a 0123456789abcdef -i "${MYID}" -d PUT -D db -x chunks -c sinks.json 16 16
+expect 2 "-D with the wrong -n is a usage error" distribute -n 32 -d PUT -D db -x chunks -c sinks.json 16 16
+expect 0 "PUT records the copies" distribute -d PUT -D db -x chunks -c sinks.json 8 8
+# restore with only the database, the identifier and the sink configuration
+expect 0 "GET without weights" "${BIN}/lxr_distribute.exe" -a "${AID}" -i "${MYID}" -d GET -D db -x r1 -c sinks.json
+mkdir -p or1
+expect 0 "restore from the fetched chunks" "${BIN}/lxr_restore.exe" -x r1 -d db -i "${MYID}" -o or1 c.bin
+check "restored file is identical" cmp -s c.bin or1/c.bin
+echo '{ "sinks": [ { "type": "FS", "name": "s1", "credentials": { "user": "*" }, "access": { "basepath": "'"${WORK}"'/sink1" } } ] }' > one.json
+expect 1 "GET fails for chunks recorded on a sink that is not configured" distribute -d GET -D db -x r2 -c one.json
+check "they are named" grep -q "no configured sink holds this chunk" out.log
+check "the others are fetched" test "$(find r2 -name '*.lxr' | wc -l | tr -d ' ')" -eq 8
+# a second PUT adds copies to the record
+expect 0 "PUT more copies" distribute -d PUT -D db -x chunks -c sinks.json 16 16
+mv sink2 sink2.off
+expect 0 "GET without weights from the remaining sink" distribute -d GET -D db -x r3 -c sinks.json
+check "all 16 chunks fetched" test "$(find r3 -name '*.lxr' | wc -l | tr -d ' ')" -eq 16
+mv sink2.off sink2
+sed 's/"s2"/"s1"/' sinks.json > twice.json
+expect 2 "a sink name used twice is a configuration error" distribute -d PUT -x chunks -c twice.json 8 8
 
 echo "audit regressions"
 # chunks that cannot all be written must fail the backup (half of the chunk subdirectories are read-only)
