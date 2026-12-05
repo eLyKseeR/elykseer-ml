@@ -16,10 +16,22 @@ val load : insecure:bool -> Configuration.configuration -> string ->
   (Yojson.Basic.t * Distribution.sink_type list, string) result
 
 (* the optional "cost" object of a sink; prices in one currency, 0 if not given *)
-type cost = { storage_gb_month : float; egress_gb : float; get_per_1000 : float }
+type cost = { storage_gb_month : float; egress_gb : float; get_per_1000 : float; put_per_1000 : float }
+
+val no_cost : cost
 
 (* the costs by sink name *)
 val costs : Yojson.Basic.t -> ((string * cost) list, string) result
 
 (* "defaults.currency", or "" *)
 val currency : Yojson.Basic.t -> string
+
+(* "defaults.time-value" (default 3600): seconds one accepts to wait to save one unit
+   of currency; 0 ignores cost *)
+val time_value : Yojson.Basic.t -> (int, string) result
+
+(* the optional "roles" and "hints" of a sink, with the defaults of its type *)
+type sourcing = { may_put : bool; may_get : bool; prior_lat_us : int; prior_bw : int (* bytes per second *) }
+
+(* by sink name, in the order of the sinks *)
+val sourcing : Yojson.Basic.t -> Distribution.sink_type list -> ((string * sourcing) list, string) result

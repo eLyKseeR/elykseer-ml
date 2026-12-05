@@ -333,6 +333,9 @@ Extract Constant s3_get_range => "fun c cr res offset len ->
      ~offset:(Conversion.n2i offset) ~length:(Conversion.n2i len) in
    (Conversion.i2z code, (Conversion.i2n n, h))".
 
+Extract Constant timed => "fun f -> Elykseer_base.Parallel.timed Conversion.i2n f".
+Extract Constant parallel_map => "fun f l -> Elykseer_base.Parallel.map f l".
+
 Extract Constant now_ms => "fun () -> Conversion.i2n (Elykseer_base.Clock.now_ms ())".
 Extract Constant sleep_until => "fun due -> Conversion.i2n (Elykseer_base.Clock.sleep_until (Conversion.n2i due))".
 

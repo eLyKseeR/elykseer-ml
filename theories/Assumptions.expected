@@ -86,10 +86,152 @@
   Axioms: sealed_slot
 == LXR.Distribution.Distribution.plan_covers
   (closed under the global context)
-== LXR.Distribution.Distribution.plan_get_only_holders
+== LXR.Distribution.Distribution.assign_each_once
   (closed under the global context)
-== LXR.Distribution.Distribution.plan_get_covers
+== LXR.Distribution.Distribution.assign_only_holders
   (closed under the global context)
+== LXR.Distribution.Distribution.assign_covers
+  (closed under the global context)
+== LXR.Distribution.Distribution.assign_breaker
+  (closed under the global context)
+== LXR.Distribution.Distribution.fetch_complete
+  (closed under the global context)
+== LXR.Distribution.Distribution.get_chunks_verified
+  Axioms: Cstdio.Cstdio.BufferEncrypted.calc_checksum
+  Axioms: Cstdio.Cstdio.BufferEncrypted.from_buffer
+  Axioms: Cstdio.Cstdio.cstdio_buffer
+  Axioms: Cstdio.Cstdio.fclose
+  Axioms: Cstdio.Cstdio.fopen
+  Axioms: Cstdio.Cstdio.fptr
+  Axioms: Cstdio.Cstdio.fread
+  Axioms: Cstdio.Cstdio.fseek
+  Axioms: Filesystem.Filesystem.Path.file_exists
+  Axioms: Filesystem.Filesystem.Path.file_size
+  Axioms: Filesystem.Filesystem.Path.from_string
+  Axioms: Filesystem.Filesystem.Path.is_directory
+  Axioms: Filesystem.Filesystem.Path.parent
+  Axioms: Filesystem.Filesystem.copy_file
+  Axioms: Filesystem.Filesystem.create_directories
+  Axioms: Filesystem.Filesystem.path
+  Axioms: Filesystem.Filesystem.remove
+  Axioms: Filesystem.Filesystem.rename
+  Axioms: Utilities.Utilities.now_ms
+  Axioms: Utilities.Utilities.sha3_256
+  Axioms: Utilities.Utilities.sleep_until
+  Axioms: parallel_map
+  Axioms: parallel_map_spec
+  Axioms: s3_get_object
+  Axioms: timed
+  Axioms: timed_spec
+== LXR.Distribution.Distribution.get_chunks_complete
+  Axioms: Cstdio.Cstdio.BufferEncrypted.calc_checksum
+  Axioms: Cstdio.Cstdio.BufferEncrypted.from_buffer
+  Axioms: Cstdio.Cstdio.cstdio_buffer
+  Axioms: Cstdio.Cstdio.fclose
+  Axioms: Cstdio.Cstdio.fopen
+  Axioms: Cstdio.Cstdio.fptr
+  Axioms: Cstdio.Cstdio.fread
+  Axioms: Cstdio.Cstdio.fseek
+  Axioms: Filesystem.Filesystem.Path.file_exists
+  Axioms: Filesystem.Filesystem.Path.file_size
+  Axioms: Filesystem.Filesystem.Path.from_string
+  Axioms: Filesystem.Filesystem.Path.is_directory
+  Axioms: Filesystem.Filesystem.Path.parent
+  Axioms: Filesystem.Filesystem.copy_file
+  Axioms: Filesystem.Filesystem.create_directories
+  Axioms: Filesystem.Filesystem.path
+  Axioms: Filesystem.Filesystem.remove
+  Axioms: Filesystem.Filesystem.rename
+  Axioms: Utilities.Utilities.now_ms
+  Axioms: Utilities.Utilities.sha3_256
+  Axioms: Utilities.Utilities.sleep_until
+  Axioms: parallel_map
+  Axioms: parallel_map_spec
+  Axioms: s3_get_object
+  Axioms: timed
+== LXR.Distribution.Distribution.get_verified_ok
+  Axioms: Cstdio.Cstdio.BufferEncrypted.calc_checksum
+  Axioms: Cstdio.Cstdio.BufferEncrypted.from_buffer
+  Axioms: Cstdio.Cstdio.cstdio_buffer
+  Axioms: Cstdio.Cstdio.fclose
+  Axioms: Cstdio.Cstdio.fopen
+  Axioms: Cstdio.Cstdio.fptr
+  Axioms: Cstdio.Cstdio.fread
+  Axioms: Cstdio.Cstdio.fseek
+  Axioms: Filesystem.Filesystem.Path.file_exists
+  Axioms: Filesystem.Filesystem.Path.file_size
+  Axioms: Filesystem.Filesystem.Path.from_string
+  Axioms: Filesystem.Filesystem.Path.is_directory
+  Axioms: Filesystem.Filesystem.Path.parent
+  Axioms: Filesystem.Filesystem.copy_file
+  Axioms: Filesystem.Filesystem.create_directories
+  Axioms: Filesystem.Filesystem.path
+  Axioms: Filesystem.Filesystem.remove
+  Axioms: Filesystem.Filesystem.rename
+  Axioms: Utilities.Utilities.sha3_256
+  Axioms: s3_get_object
+== LXR.Distribution.Distribution.local_ready_chunk
+  Axioms: Cstdio.Cstdio.BufferEncrypted.calc_checksum
+  Axioms: Cstdio.Cstdio.BufferEncrypted.from_buffer
+  Axioms: Cstdio.Cstdio.cstdio_buffer
+  Axioms: Cstdio.Cstdio.fclose
+  Axioms: Cstdio.Cstdio.fopen
+  Axioms: Cstdio.Cstdio.fptr
+  Axioms: Cstdio.Cstdio.fread
+  Axioms: Cstdio.Cstdio.fseek
+  Axioms: Filesystem.Filesystem.Path.file_exists
+  Axioms: Filesystem.Filesystem.Path.file_size
+  Axioms: Filesystem.Filesystem.Path.from_string
+  Axioms: Filesystem.Filesystem.path
+== LXR.Distribution.Distribution.run_all_result_each
+  Axioms: Utilities.Utilities.now_ms
+  Axioms: Utilities.Utilities.sleep_until
+  Axioms: parallel_map
+  Axioms: parallel_map_spec
+  Axioms: timed
+== LXR.Distribution.Distribution.run_ok_was_copied
+  Axioms: Filesystem.Filesystem.Path.file_exists
+  Axioms: Filesystem.Filesystem.Path.file_size
+  Axioms: Filesystem.Filesystem.Path.from_string
+  Axioms: Filesystem.Filesystem.Path.is_directory
+  Axioms: Filesystem.Filesystem.Path.parent
+  Axioms: Filesystem.Filesystem.copy_file
+  Axioms: Filesystem.Filesystem.create_directories
+  Axioms: Filesystem.Filesystem.path
+  Axioms: Filesystem.Filesystem.remove
+  Axioms: Filesystem.Filesystem.rename
+  Axioms: Utilities.Utilities.now_ms
+  Axioms: Utilities.Utilities.sha3_256
+  Axioms: Utilities.Utilities.sleep_until
+  Axioms: parallel_map
+  Axioms: parallel_map_spec
+  Axioms: s3_put_object
+  Axioms: timed
+  Axioms: timed_spec
+== LXR.Distribution.Distribution.FSSink.put_copied_is_chunk
+  Axioms: Filesystem.Filesystem.Path.file_exists
+  Axioms: Filesystem.Filesystem.Path.file_size
+  Axioms: Filesystem.Filesystem.Path.from_string
+  Axioms: Filesystem.Filesystem.Path.is_directory
+  Axioms: Filesystem.Filesystem.Path.parent
+  Axioms: Filesystem.Filesystem.copy_file
+  Axioms: Filesystem.Filesystem.create_directories
+  Axioms: Filesystem.Filesystem.path
+  Axioms: Filesystem.Filesystem.remove
+  Axioms: Filesystem.Filesystem.rename
+  Axioms: Utilities.Utilities.sha3_256
+== LXR.Distribution.Distribution.FSSink.put_present_is_chunk
+  Axioms: Filesystem.Filesystem.Path.file_exists
+  Axioms: Filesystem.Filesystem.Path.file_size
+  Axioms: Filesystem.Filesystem.Path.from_string
+  Axioms: Filesystem.Filesystem.Path.is_directory
+  Axioms: Filesystem.Filesystem.Path.parent
+  Axioms: Filesystem.Filesystem.copy_file
+  Axioms: Filesystem.Filesystem.create_directories
+  Axioms: Filesystem.Filesystem.path
+  Axioms: Filesystem.Filesystem.remove
+  Axioms: Filesystem.Filesystem.rename
+  Axioms: Utilities.Utilities.sha3_256
 == LXR.Distribution.Distribution.holders_have_chunk
   (closed under the global context)
 == LXR.Distribution.Distribution.probe_healthy
@@ -388,10 +530,51 @@
   Axioms: Filesystem.Filesystem.create_directories
   Axioms: Filesystem.Filesystem.path
   Axioms: Filesystem.Filesystem.remove
+  Axioms: Filesystem.Filesystem.rename
   Axioms: Utilities.Utilities.now_ms
+  Axioms: Utilities.Utilities.sha3_256
   Axioms: Utilities.Utilities.sleep_until
-  Axioms: s3_get_object
+  Axioms: parallel_map
   Axioms: s3_put_object
+  Axioms: timed
+== LXR.Distribution.Distribution.get_chunks
+  Axioms: Cstdio.Cstdio.BufferEncrypted.calc_checksum
+  Axioms: Cstdio.Cstdio.BufferEncrypted.from_buffer
+  Axioms: Cstdio.Cstdio.cstdio_buffer
+  Axioms: Cstdio.Cstdio.fclose
+  Axioms: Cstdio.Cstdio.fopen
+  Axioms: Cstdio.Cstdio.fptr
+  Axioms: Cstdio.Cstdio.fread
+  Axioms: Cstdio.Cstdio.fseek
+  Axioms: Filesystem.Filesystem.Path.file_exists
+  Axioms: Filesystem.Filesystem.Path.file_size
+  Axioms: Filesystem.Filesystem.Path.from_string
+  Axioms: Filesystem.Filesystem.Path.is_directory
+  Axioms: Filesystem.Filesystem.Path.parent
+  Axioms: Filesystem.Filesystem.copy_file
+  Axioms: Filesystem.Filesystem.create_directories
+  Axioms: Filesystem.Filesystem.path
+  Axioms: Filesystem.Filesystem.remove
+  Axioms: Filesystem.Filesystem.rename
+  Axioms: Utilities.Utilities.now_ms
+  Axioms: Utilities.Utilities.sha3_256
+  Axioms: Utilities.Utilities.sleep_until
+  Axioms: parallel_map
+  Axioms: s3_get_object
+  Axioms: timed
+== LXR.Distribution.Distribution.local_chunk
+  Axioms: Cstdio.Cstdio.BufferEncrypted.calc_checksum
+  Axioms: Cstdio.Cstdio.BufferEncrypted.from_buffer
+  Axioms: Cstdio.Cstdio.cstdio_buffer
+  Axioms: Cstdio.Cstdio.fclose
+  Axioms: Cstdio.Cstdio.fopen
+  Axioms: Cstdio.Cstdio.fptr
+  Axioms: Cstdio.Cstdio.fread
+  Axioms: Cstdio.Cstdio.fseek
+  Axioms: Filesystem.Filesystem.Path.file_exists
+  Axioms: Filesystem.Filesystem.Path.file_size
+  Axioms: Filesystem.Filesystem.Path.from_string
+  Axioms: Filesystem.Filesystem.path
 == LXR.Distribution.Distribution.sink_size
   Axioms: Filesystem.Filesystem.Path.file_size
   Axioms: Filesystem.Filesystem.Path.from_string
@@ -461,9 +644,11 @@
   Axioms: Filesystem.Filesystem.list_directory
   Axioms: Filesystem.Filesystem.path
   Axioms: Filesystem.Filesystem.remove
+  Axioms: Filesystem.Filesystem.rename
   Axioms: ProofIrrelevance.proof_irrelevance
   Axioms: Utilities.Utilities.now_ms
   Axioms: Utilities.Utilities.rnd256
+  Axioms: Utilities.Utilities.sha3_256
   Axioms: Utilities.Utilities.sleep_until
   Axioms: adopt_sealed
   Axioms: assembly_add_content
@@ -477,8 +662,12 @@
   Axioms: id_buffer_t_from_enc
   Axioms: id_buffer_t_from_full
   Axioms: id_enc_from_buffer_t
+  Axioms: parallel_map
+  Axioms: parallel_map_spec
   Axioms: s3_get_object
   Axioms: s3_get_range
   Axioms: s3_head_object
   Axioms: s3_put_object
   Axioms: sealed_slot
+  Axioms: timed
+  Axioms: timed_spec

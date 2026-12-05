@@ -1,8 +1,9 @@
 (* copies the chunks of an assembly to sinks (PUT) or back (GET);
-   the plan, the copies and the retries are Coq code (theories/Distribution.v).
-   With a database (-D), PUT records the copies (relation relchunks) and GET
-   without weights fetches every chunk from the sinks recorded for it; without
-   a record it first asks the sinks which chunks they hold *)
+   the plan, the copies, the retries and the choice of the sources are Coq code
+   (theories/Distribution.v). GET fetches every chunk from one sink that holds it,
+   the best one first. With a database (-D), PUT records the copies (relation
+   relchunks) and GET without weights uses the record; without a record it first
+   asks the sinks which chunks they hold *)
 
 open Elykseer__Lxr
 open Elykseer__Lxr.Configuration
@@ -23,6 +24,8 @@ let arg_dbpath = ref ""
 let arg_myid = ref Cli.default_myid
 let arg_direction = ref "PUT"  (* or GET *)
 let arg_insecure = ref false
+let arg_metricspath = ref ""
+let arg_dryrun = ref false
 
 let argspec =
   [
@@ -34,10 +37,12 @@ let argspec =
     ("-D", Arg.Set_string arg_dbpath, "sets path of the meta data database: PUT records the copies, GET without weights uses the record");
     ("-i", Arg.Set_string arg_myid, "sets own identifier");
     ("-c", Arg.Set_string arg_configpath, "sets path for sink configuration file");
+    ("-m", Arg.Set_string arg_metricspath, "sets path of the repository for transfer measurements (created if missing): they decide which sinks GET prefers");
+    ("--dry-run", Arg.Set arg_dryrun, "shows the plan and what it costs; nothing is transferred or written");
     ("--insecure", Arg.Set arg_insecure, "allows http to non-local hosts and a sink configuration with inline secrets that is readable by group or others");
   ]
 
-let usage_msg = "lxr_distribute -a aid -x chunkpath -c sinks.json (-n nchunks | -D dbpath) [-d GET|PUT] [-i myid] [-v] [--insecure] <weight1> [<weight2>] ...\n  weights, one per sink, may be omitted for -d GET with -D"
+let usage_msg = "lxr_distribute -a aid -x chunkpath -c sinks.json (-n nchunks | -D dbpath) [-d GET|PUT] [-m metricspath] [--dry-run] [-i myid] [-v] [--insecure] <weight1> [<weight2>] ...\n  weights, one per sink, may be omitted for -d GET with -D"
 
 let anon_args_fun fn =
   match int_of_string_opt fn with
@@ -61,49 +66,94 @@ let nchunks_in_db conf aid =
   let%lwt () = Relkeys.close_map db in
   Lwt.return (Option.map (fun (k : Assembly.keyinformation) -> Conversion.p2i k.localnchunks) key)
 
-let find_record conf aid =
-  let%lwt db = Relchunks.new_map conf in
-  let%lwt r = Relchunks.find aid db in
-  let%lwt () = Relchunks.close_map db in
-  Lwt.return r
-
-(* merges the copies into the record; returns the keys of the chunks that differ from it *)
-let save_record conf aid fresh =
-  let%lwt db = Relchunks.new_map conf in
-  let%lwt r = match%lwt Relchunks.find aid db with
-    | Error msg -> Lwt.return (Error msg)
-    | Ok old ->
-      let chunks, conflicts = Relchunks.merge (Option.value old ~default:[]) fresh in
-      Lwt.map (Result.map (fun _ -> conflicts)) (Relchunks.add aid chunks db) in
-  let%lwt () = Relchunks.close_map db in
-  Lwt.return r
-
 let failure code msg = Printf.eprintf "%s\n" msg; exit code
 
-(* true if the copies, pairs of (sink name, key), are now in the record *)
-let record_copies conf aid keys copied =
-  copied = [] ||
-  let fresh = Relchunks.describe ~chunkpath:conf.path_chunks ~stored:(Relchunks.utc_now ()) keys ~copied in
-  match Lwt_main.run (save_record conf aid fresh) with
-  | Error msg -> Printf.eprintf "%s\n" msg; false
-  | Ok conflicts ->
-    List.iter (Printf.eprintf "%s: differs from the recorded chunk, its new copies are not recorded\n") conflicts;
-    conflicts = []
+let print_plan plan =
+  List.iteri (fun i (s, ks) ->
+      Printf.printf "%d : %s, %d chunks\n" (i + 1) (sink_label s) (List.length ks);
+      if !arg_verbose then List.iteri (fun j k -> Printf.printf "  %d: %s\n" (j + 1) k) ks)
+    plan
 
-(* asks every sink for every chunk. The answers are recorded only if all sinks
-   gave one: a partial record would hide the other copies from the next GET.
-   Returns the entries for plan_get and whether recording went well *)
-let discover conf aid dbpath sinks keys =
-  let answers = Distribution.ask Distribution.sink_size sinks keys in
-  let held = Distribution.holders Distribution.sink_name answers in
-  let copied = List.concat_map (fun (k, names) -> List.map (fun n -> (n, k)) names) held in
-  if copied = [] then
-    failure 1 (Printf.sprintf "no distribution of assembly '%s' is recorded in '%s', and no sink answered with one of its chunks" (Assembly.short_aid aid) dbpath);
-  Printf.eprintf "no record of assembly '%s': found %d copies on the sinks\n" (Assembly.short_aid aid) (List.length copied);
-  if Distribution.all_answered answers then (held, record_copies conf aid keys copied)
-  else begin
-    Printf.eprintf "not recorded: a sink did not answer\n"; (held, true)
-  end
+let print_results results =
+  List.iter (fun (f : _ Distribution.final) ->
+      let ok = Distribution.is_ok f.f_result in
+      if !arg_verbose || not ok then
+        Printf.printf "%s %s: %s after %d attempt%s\n" (sink_label f.f_sink) f.f_key
+          (result_label f.f_result) (Sinkconfig.int_of_nat f.f_attempts) (if Sinkconfig.int_of_nat f.f_attempts = 1 then "" else "s"))
+    results
+
+(* 1 if the chunks did not all arrive *)
+let incomplete results =
+  let nfailed = List.length (List.filter (fun (f : _ Distribution.final) -> not (Distribution.is_ok f.f_result)) results) in
+  if nfailed = 0 then Printf.eprintf "distribution incomplete: chunks are missing\n"
+  else Printf.eprintf "distribution incomplete: %d cop%s failed\n" nfailed (if nfailed = 1 then "y" else "ies");
+  1
+
+let saved (src : Sourcing.t) =
+  match Lwt_main.run (Sourcing.save src) with
+  | Ok () -> true
+  | Error msg -> Printf.eprintf "%s\n" msg; false
+
+let gigabytes chunks = float_of_int (chunks * Conversion.n2i Distribution.chunk_size) /. 1e9
+
+(* the plan and its price: uploads and a month of storage, or downloads *)
+let report_dry_run (src : Sourcing.t) plan =
+  print_plan plan;
+  let transfer, storage = List.fold_left (fun (transfer, storage) (s, ks) ->
+      let n = List.length ks in
+      let c = Option.value (List.assoc_opt (Distribution.sink_name s) src.costs) ~default:Sinkconfig.no_cost in
+      match src.direction with
+      | Distribution.PUT ->
+        (transfer +. float_of_int n *. c.put_per_1000 /. 1000., storage +. gigabytes n *. c.storage_gb_month)
+      | Distribution.GET ->
+        (transfer +. float_of_int n *. c.get_per_1000 /. 1000. +. gigabytes n *. c.egress_gb, storage))
+      (0., 0.) plan in
+  if src.direction = Distribution.PUT then begin
+    Printf.printf "upload cost: %.6f %s\n" transfer src.currency;
+    Printf.printf "monthly storage cost: %.6f %s\n" storage src.currency
+  end else
+    Printf.printf "download cost: %.6f %s\n" transfer src.currency;
+  Printf.printf "dry run: nothing was transferred\n";
+  0
+
+let put (src : Sourcing.t) conf keys plan =
+  if !arg_dryrun then report_dry_run src plan else
+  let () = print_plan plan in
+  let results, measurements = Distribution.run plan in
+  print_results results;
+  Sourcing.note src measurements;
+  let kept = saved src in
+  let copied = List.filter_map (fun (f : _ Distribution.final) ->
+      if Distribution.is_ok f.f_result then Some (Distribution.sink_name f.f_sink, f.f_key) else None) results in
+  let recorded = !arg_dbpath = "" || Lwt_main.run (Sourcing.record_copies conf !arg_aid keys copied) in
+  (* every planned copy is wanted *)
+  if not (Distribution.distribution_ok results) then incomplete results
+  else if recorded && kept then 0 else 1
+
+(* what GET would fetch from where: nothing is read from the sinks *)
+let planned_get (src : Sourcing.t) conf expected held =
+  let wanted = List.filter (fun (k, _) ->
+      Distribution.local_chunk (Filename.concat conf.path_chunks k) (expected k) <> Distribution.LocalReady) held in
+  let assigned = Distribution.assign (Conversion.i2n src.time_value) false (fun _ -> Conversion.i2n 0)
+      (Sourcing.sources src) wanted in
+  List.iter (fun ((k, _), source) -> if source = None then Printf.eprintf "%s: no configured sink holds this chunk\n" k) assigned;
+  List.map (fun s ->
+      (s, List.filter_map (fun ((k, _), source) -> if source = Some (Distribution.sink_name s) then Some k else None) assigned))
+    src.sinks
+
+let get (src : Sourcing.t) conf expected held recorded =
+  if !arg_dryrun then report_dry_run src (planned_get src conf expected held) else
+  let r = Sourcing.fetch src ~expected held in
+  print_plan (List.map (fun s ->
+      (s, List.filter_map (fun (f : _ Distribution.final) ->
+           if Distribution.is_ok f.f_result && Distribution.sink_name f.f_sink = Distribution.sink_name s
+           then Some f.f_key else None) r.results))
+      src.sinks);
+  print_results r.results;
+  let kept = saved src in
+  (* every chunk from one sink *)
+  if r.missing <> [] then incomplete r.results
+  else if recorded && kept then 0 else 1
 
 let main () = Arg.parse argspec anon_args_fun usage_msg;
   Cli.require argspec usage_msg [("-a", !arg_aid); ("-x", !arg_chunkpath); ("-c", !arg_configpath)];
@@ -140,54 +190,56 @@ let main () = Arg.parse argspec anon_args_fun usage_msg;
         failure 2 (Printf.sprintf "assembly '%s' has %d chunks, not %d (-n)" (Assembly.short_aid !arg_aid) n !arg_nchunks)
       | Some n -> n in
   let nchunks = Nchunks.from_int n in
-  let sinks = match Sinkconfig.load ~insecure:!arg_insecure conf !arg_configpath with
-    | Ok (_, sinks) -> sinks
+  let src = match Lwt_main.run (Sourcing.load ~insecure:!arg_insecure conf ~configpath:!arg_configpath
+                                  (* a dry run creates no repository *)
+                                  ~metrics:(if !arg_dryrun && not (Cli.db_exists !arg_metricspath) then "" else !arg_metricspath)
+                                  direction) with
+    | Ok src -> src
     | Error msg -> failure 2 msg in
+  let sinks = src.sinks in
   let keys = Distribution.enumerate_chunk_keys conf !arg_aid nchunks in
-  let discovery_recorded = ref true in
-  let plan =
-    if from_record then begin
-      let held = match Lwt_main.run (find_record conf !arg_aid) with
-        | Error msg -> failure 1 msg
-        | Ok (Some chunks) -> List.map (fun k -> (k, Relchunks.sinks_of k chunks)) keys
-        | Ok None ->
-          let held, ok = discover conf !arg_aid !arg_dbpath sinks keys in
-          discovery_recorded := ok;
-          held in
-      List.iter (Printf.eprintf "%s: no configured sink holds this chunk\n")
-        (Distribution.unheld Distribution.sink_name sinks held);
-      Distribution.plan_get Distribution.sink_name sinks held
-    end else
-      let ws = List.rev_map Conversion.i2n !arg_weights in
-      (* a sum above nchunks stores chunks on more than one sink *)
-      match Distribution.plan sinks ws keys with
-      | Some p -> p
+  (* the plan of the weights: one per sink *)
+  let by_weight () =
+    let ws = List.rev_map Conversion.i2n !arg_weights in
+    (* a sum above nchunks stores chunks on more than one sink *)
+    match Distribution.plan sinks ws keys with
+    | Some p -> p
+    | None ->
+      Cli.usage_error argspec usage_msg
+        (Printf.sprintf "need one weight per sink (%d weights for %d sinks) summing up to at least the %d chunks (sum %d)"
+           (List.length ws) (List.length sinks) n (List.fold_left (+) 0 !arg_weights)) in
+  let record () =
+    if not with_db then None else
+      match Lwt_main.run (Sourcing.find_record conf !arg_aid) with
+      | Ok r -> r
+      | Error msg -> failure 1 msg in
+  match direction with
+  | Distribution.PUT ->
+    let plan = by_weight () in
+    List.iter (fun (s, ks) ->
+        let name = Distribution.sink_name s in
+        if ks <> [] && not (List.assoc name src.settings).may_put then
+          Cli.usage_error argspec usage_msg (Printf.sprintf "sink '%s' has no role \"put\": give it the weight 0" name))
+      plan;
+    put src conf keys plan
+  | Distribution.GET ->
+    if from_record then
+      match record () with
+      | Some chunks ->
+        get src conf (Sourcing.expected chunks) (List.map (fun k -> (k, Relchunks.sinks_of k chunks)) keys) true
+      | None when !arg_dryrun ->
+        failure 1 (Printf.sprintf "no distribution of assembly '%s' is recorded: a dry run does not ask the sinks" (Assembly.short_aid !arg_aid))
       | None ->
-        Cli.usage_error argspec usage_msg
-          (Printf.sprintf "need one weight per sink (%d weights for %d sinks) summing up to at least the %d chunks (sum %d)"
-             (List.length ws) (List.length sinks) n (List.fold_left (+) 0 !arg_weights)) in
-  List.iteri (fun i (s, ks) ->
-      Printf.printf "%d : %s, %d chunks\n" (i + 1) (sink_label s) (List.length ks);
-      if !arg_verbose then List.iteri (fun j k -> Printf.printf "  %d: %s\n" (j + 1) k) ks)
-    plan;
-  let results = Distribution.run direction plan in
-  List.iter (fun (f : _ Distribution.final) ->
-      let ok = Distribution.is_ok f.f_result in
-      if !arg_verbose || not ok then
-        Printf.printf "%s %s: %s after %d attempt%s\n" (sink_label f.f_sink) f.f_key
-          (result_label f.f_result) (Sinkconfig.int_of_nat f.f_attempts) (if Sinkconfig.int_of_nat f.f_attempts = 1 then "" else "s"))
-    results;
-  let copied = List.filter_map (fun (f : _ Distribution.final) ->
-      if Distribution.is_ok f.f_result then Some (Distribution.sink_name f.f_sink, f.f_key) else None) results in
-  let recorded =
-    !discovery_recorded && (direction <> Distribution.PUT || not with_db || record_copies conf !arg_aid keys copied) in
-  (* PUT: every planned copy; GET: every chunk from at least one sink *)
-  if not (Distribution.run_ok direction keys results) then begin
-    let nfailed = List.length (List.filter (fun (f : _ Distribution.final) -> not (Distribution.is_ok f.f_result)) results) in
-    if nfailed = 0 then Printf.eprintf "distribution incomplete: chunks are missing\n"
-    else Printf.eprintf "distribution incomplete: %d cop%s failed\n" nfailed (if nfailed = 1 then "y" else "ies");
-    1
-  end
-  else if recorded then 0 else 1
+        match Lwt_main.run (Sourcing.discover ~record:true src !arg_aid keys) with
+        | Error msg -> failure 1 msg
+        | Ok (held, recorded) ->
+          let chunks = Option.value (record ()) ~default:[] in
+          get src conf (Sourcing.expected chunks) held recorded
+    else
+      (* the weights only say which sinks hold what *)
+      let plan = by_weight () in
+      let held = List.map (fun k ->
+          (k, List.filter_map (fun (s, ks) -> if List.mem k ks then Some (Distribution.sink_name s) else None) plan)) keys in
+      get src conf (Sourcing.expected (Option.value (record ()) ~default:[])) held true
 
 let () = exit (main ())

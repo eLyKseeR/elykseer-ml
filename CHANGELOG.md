@@ -27,6 +27,20 @@
 - "lxr_distribute": `-d GET -D` without weights asks the sinks which chunks they hold if the assembly has
   no record, and records the answer if every sink gave one
 - "lxr_distribute": a sink configuration that cannot be read is reported as an error (exit code 2)
+- "lxr_distribute": `-d GET` fetches every chunk from one sink, chosen by measured latency and bandwidth,
+  recent failures and price, checks it against the recorded hash and falls back to the other sinks; the
+  sinks transfer in parallel. The selection is proved Coq code
+- a fetched chunk is received into a temporary file, verified, and only then moved to its place. A local
+  chunk that differs from the record is fetched again, and kept as `*.corrupt` once replaced
+- "lxr_distribute": a `GET` that finds an assembly without a record records the copies without hashes
+  (it took them from the local chunk directory, where a chunk may be damaged); a `PUT -D` adds them
+- "lxr_distribute": new options `-m <metrics>` (transfer measurements, in relation `relmetrics`) and
+  `--dry-run` (plan and cost)
+- "lxr_restore": new option `--sources sinks.json` (with `-m`, `--insecure`): missing chunks are fetched
+  from the sinks before restoring
+- sink configuration: new optional keys `roles`, `hints`, `cost.put-per-1000` and `defaults.time-value`;
+  an unknown sink `type` is named in the error
+- filesystem sinks: a chunk is written to a temporary file and renamed
 - **breaking:** "lxr_distribute" without `-D` requires `-n`; it defaulted to 16, which silently left out
   chunks of larger assemblies. With `-D` the number comes from the database
 - format: no random header in new assemblies, data starts at apos 0 (leftover from AES-CBC; with

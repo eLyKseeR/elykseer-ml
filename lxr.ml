@@ -9,6 +9,12 @@ type nat =
 | O
 | S of nat
 
+(** val option_map : ('a1 -> 'a2) -> 'a1 option -> 'a2 option **)
+
+let option_map f = function
+| Some a -> Some (f a)
+| None -> None
+
 (** val fst : ('a1 * 'a2) -> 'a1 **)
 
 let fst = function
@@ -241,6 +247,13 @@ module Pos =
        | XO q -> succ_double_mask (sub_mask_carry p q)
        | XH -> double_pred_mask p)
     | XH -> IsNeg
+
+  (** val iter : ('a1 -> 'a1) -> 'a1 -> positive -> 'a1 **)
+
+  let rec iter f x = function
+  | XI n' -> f (iter f (iter f x n') n')
+  | XO n' -> iter f (iter f x n') n'
+  | XH -> f x
 
   (** val compare_cont : comparison -> positive -> positive -> comparison **)
 
@@ -533,6 +546,22 @@ module N =
     | Gt -> n'
     | _ -> n0
 
+  (** val max : n -> n -> n **)
+
+  let max n0 n' =
+    match compare n0 n' with
+    | Gt -> n0
+    | _ -> n'
+
+  (** val div2 : n -> n **)
+
+  let div2 = function
+  | N0 -> N0
+  | Npos p0 -> (match p0 with
+                | XI p -> Npos p
+                | XO p -> Npos p
+                | XH -> N0)
+
   (** val pow : n -> n -> n **)
 
   let pow n0 = function
@@ -559,6 +588,12 @@ module N =
 
   let modulo a b =
     snd (div_eucl a b)
+
+  (** val shiftr : n -> n -> n **)
+
+  let shiftr a = function
+  | N0 -> a
+  | Npos p -> Pos.iter div2 a p
 
   (** val to_nat : n -> nat **)
 
@@ -667,6 +702,16 @@ let rec skipn n0 l =
              | [] -> []
              | _ :: l0 -> skipn n1 l0)
 
+(** val nth_error : 'a1 list -> nat -> 'a1 option **)
+
+let rec nth_error l = function
+| O -> (match l with
+        | [] -> None
+        | x :: _ -> Some x)
+| S n1 -> (match l with
+           | [] -> None
+           | _ :: l' -> nth_error l' n1)
+
 (** val removelast : 'a1 list -> 'a1 list **)
 
 let rec removelast = function
@@ -723,6 +768,12 @@ let rec forallb f = function
 let rec filter f = function
 | [] -> []
 | x :: l0 -> if f x then x :: (filter f l0) else filter f l0
+
+(** val find : ('a1 -> bool) -> 'a1 list -> 'a1 option **)
+
+let rec find f = function
+| [] -> None
+| x :: tl -> if f x then Some x else find f tl
 
 (** val combine : 'a1 list -> 'a2 list -> ('a1 * 'a2) list **)
 
@@ -3488,7 +3539,7 @@ module Distribution =
 
     val put : coq_K -> coq_Sink -> coq_Sink * copy_result
 
-    val get : coq_K -> coq_Sink -> coq_Sink * copy_result
+    val get : coq_K -> string -> coq_Sink -> coq_Sink * copy_result
 
     val list_n : n -> coq_Sink -> coq_Sink * coq_K list
 
@@ -3536,6 +3587,11 @@ module Distribution =
 
   let no_result =
     Zneg (XI (XO (XO (XO (XI (XI (XI (XI (XI XH)))))))))
+
+  (** val bad_hash : z **)
+
+  let bad_hash =
+    Zneg (XO (XI (XO (XO (XI (XI (XI (XI (XI XH)))))))))
 
   (** val local_path : ('a1, 'a2) sink -> string -> string **)
 
@@ -3660,12 +3716,18 @@ module Distribution =
     let sink_path s k =
       (^) s.connection ((^) "/" k)
 
+    (** val part_path : coq_Sink -> coq_K -> string **)
+
+    let part_path s k =
+      (^) (sink_path s k) ((^) "." ((^) (Utilities.sha3_256 s.name) ".part"))
+
     (** val put : coq_K -> coq_Sink -> coq_Sink * copy_result **)
 
     let put k s =
       let base = Filesystem.Path.from_string s.connection in
       let src = Filesystem.Path.from_string (local_path s k) in
       let tgt = Filesystem.Path.from_string (sink_path s k) in
+      let part = Filesystem.Path.from_string (part_path s k) in
       (s,
       (if negb (Filesystem.Path.is_directory base)
        then Failed no_sink_dir
@@ -3673,20 +3735,24 @@ module Distribution =
             then Present
             else if negb (is_chunk_file src)
                  then Failed wrong_size
-                 else if negb (clear_partial tgt)
-                      then Failed remove_failed
-                      else if negb (ensure_parent tgt)
-                           then Retry mkdir_failed
-                           else if Filesystem.copy_file src tgt
-                                then Copied
-                                else Retry copy_failed))
+                 else if negb (ensure_parent tgt)
+                      then Retry mkdir_failed
+                      else if negb (clear_partial part)
+                           then Failed remove_failed
+                           else if negb (Filesystem.copy_file src part)
+                                then if clear_partial part
+                                     then Retry copy_failed
+                                     else Failed remove_failed
+                                else if Filesystem.rename part tgt
+                                     then Copied
+                                     else Retry copy_failed))
 
-    (** val get : coq_K -> coq_Sink -> coq_Sink * copy_result **)
+    (** val get : coq_K -> string -> coq_Sink -> coq_Sink * copy_result **)
 
-    let get k s =
+    let get k file s =
       let base = Filesystem.Path.from_string s.connection in
       let src = Filesystem.Path.from_string (sink_path s k) in
-      let tgt = Filesystem.Path.from_string (local_path s k) in
+      let tgt = Filesystem.Path.from_string file in
       (s,
       (if is_chunk_file tgt
        then Present
@@ -3930,11 +3996,10 @@ module Distribution =
        then Failed wrong_size
        else s3_result (s3_put_object s.connection s.creds (resource s k) lp)))
 
-    (** val get : coq_K -> coq_Sink -> coq_Sink * copy_result **)
+    (** val get : coq_K -> string -> coq_Sink -> coq_Sink * copy_result **)
 
-    let get k s =
-      let lp = local_path s k in
-      let p = Filesystem.Path.from_string lp in
+    let get k file s =
+      let p = Filesystem.Path.from_string file in
       (s,
       (if is_chunk_file p
        then Present
@@ -3942,7 +4007,7 @@ module Distribution =
             then Failed remove_failed
             else (match s3_result
                           (s3_get_object s.connection s.creds (resource s k)
-                            lp) with
+                            file) with
                   | Copied ->
                     if N.eqb (Filesystem.Path.file_size p) chunk_size
                     then Copied
@@ -4052,13 +4117,6 @@ module Distribution =
 
   let held_by n0 e =
     existsb ((=) n0) (snd e)
-
-  (** val plan_get :
-      ('a1 -> string) -> 'a1 list -> (string * string list) list ->
-      ('a1 * string list) list **)
-
-  let plan_get sname sinks hs =
-    map (fun s -> (s, (map fst (filter (held_by (sname s)) hs)))) sinks
 
   (** val unheld :
       ('a1 -> string) -> 'a1 list -> (string * string list) list -> string
@@ -4331,29 +4389,100 @@ module Distribution =
   | S3 x -> x.retry
   | FS x -> x.retry
 
-  (** val copy_chunk : direction -> sink_type -> string -> copy_result **)
+  (** val put_chunk : sink_type -> string -> copy_result **)
 
-  let copy_chunk d s k =
-    match d with
-    | PUT ->
-      (match s with
-       | S3 x -> snd (S3Sink.put k x)
-       | FS x -> snd (FSSink.put k x))
-    | GET ->
-      (match s with
-       | S3 x -> snd (S3Sink.get k x)
-       | FS x -> snd (FSSink.get k x))
+  let put_chunk s k =
+    match s with
+    | S3 x -> snd (S3Sink.put k x)
+    | FS x -> snd (FSSink.put k x)
+
+  (** val get_file : sink_type -> string -> string -> copy_result **)
+
+  let get_file s k file =
+    match s with
+    | S3 x -> snd (S3Sink.get k file x)
+    | FS x -> snd (FSSink.get k file x)
+
+  type measurement = { m_sink : string; m_result : copy_result; m_us : 
+                       n; m_lat_us : n }
+
+  (** val m_sink : measurement -> string **)
+
+  let m_sink m =
+    m.m_sink
+
+  (** val m_result : measurement -> copy_result **)
+
+  let m_result m =
+    m.m_result
+
+  (** val m_us : measurement -> n **)
+
+  let m_us m =
+    m.m_us
+
+  (** val m_lat_us : measurement -> n **)
+
+  let m_lat_us m =
+    m.m_lat_us
+
+  (** val timed : (unit -> 'a1) -> 'a1 * (n * n) **)
+
+  let timed = fun f -> Elykseer_base.Parallel.timed Conversion.i2n f
+
+  (** val parallel_map : ('a1 -> 'a2) -> 'a1 list -> 'a2 list **)
+
+  let parallel_map = fun f l -> Elykseer_base.Parallel.map f l
+
+  (** val measured :
+      (sink_type -> string -> copy_result) -> measurement list -> sink_type
+      -> string -> measurement list * copy_result **)
+
+  let measured copy0 ms s k =
+    let (r, p) = timed (fun _ -> copy0 s k) in
+    let (us, lat) = p in
+    (({ m_sink = (sink_name s); m_result = r; m_us = us; m_lat_us =
+    lat } :: ms), r)
+
+  (** val run_group :
+      (sink_type -> string -> copy_result) -> (sink_type * string list) ->
+      (sink_type, string) final list * measurement list **)
+
+  let run_group copy0 sg =
+    let (p, _) =
+      run_plan sink_policy (measured copy0) (fun ms -> (ms,
+        (Utilities.now_ms ()))) (fun ms due -> (ms,
+        (Utilities.sleep_until due))) [] (sg :: [])
+    in
+    let (ms, fs) = p in (fs, (rev ms))
+
+  (** val has_work : (sink_type * string list) -> bool **)
+
+  let has_work sg =
+    match snd sg with
+    | [] -> false
+    | _ :: _ -> true
+
+  (** val run_all :
+      (sink_type -> string -> copy_result) -> (sink_type * string list) list
+      -> (sink_type, string) final list * measurement list **)
+
+  let run_all copy0 p =
+    let rs = parallel_map (run_group copy0) (filter has_work p) in
+    ((flat_map fst rs), (flat_map snd rs))
+
+  (** val planned :
+      (sink_type * string list) list -> (sink_type * string) list **)
+
+  let planned p =
+    flat_map (fun sg -> map (fun k -> ((fst sg), k)) (snd sg)) p
 
   (** val run :
-      direction -> (sink_type * string list) list -> (sink_type, string)
-      final list **)
+      (sink_type * string list) list -> (sink_type, string) final
+      list * measurement list **)
 
-  let run d p =
-    snd
-      (fst
-        (run_plan sink_policy (fun _ s k -> ((), (copy_chunk d s k)))
-          (fun _ -> ((), (Utilities.now_ms ()))) (fun _ due -> ((),
-          (Utilities.sleep_until due))) () p))
+  let run p =
+    run_all put_chunk p
 
   (** val sink_size : sink_type -> string -> n lookup **)
 
@@ -4374,14 +4503,6 @@ module Distribution =
   let restore_ok ks fs =
     forallb (fun k ->
       existsb (fun f -> (&&) ((=) f.f_key k) (is_ok f.f_result)) fs) ks
-
-  (** val run_ok :
-      direction -> string list -> (sink_type, string) final list -> bool **)
-
-  let run_ok d ks fs =
-    match d with
-    | PUT -> distribution_ok fs
-    | GET -> restore_ok ks fs
 
   (** val segment_size : n **)
 
@@ -4624,6 +4745,521 @@ module Distribution =
 
   let segment_of c =
     N.modulo c.c_lot segments
+
+  (** val sink_local : sink_type -> string -> string **)
+
+  let sink_local s k =
+    match s with
+    | S3 x -> local_path x k
+    | FS x -> local_path x k
+
+  (** val has_hash : string -> string -> bool **)
+
+  let has_hash p sha3 =
+    match hash_file_range p N0 chunk_size with
+    | Found h -> (=) h sha3
+    | _ -> false
+
+  type local_state =
+  | LocalReady
+  | LocalAbsent
+  | LocalDiffers of string
+  | LocalUnreadable
+
+  (** val local_state_rect :
+      'a1 -> 'a1 -> (string -> 'a1) -> 'a1 -> local_state -> 'a1 **)
+
+  let local_state_rect f f0 f1 f2 = function
+  | LocalReady -> f
+  | LocalAbsent -> f0
+  | LocalDiffers h -> f1 h
+  | LocalUnreadable -> f2
+
+  (** val local_state_rec :
+      'a1 -> 'a1 -> (string -> 'a1) -> 'a1 -> local_state -> 'a1 **)
+
+  let local_state_rec f f0 f1 f2 = function
+  | LocalReady -> f
+  | LocalAbsent -> f0
+  | LocalDiffers h -> f1 h
+  | LocalUnreadable -> f2
+
+  (** val local_chunk : string -> string -> local_state **)
+
+  let local_chunk p sha3 =
+    if negb (is_chunk_file (Filesystem.Path.from_string p))
+    then LocalAbsent
+    else if (=) sha3 ""
+         then LocalReady
+         else (match hash_file_range p N0 chunk_size with
+               | Found h -> if (=) h sha3 then LocalReady else LocalDiffers h
+               | _ -> LocalUnreadable)
+
+  (** val part_file : string -> sink_type -> string -> string **)
+
+  let part_file tag s target =
+    (^) target
+      ((^) "."
+        ((^) tag ((^) "." ((^) (Utilities.sha3_256 (sink_name s)) ".part"))))
+
+  (** val discard : string -> copy_result -> copy_result **)
+
+  let discard tmp r =
+    if clear_partial (Filesystem.Path.from_string tmp)
+    then r
+    else Failed remove_failed
+
+  (** val install : string -> string -> string -> copy_result **)
+
+  let install tmp target sha3 =
+    let src = Filesystem.Path.from_string tmp in
+    let tgt = Filesystem.Path.from_string target in
+    (match local_chunk target sha3 with
+     | LocalReady -> discard tmp Present
+     | LocalAbsent ->
+       if Filesystem.rename src tgt
+       then Copied
+       else discard tmp (Failed copy_failed)
+     | LocalDiffers h ->
+       if negb
+            (Filesystem.rename tgt
+              (Filesystem.Path.from_string
+                ((^) target ((^) "." ((^) h ".corrupt")))))
+       then discard tmp (Failed copy_failed)
+       else if Filesystem.rename src tgt
+            then Copied
+            else discard tmp (Failed copy_failed)
+     | LocalUnreadable -> discard tmp (Failed read_failed))
+
+  (** val get_verified :
+      string -> (string -> string) -> sink_type -> string -> copy_result **)
+
+  let get_verified tag expected s k =
+    let target = sink_local s k in
+    let tmp = part_file tag s target in
+    (match get_file s k tmp with
+     | Copied ->
+       if (||) ((=) (expected k) "") (has_hash tmp (expected k))
+       then install tmp target (expected k)
+       else discard tmp (Failed bad_hash)
+     | Present ->
+       if (||) ((=) (expected k) "") (has_hash tmp (expected k))
+       then install tmp target (expected k)
+       else discard tmp (Failed bad_hash)
+     | x -> discard tmp x)
+
+  type stats = { st_lat_us : n; st_bw : n; st_samples : n; st_ok : n;
+                 st_failed : n; st_consec : n }
+
+  (** val st_lat_us : stats -> n **)
+
+  let st_lat_us s =
+    s.st_lat_us
+
+  (** val st_bw : stats -> n **)
+
+  let st_bw s =
+    s.st_bw
+
+  (** val st_samples : stats -> n **)
+
+  let st_samples s =
+    s.st_samples
+
+  (** val st_ok : stats -> n **)
+
+  let st_ok s =
+    s.st_ok
+
+  (** val st_failed : stats -> n **)
+
+  let st_failed s =
+    s.st_failed
+
+  (** val st_consec : stats -> n **)
+
+  let st_consec s =
+    s.st_consec
+
+  (** val no_stats : stats **)
+
+  let no_stats =
+    { st_lat_us = N0; st_bw = N0; st_samples = N0; st_ok = N0; st_failed =
+      N0; st_consec = N0 }
+
+  (** val ewma : n -> n -> n **)
+
+  let ewma old new0 =
+    N.div (N.add (N.mul (Npos (XO (XO XH))) old) new0) (Npos (XI (XO XH)))
+
+  (** val bandwidth : n -> n -> n **)
+
+  let bandwidth us lat =
+    N.div
+      (N.mul chunk_size (Npos (XO (XO (XO (XO (XO (XO (XI (XO (XO (XI (XO (XO
+        (XO (XO (XI (XO (XI (XI (XI XH)))))))))))))))))))))
+      (N.max (Npos XH) (N.sub us lat))
+
+  (** val observe : stats -> measurement -> stats **)
+
+  let observe s m =
+    match m.m_result with
+    | Copied ->
+      let lat = N.min m.m_lat_us m.m_us in
+      let bw = bandwidth m.m_us lat in
+      let first = N.eqb s.st_samples N0 in
+      { st_lat_us = (if first then lat else ewma s.st_lat_us lat); st_bw =
+      (if first then bw else ewma s.st_bw bw); st_samples =
+      (N.add s.st_samples (Npos XH)); st_ok = (N.add s.st_ok (Npos XH));
+      st_failed = s.st_failed; st_consec = N0 }
+    | Present -> s
+    | _ ->
+      { st_lat_us = s.st_lat_us; st_bw = s.st_bw; st_samples = s.st_samples;
+        st_ok = s.st_ok; st_failed = (N.add s.st_failed (Npos XH));
+        st_consec = (N.add s.st_consec (Npos XH)) }
+
+  (** val half_life_s : n **)
+
+  let half_life_s =
+    Npos (XO (XO (XO (XO (XO (XO (XO (XI (XO (XI (XO (XI (XI (XI (XO (XO (XI
+      (XO (XO XH)))))))))))))))))))
+
+  (** val aged : n -> stats -> stats **)
+
+  let aged age_s s =
+    { st_lat_us = s.st_lat_us; st_bw = s.st_bw; st_samples =
+      (N.shiftr s.st_samples (N.div age_s half_life_s)); st_ok = s.st_ok;
+      st_failed = s.st_failed; st_consec = s.st_consec }
+
+  (** val prior_weight : n **)
+
+  let prior_weight =
+    Npos (XI XH)
+
+  (** val blend : n -> n -> n -> n **)
+
+  let blend prior measured0 samples =
+    N.div (N.add (N.mul prior_weight prior) (N.mul samples measured0))
+      (N.add prior_weight samples)
+
+  type gate =
+  | Closed
+  | HalfOpen
+  | Open
+
+  (** val gate_rect : 'a1 -> 'a1 -> 'a1 -> gate -> 'a1 **)
+
+  let gate_rect f f0 f1 = function
+  | Closed -> f
+  | HalfOpen -> f0
+  | Open -> f1
+
+  (** val gate_rec : 'a1 -> 'a1 -> 'a1 -> gate -> 'a1 **)
+
+  let gate_rec f f0 f1 = function
+  | Closed -> f
+  | HalfOpen -> f0
+  | Open -> f1
+
+  (** val max_consecutive : n **)
+
+  let max_consecutive =
+    Npos (XI XH)
+
+  (** val backoff_s : n **)
+
+  let backoff_s =
+    Npos (XO (XO (XI (XI (XO (XI (XO (XO XH))))))))
+
+  (** val breaker : n -> stats -> gate **)
+
+  let breaker age_s s =
+    if N.ltb s.st_consec max_consecutive
+    then Closed
+    else if N.ltb age_s backoff_s then Open else HalfOpen
+
+  type source = { src_name : string; src_prior_lat_us : n; src_prior_bw : 
+                  n; src_egress : n; src_get : n; src_stats : stats;
+                  src_age_s : n }
+
+  (** val src_name : source -> string **)
+
+  let src_name s =
+    s.src_name
+
+  (** val src_prior_lat_us : source -> n **)
+
+  let src_prior_lat_us s =
+    s.src_prior_lat_us
+
+  (** val src_prior_bw : source -> n **)
+
+  let src_prior_bw s =
+    s.src_prior_bw
+
+  (** val src_egress : source -> n **)
+
+  let src_egress s =
+    s.src_egress
+
+  (** val src_get : source -> n **)
+
+  let src_get s =
+    s.src_get
+
+  (** val src_stats : source -> stats **)
+
+  let src_stats s =
+    s.src_stats
+
+  (** val src_age_s : source -> n **)
+
+  let src_age_s s =
+    s.src_age_s
+
+  (** val update_source : measurement list -> source -> source **)
+
+  let update_source ms s =
+    match filter (fun m -> (=) m.m_sink s.src_name) ms with
+    | [] -> s
+    | m :: l ->
+      { src_name = s.src_name; src_prior_lat_us = s.src_prior_lat_us;
+        src_prior_bw = s.src_prior_bw; src_egress = s.src_egress; src_get =
+        s.src_get; src_stats = (fold_left observe (m :: l) s.src_stats);
+        src_age_s = N0 }
+
+  (** val transfer_us : source -> n **)
+
+  let transfer_us s =
+    let st = s.src_stats in
+    N.add (blend s.src_prior_lat_us st.st_lat_us st.st_samples)
+      (N.div
+        (N.mul chunk_size (Npos (XO (XO (XO (XO (XO (XO (XI (XO (XO (XI (XO
+          (XO (XO (XO (XI (XO (XI (XI (XI XH)))))))))))))))))))))
+        (N.max (Npos XH) (blend s.src_prior_bw st.st_bw st.st_samples)))
+
+  (** val money_us : n -> source -> n **)
+
+  let money_us time_value s =
+    N.div
+      (N.mul time_value
+        (N.add (N.mul chunk_size s.src_egress)
+          (N.mul s.src_get (Npos (XO (XO (XO (XO (XO (XO (XI (XO (XO (XI (XO
+            (XO (XO (XO (XI (XO (XI (XI (XI XH)))))))))))))))))))))))
+      (Npos (XO (XO (XO (XO (XO (XO (XO (XO (XO (XI (XO (XI (XO (XO (XI (XI
+      (XO (XI (XO (XI (XI (XO (XO (XI (XI (XI (XO (XI (XI
+      XH))))))))))))))))))))))))))))))
+
+  (** val score : n -> source -> n -> n **)
+
+  let score time_value s load0 =
+    N.mul
+      (N.add (N.mul (N.add load0 (Npos XH)) (transfer_us s))
+        (money_us time_value s))
+      (N.add (Npos XH) s.src_stats.st_consec)
+
+  module CountOrder =
+   struct
+    type t = nat * (string * string list)
+
+    (** val leb : t -> t -> bool **)
+
+    let leb x y =
+      Nat.leb (fst x) (fst y)
+   end
+
+  module CountSort = Sort(CountOrder)
+
+  (** val candidates_of :
+      source list -> (string * string list) -> source list **)
+
+  let candidates_of srcs c =
+    filter (fun s -> held_by s.src_name c) srcs
+
+  (** val load :
+      ((string * string list) * string option) list -> string -> n **)
+
+  let load a n0 =
+    N.of_nat
+      (length
+        (filter (fun e ->
+          match snd e with
+          | Some m -> (=) m n0
+          | None -> false) a))
+
+  (** val allowed :
+      ((string * string list) * string option) list -> source -> bool **)
+
+  let allowed a s =
+    match breaker s.src_age_s s.src_stats with
+    | Closed -> true
+    | HalfOpen -> N.eqb (load a s.src_name) N0
+    | Open -> false
+
+  (** val usable :
+      ((string * string list) * string option) list -> source list -> source
+      list **)
+
+  let usable a cs =
+    match filter (allowed a) cs with
+    | [] -> cs
+    | s :: l -> s :: l
+
+  (** val best :
+      n -> ((string * string list) * string option) list -> source list ->
+      source option **)
+
+  let rec best time_value a = function
+  | [] -> None
+  | s :: r ->
+    (match best time_value a r with
+     | Some b ->
+       if N.ltb (score time_value b (load a b.src_name))
+            (score time_value s (load a s.src_name))
+       then Some b
+       else Some s
+     | None -> Some s)
+
+  (** val min_samples : n **)
+
+  let min_samples =
+    Npos (XI XH)
+
+  (** val explore_ppm : n **)
+
+  let explore_ppm =
+    Npos (XO (XO (XO (XO (XI (XO (XI (XO (XI (XI (XO (XO (XO (XO (XI
+      XH)))))))))))))))
+
+  (** val select_source :
+      n -> bool -> ((string * string list) * string option) list -> n ->
+      source list -> source option **)
+
+  let select_source time_value explore a r u =
+    if negb explore
+    then best time_value a u
+    else (match find (fun s ->
+                  N.ltb (N.add s.src_stats.st_samples (load a s.src_name))
+                    min_samples)
+                  u with
+          | Some s -> Some s
+          | None ->
+            (match best time_value a u with
+             | Some b ->
+               let others =
+                 filter (fun s -> negb ((=) s.src_name b.src_name)) u
+               in
+               if N.ltb
+                    (N.modulo r (Npos (XO (XO (XO (XO (XO (XO (XI (XO (XO (XI
+                      (XO (XO (XO (XO (XI (XO (XI (XI (XI
+                      XH)))))))))))))))))))))
+                    explore_ppm
+               then (match nth_error others
+                             (N.to_nat
+                               (N.modulo
+                                 (N.div r (Npos (XO (XO (XO (XO (XO (XO (XI
+                                   (XO (XO (XI (XO (XO (XO (XO (XI (XO (XI
+                                   (XI (XI XH)))))))))))))))))))))
+                                 (N.of_nat (length others)))) with
+                     | Some o -> Some o
+                     | None -> Some b)
+               else Some b
+             | None -> None))
+
+  (** val assign_one :
+      n -> bool -> (string -> n) -> source list -> ((string * string
+      list) * string option) list -> (string * string list) ->
+      (string * string list) * string option **)
+
+  let assign_one time_value explore lot srcs a c =
+    (c,
+      (option_map (fun s -> s.src_name)
+        (select_source time_value explore a (lot (fst c))
+          (usable a (candidates_of srcs c)))))
+
+  (** val fewest_first :
+      source list -> (string * string list) list -> (string * string list)
+      list **)
+
+  let fewest_first srcs cs =
+    map snd
+      (CountSort.sort
+        (map (fun c -> ((length (candidates_of srcs c)), c)) cs))
+
+  (** val assign :
+      n -> bool -> (string -> n) -> source list -> (string * string list)
+      list -> ((string * string list) * string option) list **)
+
+  let assign time_value explore lot srcs cs =
+    fold_left (fun a c ->
+      app a ((assign_one time_value explore lot srcs a c) :: []))
+      (fewest_first srcs cs) []
+
+  (** val grouped :
+      ('a1 -> string) -> 'a1 list -> ((string * string list) * string option)
+      list -> ('a1 * string list) list **)
+
+  let grouped sname sinks a =
+    map (fun s -> (s,
+      (map (fun e -> fst (fst e))
+        (filter (fun e ->
+          match snd e with
+          | Some n0 -> (=) n0 (sname s)
+          | None -> false) a))))
+      sinks
+
+  (** val fetched : ('a1, string) final list -> string -> bool **)
+
+  let fetched fs k =
+    existsb (fun f -> (&&) ((=) f.f_key k) (is_ok f.f_result)) fs
+
+  (** val left_over :
+      ('a1, string) final list -> ((string * string list) * string option)
+      list -> (string * string list) list **)
+
+  let left_over fs a =
+    flat_map (fun e ->
+      match snd e with
+      | Some n0 ->
+        if fetched fs (fst (fst e))
+        then []
+        else ((fst (fst e)),
+               (filter (fun h -> negb ((=) h n0)) (snd (fst e)))) :: []
+      | None -> []) a
+
+  (** val fetch :
+      ('a1 -> string) -> (('a1 * string list) list -> ('a1, string) final
+      list * measurement list) -> 'a1 list -> n -> bool -> (string -> n) ->
+      nat -> source list -> (string * string list) list -> ('a1, string)
+      final list -> measurement list -> ('a1, string) final
+      list * measurement list **)
+
+  let rec fetch sname round sinks time_value explore lot fuel srcs todo fs ms =
+    match fuel with
+    | O -> (fs, ms)
+    | S fuel' ->
+      (match todo with
+       | [] -> (fs, ms)
+       | _ :: _ ->
+         let a = assign time_value explore lot srcs todo in
+         let (fs1, ms1) = round (grouped sname sinks a) in
+         fetch sname round sinks time_value explore lot fuel'
+           (map (update_source ms1) srcs) (left_over fs1 a) (app fs fs1)
+           (app ms ms1))
+
+  (** val weight : (string * string list) list -> nat **)
+
+  let weight cs =
+    list_sum (map (fun c -> S (length (snd c))) cs)
+
+  (** val get_chunks :
+      string -> n -> bool -> (string -> n) -> (string -> string) -> sink_type
+      list -> source list -> (string * string list) list -> (sink_type,
+      string) final list * measurement list **)
+
+  let get_chunks tag time_value explore lot expected sinks srcs todo =
+    fetch sink_name (run_all (get_verified tag expected)) sinks time_value
+      explore lot (S (weight todo)) srcs todo [] []
  end
 
 module Processor =

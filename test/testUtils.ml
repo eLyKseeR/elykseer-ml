@@ -230,7 +230,7 @@ let test_fssink () =
   check int "list_n 1" 1 (List.length (ls 1));
   check (list string) "list_n 0" [] (ls 0);
   let s2 = fs_sink local2 base in
-  let get k = snd (Distribution.FSSink.get k s2) in
+  let get k = snd (Distribution.FSSink.get k (Filename.concat local2 k) s2) in
   check copy_result "get copies" Copied (get k);
   check bool "got the chunk" true (Sys.file_exists (Filename.concat local2 k));
   check copy_result "get again: present" Present (get k);
@@ -243,7 +243,7 @@ let test_fssink () =
   check int "partial local chunk replaced" 262144 (Unix.stat (Filename.concat local2 "ef/01/chunk2.lxr")).st_size;
   let gone = Filename.concat base "gone" in
   check copy_result "missing sink directory" (failed (-1001)) (snd (Distribution.FSSink.put k (fs_sink local gone)));
-  check copy_result "get: a local chunk needs no sink" Present (snd (Distribution.FSSink.get k (fs_sink local gone)));
+  check copy_result "get: a local chunk needs no sink" Present (snd (Distribution.FSSink.get k (Filename.concat local k) (fs_sink local gone)));
   (* restore: every chunk from one sink is enough *)
   let fin s k r : _ Distribution.final = { f_sink = s; f_key = k; f_attempts = S O; f_result = r } in
   let fs = [fin 1 "a" (failed (-1001)); fin 2 "a" Copied; fin 1 "b" Present] in
@@ -405,6 +405,116 @@ let test_select () =
   check bool "the longest unread are among them" true
     (List.for_all (fun i -> List.mem_assoc i ranged) (List.init 10 Fun.id))
 
+(* sourcing *)
+
+let stats ?(lat = 0) ?(bw = 0) ?(samples = 0) ?(consec = 0) () =
+  let n = Conversion.i2n in
+  { Distribution.st_lat_us = n lat; st_bw = n bw; st_samples = n samples; st_ok = n samples;
+    st_failed = n consec; st_consec = n consec }
+
+(* measured well enough that the prior hardly counts *)
+let source ?(lat = 1000) ?(bw = 100_000_000) ?(samples = 1000) ?(consec = 0) ?(egress = 0) ?(age = 0) name =
+  { Distribution.src_name = name; src_prior_lat_us = Conversion.i2n lat; src_prior_bw = Conversion.i2n bw;
+    src_egress = Conversion.i2n egress; src_get = Conversion.i2n 0;
+    src_stats = stats ~lat ~bw ~samples ~consec (); src_age_s = Conversion.i2n age }
+
+let todo ?(holders = ["a"; "b"]) n = List.init n (fun i -> (Printf.sprintf "k%d" i, holders))
+
+(* how many chunks every source got *)
+let shares ?(time_value = 3600) ?(explore = false) ?(lot = 999_999) sources chunks =
+  let a = Distribution.assign (Conversion.i2n time_value) explore (fun _ -> Conversion.i2n lot) sources chunks in
+  List.map (fun (s : Distribution.source) ->
+      List.length (List.filter (fun (_, n) -> n = Some s.src_name) a)) sources
+
+let test_assign () =
+  let open Alcotest in
+  let check = check (list int) in
+  let n16 = todo 16 in
+  (* "a" is three times as fast *)
+  check "the faster source gets more" [12; 4]
+    (shares [ source ~lat:0 ~bw:300_000_000 "a"; source ~lat:0 ~bw:100_000_000 "b" ] n16);
+  (* 0.09 per GB is about 0.085 s per chunk at the default time value *)
+  let priced = [ source ~egress:90_000 "a"; source "b" ] in
+  check "the free source wins" [0; 16] (shares priced n16);
+  check "unless cost is ignored" [8; 8] (shares ~time_value:0 priced n16);
+  check "only holders" [0; 4] (shares [ source "a"; source "b" ] (todo ~holders:["b"; "x"] 4));
+  check "no holder" [0] (shares [ source "a" ] (todo ~holders:["x"] 4));
+  let slow = source ~lat:1_000_000 ~samples:1 "b" in
+  check "without exploring the slow source is left alone" [16; 0] (shares [ source "a"; slow ] n16);
+  check "exploring: until it has 3 samples" [14; 2] (shares ~explore:true [ source "a"; slow ] n16);
+  check "exploring: sometimes not the best" [0; 16]
+    (shares ~explore:true ~lot:0 [ source "a"; source ~lat:1_000_000 "b" ] n16);
+  check "an open breaker is skipped" [0; 16] (shares [ source ~consec:3 "a"; source "b" ] n16);
+  check "later it gets one chunk" [1; 15]
+    (shares [ source ~consec:3 ~age:301 "a"; source ~lat:1_000_000 "b" ] n16);
+  check "the only holder is used anyway" [4] (shares [ source ~consec:9 "a" ] (todo ~holders:["a"] 4))
+
+let measurement ?(sink = "a") ?(lat = 0) us result =
+  { Distribution.m_sink = sink; m_result = result; m_us = Conversion.i2n us; m_lat_us = Conversion.i2n lat }
+
+let test_statistics () =
+  let open Alcotest in
+  let n = Conversion.n2i in
+  let s = Distribution.observe Distribution.no_stats (measurement ~lat:1000 2000 Distribution.Copied) in
+  check int "the first sample replaces" 1000 (n s.st_lat_us);
+  check int "bytes per second after the first byte" 262_144_000 (n s.st_bw);
+  let s = Distribution.observe s (measurement ~lat:6000 7000 Distribution.Copied) in
+  check int "then alpha is 0.2" 2000 (n s.st_lat_us);
+  check bool "present is no measurement" true (Distribution.observe s (measurement 1 Distribution.Present) = s);
+  let failed s = Distribution.observe s (measurement 1 (Distribution.Failed (Conversion.i2z 1))) in
+  let f = failed (failed (failed s)) in
+  let gate age s = Distribution.breaker (Conversion.i2n age) s in
+  check bool "closed after two failures" true (gate 0 (failed (failed s)) = Distribution.Closed);
+  check bool "open after three" true (gate 0 f = Distribution.Open);
+  check bool "half open after the back-off" true (gate 300 f = Distribution.HalfOpen);
+  check int "a success closes it" 0 (n (Distribution.observe f (measurement 1 Distribution.Copied)).st_consec);
+  check int "old samples count less" 25 (n (Distribution.aged (Conversion.i2n (2 * 604800)) (stats ~samples:100 ())).st_samples)
+
+(* sink "a" fails every chunk, "b" delivers all but "k0" *)
+let test_fetch () =
+  let open Alcotest in
+  let rounds = ref 0 in
+  let round plan =
+    incr rounds;
+    let results = List.concat_map (fun (sink, keys) ->
+        List.map (fun k ->
+            let ok = sink = "b" && k <> "k0" in
+            { Distribution.f_sink = sink; f_key = k; f_attempts = O;
+              f_result = if ok then Distribution.Copied else Distribution.Failed (Conversion.i2z 1) }) keys)
+        plan in
+    results, List.map (fun (f : _ Distribution.final) -> measurement ~sink:f.f_sink 1000 f.f_result) results in
+  let chunks = todo 16 in
+  let results, _ =
+    Distribution.fetch Fun.id round ["a"; "b"] (Conversion.i2n 0) false (fun _ -> Conversion.i2n 0)
+      (S (Distribution.weight chunks)) [ source "a"; source "b" ] chunks [] [] in
+  List.iter (fun (k, _) -> check bool k (k <> "k0") (Distribution.restore_ok [k] results)) chunks;
+  check (list string) "k0 was tried on both sinks" ["a"; "b"]
+    (List.filter_map (fun (f : _ Distribution.final) -> if f.f_key = "k0" then Some f.f_sink else None) results
+     |> List.sort compare);
+  check bool "it ends" true (!rounds <= 3)
+
+let test_sourcing_config () =
+  let open Alcotest in
+  let c = config () in
+  let parse ?(top = "") extra =
+    let j = Yojson.Basic.from_string (Printf.sprintf
+      {|{ %s "sinks": [ { "type": "FS", "name": "s", "credentials": { "user": "*" }, "access": { "basepath": "/x" } %s } ] }|} top extra) in
+    let sinks = List.filter_map Fun.id (Sinkconfig.from_json_sinks ~insecure:false c j) in
+    Sinkconfig.sourcing j sinks, Sinkconfig.time_value j in
+  let get extra = match fst (parse extra) with Ok [ "s", s ] -> s | _ -> fail ("not accepted: " ^ extra) in
+  let d = get "" in
+  check bool "both roles" true (d.may_put && d.may_get);
+  check (pair int int) "defaults of FS" (100, 1_000_000_000) (d.prior_lat_us, d.prior_bw);
+  let h = get {|, "roles": ["get"], "hints": { "latency_ms": 1.5, "bandwidth_mbps": 80 }|} in
+  check bool "source only" true (h.may_get && not h.may_put);
+  check (pair int int) "hints" (1500, 80_000_000) (h.prior_lat_us, h.prior_bw);
+  List.iter (fun e -> check bool e true (Result.is_error (fst (parse e))))
+    [ {|, "roles": []|}; {|, "roles": ["read"]|}; {|, "roles": "get"|};
+      {|, "hints": { "bandwidth_mbps": 0 }|}; {|, "hints": { "latency_ms": -1 }|}; {|, "hints": 1|} ];
+  check bool "default time value" true (snd (parse "") = Ok 3600);
+  check bool "cost ignored" true (snd (parse ~top:{|"defaults": { "time-value": 0 },|} "") = Ok 0);
+  check bool "not a number" true (Result.is_error (snd (parse ~top:{|"defaults": { "time-value": "1" },|} "")))
+
 let test =
   let open Alcotest in
   "LXR Utils",
@@ -425,6 +535,10 @@ let test =
     test_case "probe requests and results" `Quick test_probe_lines;
     test_case "probe verdict" `Quick test_probe;
     test_case "selection of copies to check" `Quick test_select;
+    test_case "choice of sources" `Quick test_assign;
+    test_case "transfer statistics" `Quick test_statistics;
+    test_case "fetch with fallback" `Quick test_fetch;
+    test_case "sourcing configuration" `Quick test_sourcing_config;
   ]
 
 let test_relchunks_roundtrip _ () =
@@ -458,6 +572,20 @@ let test_relmetrics_roundtrip _ () =
   Alcotest.(check bool) "found" true (found = Ok checks);
   Relmetrics.close_map db
 
+let test_transfers_roundtrip _ () =
+  let path_db = Filename.temp_dir "lxr_transfers" "" in
+  let%lwt db = Relmetrics.new_map (config ~path_db ()) in
+  let entry = { Relmetrics.no_transfer with get = Some { Relmetrics.stats = stats ~lat:1 ~bw:2 ~samples:3 ~consec:4 (); updated_s = 5 } } in
+  let%lwt none = Relmetrics.find_transfer ~host:"h" "a/b" db in
+  Alcotest.(check bool) "nothing measured" true (none = Ok Relmetrics.no_transfer);
+  let%lwt added = Relmetrics.add_transfers ~host:"h" [ "a/b", entry ] db in
+  Alcotest.(check bool) "stored" true (Result.is_ok added);
+  let%lwt found = Relmetrics.find_transfer ~host:"h" "a/b" db in
+  Alcotest.(check bool) "found" true (found = Ok entry);
+  let%lwt other = Relmetrics.find_transfer ~host:"other" "a/b" db in
+  Alcotest.(check bool) "per machine" true (other = Ok Relmetrics.no_transfer);
+  Relmetrics.close_map db
+
 let test_lwt =
   let open Alcotest_lwt in
   "LXR Relfiles",
@@ -465,4 +593,5 @@ let test_lwt =
     test_case "add and find" `Quick test_relfiles_roundtrip;
     test_case "chunk record add and find" `Quick test_relchunks_roundtrip;
     test_case "audit results add and find" `Quick test_relmetrics_roundtrip;
+    test_case "transfer measurements add and find" `Quick test_transfers_roundtrip;
   ]

@@ -13,12 +13,16 @@ let arg_chunkpath = ref ""
 let arg_outpath = ref (Filename.get_temp_dir_name ())
 let arg_myid = ref Cli.default_myid
 let arg_verify = ref false
+(* fetching missing chunks from sinks *)
+let arg_sources = ref ""
+let arg_metricspath = ref ""
+let arg_insecure = ref false
 (* cache of decrypted assemblies; unset = defaults / environment (see Elykseer_base.Slot) *)
 let arg_noseal = ref false
 let arg_cipher = ref ""
 let arg_threads = ref (-1)
 
-let usage_msg = "lxr_restore -x chunkpath -d dbpath [-o outpath] [-v] [-i myid] [--no-seal] [--cipher chacha20|aes256ctr] [--threads n] <file1> [<file2>] ...\n       lxr_restore --verify -x chunkpath -d dbpath [-v] [-i myid] [<file1> ...]"
+let usage_msg = "lxr_restore -x chunkpath -d dbpath [-o outpath] [-v] [-i myid] [--sources sinks.json [-m metricspath] [--insecure]] [--no-seal] [--cipher chacha20|aes256ctr] [--threads n] <file1> [<file2>] ...\n       lxr_restore --verify -x chunkpath -d dbpath [-v] [-i myid] [--sources sinks.json] [<file1> ...]"
 
 let argspec =
   [
@@ -28,6 +32,9 @@ let argspec =
     ("-d", Arg.Set_string arg_dbpath, "sets database path");
     ("-n", Arg.Int (fun _ -> prerr_endline "lxr_restore: parameter -n is obsolete and ignored, the number of chunks is read from the key information"), "obsolete, ignored");
     ("-i", Arg.Set_string arg_myid, "sets own identifier");
+    ("--sources", Arg.Set_string arg_sources, "sets path of a sink configuration: missing chunks are first fetched from the sinks into the chunk directory");
+    ("-m", Arg.Set_string arg_metricspath, "sets path of the repository for transfer measurements (with --sources)");
+    ("--insecure", Arg.Set arg_insecure, "with --sources: allows http to non-local hosts and a sink configuration with inline secrets that is readable by group or others");
     ("--no-seal", Arg.Set arg_noseal, "keep decrypted assemblies in memory unsealed (also: LXR_SEAL=0); for debugging and measurements");
     ("--cipher", Arg.Symbol (["chacha20"; "aes256ctr"], fun c -> arg_cipher := c), " cipher that seals decrypted assemblies in memory (default aes256ctr; also: LXR_CIPHER); chacha20 for CPUs without AES instructions");
     ("--threads", Arg.Set_int arg_threads, "number of threads that load a decrypted assembly into the cache (default: performance cores, at most 8; also: LXR_THREADS)");
@@ -89,33 +96,71 @@ let restore_file proc basep (fname, ofbs) =
           Lwt.return (0,false,proc')
         end
 
-(* find all assembly ids in the file blocks to be restored
-   and put their encryption keys into the key store of the
-   assembly cache *)
-let ensure_keys_available (ac0 : AssemblyCache.assemblycache) relk rels =
+(* the assembly ids of the file blocks to be restored *)
+let assembly_ids rels =
   let laids = List.fold_left (fun acc (_, ofbs) ->
                 match ofbs with
                 | None -> acc
                 | Some (fbs : Relfiles.relation) ->
                     List.append (List.map (fun (bi : Assembly.blockinformation) -> bi.blockaid) fbs.rfbs) acc
               ) [] rels in
-  let lsorted = List.sort_uniq (compare) laids in
+  List.sort_uniq (compare) laids
+
+(* puts their encryption keys into the key store of the assembly cache *)
+let ensure_keys_available (ac0 : AssemblyCache.assemblycache) relk rels =
   let%lwt kstore' = Lwt_list.fold_left_s (fun kstore aid ->
                       match%lwt Relkeys.find aid relk with
                       | None -> Lwt.return kstore
                       | Some ki -> Lwt.return (Store.KeyListStore.add aid ki kstore)
-                    ) ac0.ackstore lsorted
+                    ) ac0.ackstore (assembly_ids rels)
                     in
   Lwt.return { ac0 with ackstore = kstore' }
 
+(* brings the chunks of one assembly into the chunk directory. A problem is only
+   reported here: the restore decides for each file whether its data is there *)
+let fetch_assembly (src : Sourcing.t) relk aid =
+  match%lwt Relkeys.find aid relk with
+  | None -> Lwt.return ()      (* the restore reports the missing key *)
+  | Some (ki : Assembly.keyinformation) ->
+    let nchunks = Nchunks.from_int (Conversion.p2i ki.localnchunks) in
+    let keys = Distribution.enumerate_chunk_keys src.conf aid nchunks in
+    let short = Assembly.short_aid aid in
+    let fetch chunks held =
+      let r = Sourcing.fetch src ~expected:(Sourcing.expected chunks) held in
+      if r.missing <> [] then
+        Printf.eprintf "assembly %s: %d chunks could not be fetched\n%!" short (List.length r.missing)
+      else if !arg_verbose && r.results <> [] then
+        Printf.eprintf "assembly %s: chunks fetched from the sinks\n%!" short;
+      Lwt.return () in
+    let local k =
+      Distribution.is_chunk_file (Filesystem.Path.from_string (Filename.concat src.conf.path_chunks k)) in
+    match%lwt Sourcing.find_record src.conf aid with
+    | Error msg -> Printf.eprintf "%s\n%!" msg; Lwt.return ()
+    | Ok (Some chunks) -> fetch chunks (List.map (fun k -> (k, Relchunks.sinks_of k chunks)) keys)
+    (* nothing is recorded: the sinks are only asked if chunks are missing *)
+    | Ok None when List.for_all local keys -> Lwt.return ()
+    | Ok None ->
+      (* a restore does not write the database: local chunks that may be damaged
+         must not become the recorded ones *)
+      match%lwt Sourcing.discover ~record:false src aid keys with
+      | Error msg -> Printf.eprintf "%s\n%!" msg; Lwt.return ()
+      | Ok (held, _) -> fetch [] held
+
 (* returns the number of files that failed to restore *)
-let restore_files (proc0 : Processor.processor) relf relk basep fns =
+let restore_files (proc0 : Processor.processor) src relf relk basep fns =
     match fns with
     | [] -> Lwt.return 0
     | _  -> (* the meta data of each file is read only once *)
             let%lwt rels = Lwt_list.map_s (fun fn ->
                              let%lwt ofbs = Relfiles.find (Elykseer_crypto.Sha3_256.string (fn ^ !arg_myid)) relf in
                              Lwt.return (fn, ofbs)) fns in
+            let%lwt () = match src with
+              | None -> Lwt.return ()
+              | Some src ->
+                let%lwt () = Lwt_list.iter_s (fetch_assembly src relk) (assembly_ids rels) in
+                match%lwt Sourcing.save src with
+                | Ok () -> Lwt.return ()
+                | Error msg -> Lwt_io.eprintl msg in
             let%lwt ac' = ensure_keys_available proc0.cache relk rels in
             let proc1 = { proc0 with cache = ac'} in
               let nf = List.length fns in
@@ -160,6 +205,12 @@ let main () = Arg.parse argspec anon_args_fun usage_msg;
                     path_db     = !arg_dbpath;
                     my_id       = myid;
                     trace       = tracer } in
+      let%lwt src =
+        if !arg_sources = "" then Lwt.return None else
+          match%lwt Sourcing.load ~insecure:!arg_insecure conf ~configpath:!arg_sources
+                      ~metrics:!arg_metricspath Distribution.GET with
+          | Ok src -> Lwt.return (Some src)
+          | Error msg -> prerr_endline msg; exit 2 in
       let proc = Processor.prepare_processor conf in
       let%lwt relf = Relfiles.new_map conf in
       let%lwt relk = Relkeys.new_map conf in
@@ -173,12 +224,12 @@ let main () = Arg.parse argspec anon_args_fun usage_msg;
                 | Some r -> Lwt.return (Some r.rfi.fname)
                 | None -> Lwt.return None) hs
           | fns -> Lwt.return fns in
-        let%lwt nfailed = restore_files proc relf relk (Filesystem.Path.from_string tmpdir) fns in
+        let%lwt nfailed = restore_files proc src relf relk (Filesystem.Path.from_string tmpdir) fns in
         ignore (Sys.command (Filename.quote_command "rm" ["-rf"; tmpdir]));
         Lwt.return nfailed
       else
       let basep = Filesystem.Path.from_string !arg_outpath in
-      restore_files proc relf relk basep !arg_files
+      restore_files proc src relf relk basep !arg_files
     else
       let%lwt () = Lwt_io.printl "nothing to do." in
       Lwt.return 0

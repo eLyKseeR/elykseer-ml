@@ -338,8 +338,8 @@ lists:
 ### lxr_restore - restore file(s) from LXR
 
 ```
-lxr_restore -x chunkpath -d dbpath [-o outpath] [-v] [-i myid] <file1> [<file2>] ...
-       lxr_restore --verify -x chunkpath -d dbpath [-v] [-i myid] [<file1> ...]
+lxr_restore -x chunkpath -d dbpath [-o outpath] [-v] [-i myid] [--sources sinks.json [-m metricspath]] <file1> [<file2>] ...
+       lxr_restore --verify -x chunkpath -d dbpath [-v] [-i myid] [--sources sinks.json] [<file1> ...]
   -v verbose output
   -x sets path for encrypted chunks
   -o sets output path for restored files (default: temp directory)
@@ -347,6 +347,9 @@ lxr_restore -x chunkpath -d dbpath [-o outpath] [-v] [-i myid] <file1> [<file2>]
   -n sets number of chunks (16-256) per assembly
   -i sets own identifier
   --verify restores into a temporary directory, compares each file with its checksum from the meta data, and removes it; without file names: all files of the identifier
+  --sources sets path of a sink configuration: missing chunks are first fetched from the sinks into the chunk directory
+  -m sets path of the repository for transfer measurements (with --sources)
+  --insecure with --sources: allows http to non-local hosts and a sink configuration with inline secrets that is readable by group or others
   -help  Display this list of options
   --help  Display this list of options
 ```

@@ -178,7 +178,37 @@ lxr_distribute -d PUT -D ${ELYKSEER_db} -x ${ELYKSEER_chunks} -i $MYID -a $AID -
 lxr_distribute -d GET -D ${ELYKSEER_db} -x ${PWD}/chunks.record -i $MYID -a $AID -c sinks-fs.json
 ```
 
-A repeated `PUT` adds copies to the record. The record refers to sinks by their name: do not rename them. For an assembly without a record, `GET` asks the sinks which chunks they hold.
+A repeated `PUT` adds copies to the record. The record refers to sinks by their name: do not rename them. For an assembly without a record, `GET` asks the sinks which chunks they hold, and records them without hashes.
+
+`GET` fetches every chunk from one sink, the one expected to be fastest and cheapest, checks it against the recorded hash and takes it from another sink if that fails. With `-m`, the transfers are measured and remembered in a repository of their own (created if missing), and later runs prefer the sinks that did well. `--dry-run` shows what would go where and what it costs, without transferring anything:
+
+```sh
+lxr_distribute -d PUT -D ${ELYKSEER_db} -x ${ELYKSEER_chunks} -i $MYID -a $AID -c sinks-fs.json --dry-run 16 16
+lxr_distribute -d GET -D ${ELYKSEER_db} -x ${PWD}/chunks.best -i $MYID -a $AID -c sinks-fs.json -m ${PWD}/metrics
+```
+
+`lxr_restore --sources` does the fetching itself, for the assemblies of the files to be restored:
+
+```sh
+mkdir -p restored.sinks
+lxr_restore -x ${PWD}/chunks.sinks -d ${ELYKSEER_db} -o restored.sinks -i $MYID --sources sinks-fs.json -m ${PWD}/metrics test1M
+```
+
+Optional settings in the sink configuration; prices are per sink, all in one currency:
+
+```json
+{ "version": "1.1.0",
+  "defaults": { "time-value": 3600, "currency": "EUR" },
+  "sinks": [
+    { "type": "FS", "name": "sink1", "credentials": { "user": "*" }, "access": { "basepath": "/data/sink1" },
+      "roles": ["put", "get"],
+      "hints": { "latency_ms": 1, "bandwidth_mbps": 200 },
+      "cost": { "storage-gb-month": 0.02, "egress-gb": 0.09, "get-per-1000": 0.0004, "put-per-1000": 0.005 } } ] }
+```
+
+- `roles`: a sink without `"get"` is never fetched from; one without `"put"` must get the weight 0
+- `hints`: what to expect before anything is measured; `bandwidth_mbps` is in MB/s
+- `time-value`: the seconds you accept to wait to save one unit of currency; `0` ignores cost
 
 
 lxr_audit

@@ -282,7 +282,7 @@ fi
 if command -v python3 > /dev/null; then
   mkdir -p s3root && cp -R sink1 s3root/lxr
   cat > s3server.py <<'EOF'
-import http.server, sys
+import http.server, os, sys
 class H(http.server.BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     def answer(self, code, body=b""):
@@ -302,6 +302,12 @@ class H(http.server.BaseHTTPRequestHandler):
             return self.answer(206, data[a:b + 1])
         self.answer(200, data)
     do_HEAD = do_GET
+    def do_PUT(self):
+        data = self.rfile.read(int(self.headers["Content-Length"]))
+        path = sys.argv[1] + self.path
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        open(path, "wb").write(data)
+        self.answer(200)
     def log_message(self, *args):
         pass
 server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
@@ -355,6 +361,129 @@ check "all healthy" grep -q "32 of 32 copies healthy" out.log
 # the sinks no longer hold the first assembly
 expect 1 "audit of all recorded assemblies" "${BIN}/lxr_audit.exe" -d db -m metrics -c sinks.json -i "${MYID}" --sample 0 --full 0
 check "reports both" test "$(grep -c '^assembly ' out.log)" -eq 2
+
+echo "sourcing"
+rm -rf sink1 sink2 && mkdir sink1 sink2
+expect 0 "PUT both copies of every chunk" distribute -d PUT -D db -x chunks -c sinks.json 16 16
+# from an empty chunk directory with the record
+from() { local dir=$1 cfg=$2; shift 2; rm -rf "${dir}"; "${BIN}/lxr_distribute.exe" -a "${AID}" -i "${MYID}" -d GET -D db -x "${dir}" -c "${cfg}" "$@"; }
+sed 's/"name": "s2",/"name": "s2", "hints": { "latency_ms": 10000 },/' sinks.json > slow.json
+expect 0 "GET with a slow sink" from g1 slow.json
+check "all chunks come from the fast one" grep -q "FS s1, 16 chunks" out.log
+sed 's/"name": "s1",/"name": "s1", "cost": { "egress-gb": 1000, "storage-gb-month": 1000, "put-per-1000": 1000 },/' sinks.json > dear.json
+expect 0 "GET with a costly sink" from g2 dear.json
+check "all chunks come from the free one" grep -q "FS s2, 16 chunks" out.log
+sed 's/^{ "sinks": \[/{ "defaults": { "time-value": 0 }, "sinks": [/' dear.json > free.json
+expect 0 "GET ignoring cost" from g3 free.json
+check "both sinks are used" grep -q "FS s1, 8 chunks" out.log
+# a corrupt copy on the preferred sink: the chunk comes from the other one
+K=$(cd sink1 && find . -name '*.lxr' | sed 's|^./||' | sort | sed -n 1p)
+printf 'damaged damaged!' | dd of="sink1/${K}" bs=1 seek=100000 conv=notrunc 2> /dev/null
+expect 0 "GET with a corrupt copy" from g4 slow.json
+check "the sink and the chunk are named" grep -q "sink 's1' delivered a chunk that differs from the recorded hash: ${K}" out.log
+check "the chunk is the recorded one" cmp -s "chunks/${K}" "g4/${K}"
+# a chunk is only moved to its place once it is verified
+echo '{ "sinks": [ { "type": "FS", "name": "s1", "credentials": { "user": "*" }, "access": { "basepath": "'"${WORK}"'/sink1" } } ] }' > only1.json
+expect 1 "GET with only a corrupt copy" from g10 only1.json
+check "leaves nothing at its place" test ! -e "g10/${K}"
+cp "sink1/${K}" "g10/${K}"; cp "g10/${K}" before.lxr
+expect 1 "GET over a damaged local chunk without a good copy" "${BIN}/lxr_distribute.exe" -a "${AID}" -i "${MYID}" -d GET -D db -x g10 -c only1.json
+check "leaves the local one as it was" cmp -s before.lxr "g10/${K}"
+check "no temporary or moved file stays" test "$(find g4 g10 -name '*.part' -o -path 'g10/*.corrupt' | wc -l | tr -d ' ')" -eq 0
+cp "chunks/${K}" "sink1/${K}"
+# a local chunk that differs is kept, and fetched again
+printf 'damaged damaged!' | dd of="g4/${K}" bs=1 seek=5000 conv=notrunc 2> /dev/null
+expect 0 "GET over a damaged local chunk" "${BIN}/lxr_distribute.exe" -a "${AID}" -i "${MYID}" -d GET -D db -x g4 -c sinks.json
+check "it is replaced" cmp -s "chunks/${K}" "g4/${K}"
+check "and moved aside, not deleted" test "$(find g4 -name '*.corrupt' | wc -l | tr -d ' ')" -eq 1
+# measurements: a sink that keeps failing is left alone
+mv sink1 sink1.off
+expect 0 "GET with measurements and a sink missing" from g5 sinks.json -m transfers
+check "it was tried" grep -q "FS s1 .*: failed" out.log
+expect 0 "the next GET" from g6 sinks.json -m transfers
+check "leaves the failing sink alone" test "$(grep -c 'FS s1 .*: failed' out.log)" -eq 0
+mv sink1.off sink1
+if command -v git > /dev/null; then
+  check "one commit per run" test "$(git --git-dir=transfers/.git rev-list --count main)" -eq 2
+fi
+# a dry run transfers and writes nothing
+rm -rf dry1 dry2 && mkdir dry1 dry2
+sed "s|${WORK}/sink1|${WORK}/dry1|; s|${WORK}/sink2|${WORK}/dry2|" dear.json > dry.json
+expect 0 "PUT --dry-run" distribute -d PUT -D db -x chunks -c dry.json -m nometrics --dry-run 16 16
+check "upload cost" grep -q "upload cost: 16.000000" out.log
+check "storage cost" grep -q "monthly storage cost: 4.194304" out.log
+check "no chunk is copied" test "$(find dry1 dry2 -name '*.lxr' | wc -l | tr -d ' ')" -eq 0
+check "no repository is created" test ! -e nometrics
+expect 0 "GET --dry-run" from g7 dear.json --dry-run
+check "it shows the sources" grep -q "FS s2, 16 chunks" out.log
+check "download cost" grep -q "download cost: 0.000000" out.log
+check "nothing is fetched" test ! -e g7
+# roles
+sed 's/"name": "s1",/"name": "s1", "roles": ["get"],/' sinks.json > readonly.json
+expect 2 "PUT to a source-only sink is a usage error" distribute -d PUT -x chunks -c readonly.json 16 16
+expect 0 "with the weight 0 it is left out" distribute -d PUT -x chunks -c readonly.json 0 16
+sed 's/"name": "s1",/"name": "s1", "roles": ["put"],/' sinks.json > writeonly.json
+expect 0 "GET does not use a sink without the role get" from g8 writeonly.json
+check "all from the other" grep -q "FS s2, 16 chunks" out.log
+sed 's/"name": "s1",/"name": "s1", "roles": ["read"],/' sinks.json > badrole.json
+expect 2 "an unknown role is a configuration error" from g9 badrole.json
+expect 2 "an unknown type is a configuration error" distribute -d PUT -x chunks -c bad.json 16
+check "the known types are named" grep -q "unknown type 'FTP' (known: FS, S3)" out.log
+# lxr_restore fetches what it needs
+mkdir -p os1 os2
+expect 0 "restore from an empty chunk directory with --sources" "${BIN}/lxr_restore.exe" -x rs -d db -i "${MYID}" -o os1 --sources sinks.json -m transfers c.bin
+check "restored file is identical" cmp -s c.bin os1/c.bin
+K=$(cd rs && find . -name '*.lxr' | sed 's|^./||' | sort | sed -n 1p)
+printf 'damaged damaged!' | dd of="rs/${K}" bs=1 seek=5000 conv=notrunc 2> /dev/null
+expect 0 "restore over a damaged local chunk" "${BIN}/lxr_restore.exe" -x rs -d db -i "${MYID}" -o os2 --sources sinks.json c.bin
+check "restored file is identical" cmp -s c.bin os2/c.bin
+# without a record the sinks are asked
+head -c 100000 /dev/urandom > s.bin
+"${BIN}/lxr_backup.exe" -x chunks.s -d db.s -n 16 -i "${MYID}" s.bin > /dev/null 2>&1
+SAID=$("${BIN}/lxr_relfiles.exe" -d db.s -i "${MYID}" s.bin | sed -n 2p | cut -d, -f6 | tr -d '"')
+expect 0 "PUT without a record" "${BIN}/lxr_distribute.exe" -a "${SAID}" -i "${MYID}" -n 16 -d PUT -x chunks.s -c sinks.json 8 8
+mkdir -p os3
+expect 0 "restore --sources without a record" "${BIN}/lxr_restore.exe" -x rs3 -d db.s -i "${MYID}" -o os3 --sources sinks.json s.bin
+check "the sinks were asked" grep -q "found 16 copies" out.log
+check "restored file is identical" cmp -s s.bin os3/s.bin
+expect 0 "restore --verify --sources" "${BIN}/lxr_restore.exe" -x rs4 -d db.s -i "${MYID}" --verify --sources sinks.json s.bin
+check "a restore records nothing: the sinks are asked again" grep -q "found 16 copies" out.log
+expect 2 "an unreadable sink configuration" "${BIN}/lxr_restore.exe" -x rs3 -d db.s -i "${MYID}" -o os3 --sources none.json s.bin
+# two S3 sinks, transferring in parallel
+if command -v python3 > /dev/null; then
+  mkdir -p s3two
+  python3 -I s3server.py s3two > s3port2 2> s3server2.log &
+  SRV=$!
+  for _ in $(seq 100); do [ -s s3port2 ] && break; perl -e 'select(undef,undef,undef,0.1)'; done
+  s3() { echo '{ "type": "S3", "name": "'"$1"'", "credentials": { "access-key": "x", "secret-key": "y" }, "access": { "bucket": "b", "prefix": "'"$1"'", "host": "127.0.0.1", "port": "'"$(cat s3port2)"'", "protocol": "http" } }'; }
+  echo '{ "sinks": [ '"$(s3 t1)"', '"$(s3 t2)"' ] }' > two.json
+  chmod 600 two.json
+  expect 0 "PUT to two S3 sinks" distribute -d PUT -D db -x chunks -c two.json -m transfers.s3 16 16
+  check "both received all chunks" test "$(find s3two -name '*.lxr' | wc -l | tr -d ' ')" -eq 32
+  rm -rf gs && expect 0 "GET from two S3 sinks" distribute -d GET -x gs -c two.json -m transfers.s3 8 8
+  check "16 chunks fetched" test "$(find gs -name '*.lxr' | wc -l | tr -d ' ')" -eq 16
+  if command -v git > /dev/null; then
+    check "time to the first byte is measured" \
+      grep -qE '"get":\{"lat_us":"[1-9]' <(git --git-dir=transfers.s3/.git show "main:${MYID}/relmetrics/transfer/$(hostname)/t1")
+  fi
+  kill "${SRV}"; wait "${SRV}" 2> /dev/null; SRV=
+else
+  echo "  skip  S3 sinks (no python3)"
+fi
+
+# a GET without a record does not take the hashes from local chunks, which may be damaged
+head -c 100000 /dev/urandom > t.bin
+"${BIN}/lxr_backup.exe" -x chunks.t -d db.t -n 16 -i "${MYID}" t.bin > /dev/null 2>&1
+TAID=$("${BIN}/lxr_relfiles.exe" -d db.t -i "${MYID}" t.bin | sed -n 2p | cut -d, -f6 | tr -d '"')
+rm -rf sink1 sink2 && mkdir sink1 sink2
+tget() { "${BIN}/lxr_distribute.exe" -a "${TAID}" -i "${MYID}" -c sinks.json "$@"; }
+expect 0 "PUT without a record" tget -n 16 -d PUT -x chunks.t 16 16
+cp -R chunks.t t1
+K=$(cd t1 && find . -name '*.lxr' | sed 's|^./||' | sort | sed -n 1p)
+printf 'damaged damaged!' | dd of="t1/${K}" bs=1 seek=5000 conv=notrunc 2> /dev/null
+expect 0 "GET records what it finds, over a damaged local chunk" tget -d GET -D db.t -x t1
+expect 0 "the good copies are not rejected later" tget -d GET -D db.t -x t2
+check "and are the original ones" cmp -s "chunks.t/${K}" "t2/${K}"
 
 echo "audit regressions"
 # chunks that cannot all be written must fail the backup (half of the chunk subdirectories are read-only)

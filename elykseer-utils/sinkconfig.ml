@@ -91,7 +91,10 @@ let from_json_sink ~insecure c s =
   set_retry s @@ match ty with
   | Some "FS" -> from_json_fs_sink c nm cs ac
   | Some "S3" -> Option.map (fun s -> Distribution.S3 s) (from_json_s3_sink ~insecure c nm cs ac)
-  | _ -> None
+  | other ->
+    Printf.eprintf "sink '%s': unknown type '%s' (known: FS, S3)\n"
+      (Option.value nm ~default:"?") (Option.value other ~default:"");
+    None
 
 (* the record of a distribution refers to a sink by its name: a name used twice is invalid *)
 let unique_names sinks =
@@ -129,7 +132,9 @@ let load ~insecure c path =
   with Sys_error msg | Yojson.Json_error msg | Yojson.Basic.Util.Type_error (msg, _) ->
     Error (Printf.sprintf "cannot read sink configuration '%s': %s" path msg)
 
-type cost = { storage_gb_month : float; egress_gb : float; get_per_1000 : float }
+type cost = { storage_gb_month : float; egress_gb : float; get_per_1000 : float; put_per_1000 : float }
+
+let no_cost = { storage_gb_month = 0.; egress_gb = 0.; get_per_1000 = 0.; put_per_1000 = 0. }
 
 (* a price that is not given counts as 0 *)
 let cost_of_json name c =
@@ -138,9 +143,10 @@ let cost_of_json name c =
     | `Int i when i >= 0 -> Ok (float_of_int i)
     | `Float f when f >= 0. -> Ok f
     | _ -> Error (Printf.sprintf "sink '%s': cost.%s must be a non-negative number" name k) in
-  match field "storage-gb-month", field "egress-gb", field "get-per-1000" with
-  | Ok storage_gb_month, Ok egress_gb, Ok get_per_1000 -> Ok { storage_gb_month; egress_gb; get_per_1000 }
-  | Error e, _, _ | _, Error e, _ | _, _, Error e -> Error e
+  match field "storage-gb-month", field "egress-gb", field "get-per-1000", field "put-per-1000" with
+  | Ok storage_gb_month, Ok egress_gb, Ok get_per_1000, Ok put_per_1000 ->
+    Ok { storage_gb_month; egress_gb; get_per_1000; put_per_1000 }
+  | Error e, _, _, _ | _, Error e, _, _ | _, _, Error e, _ | _, _, _, Error e -> Error e
 
 let costs j =
   let open Yojson.Basic.Util in
@@ -158,3 +164,62 @@ let currency j =
   let open Yojson.Basic.Util in
   try member "defaults" j |> member "currency" |> to_string_option |> Option.value ~default:""
   with Type_error _ -> ""
+
+let default_time_value = 3600
+
+(* "defaults.time-value": seconds one accepts to wait to save one unit of currency *)
+let time_value j =
+  let open Yojson.Basic.Util in
+  let invalid = Error "defaults.time-value must be a non-negative number" in
+  try match member "defaults" j with
+    | `Null -> Ok default_time_value
+    | d -> match member "time-value" d with
+      | `Null -> Ok default_time_value
+      | `Int i when i >= 0 -> Ok i
+      | `Float f when f >= 0. -> Ok (Float.to_int (Float.round f))
+      | _ -> invalid
+  with Type_error _ -> invalid
+
+type sourcing = { may_put : bool; may_get : bool; prior_lat_us : int; prior_bw : int (* bytes per second *) }
+
+(* without hints: a local disk, and a remote object store *)
+let default_sourcing = function
+  | Distribution.FS _ -> { may_put = true; may_get = true; prior_lat_us = 100; prior_bw = 1_000_000_000 }
+  | Distribution.S3 _ -> { may_put = true; may_get = true; prior_lat_us = 50_000; prior_bw = 50_000_000 }
+
+let sourcing_of_json name j (d : sourcing) =
+  let open Yojson.Basic.Util in
+  let error msg = Error (Printf.sprintf "sink '%s': %s" name msg) in
+  let roles = match member "roles" j with
+    | `Null -> Ok (d.may_put, d.may_get)
+    | `List (_ :: _ as l) when List.for_all (fun r -> r = `String "put" || r = `String "get") l ->
+      Ok (List.mem (`String "put") l, List.mem (`String "get") l)
+    | _ -> error {|roles must be a list of "put" and "get"|} in
+  let hint hints key ~positive ~scale dflt =
+    let valid f = if f > 0. || (f = 0. && not positive) then Ok (Float.to_int (Float.round (f *. scale)))
+      else error (Printf.sprintf "hints.%s must be a %s number" key (if positive then "positive" else "non-negative")) in
+    match member key hints with
+    | `Null -> Ok dflt
+    | `Int i -> valid (float_of_int i)
+    | `Float f -> valid f
+    | _ -> valid (-1.) in
+  match roles, (match member "hints" j with `Null -> Ok (`Assoc []) | `Assoc _ as h -> Ok h | _ -> error "hints must be an object") with
+  | Error e, _ | _, Error e -> Error e
+  | Ok (may_put, may_get), Ok h ->
+    match hint h "latency_ms" ~positive:false ~scale:1e3 d.prior_lat_us,
+          hint h "bandwidth_mbps" ~positive:true ~scale:1e6 d.prior_bw with
+    | Ok prior_lat_us, Ok prior_bw -> Ok { may_put; may_get; prior_lat_us; prior_bw }
+    | Error e, _ | _, Error e -> Error e
+
+let sourcing j sinks =
+  let open Yojson.Basic.Util in
+  try
+    let entries = match member "sinks" j with `Null -> [] | l -> to_list l in
+    List.fold_right (fun sink acc ->
+        let name = Distribution.sink_name sink in
+        let entry = List.find (fun e -> member "name" e = `String name) entries in
+        match acc, sourcing_of_json name entry (default_sourcing sink) with
+        | Error e, _ | _, Error e -> Error e
+        | Ok l, Ok s -> Ok ((name, s) :: l))
+      sinks (Ok [])
+  with Type_error (msg, _) -> Error ("invalid sink configuration: " ^ msg)

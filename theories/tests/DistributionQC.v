@@ -87,21 +87,80 @@ Definition prop_plan_covers :=
         end)).
 QuickChick prop_plan_covers.
 
-(* plan_get_only_holders and plan_get_covers: sinks are their names "a" or "b" *)
+(** * Sourcing: sinks are their names "a" or "b" *)
+
 Definition genHolders : G (list String.string) :=
     freq [ (1, returnGen []); (1, returnGen ["a"%string]); (1, returnGen ["b"%string]);
            (1, returnGen ["a"%string; "b"%string]); (1, returnGen ["c"%string]) ].
-Definition prop_plan_get :=
-    forAll (vectorOf 4 genHolders) (fun nss =>
-        let hs := combine ["k1"; "k2"; "k3"; "k4"]%string nss in
-        let sinks := ["a"; "b"]%string in
-        let p := plan_get _ (fun s => s) sinks hs in
-        let planned k := existsb (fun sg => existsb (String.eqb k) (snd sg)) p in
-        let lost k := existsb (String.eqb k) (unheld _ (fun s => s) sinks hs) in
-        forallb (fun sg => forallb (fun k =>
-                    existsb (fun e => String.eqb k (fst e) && held_by (fst sg) e) hs) (snd sg)) p
-        && forallb (fun e => xorb (planned (fst e)) (lost (fst e))) hs).
-QuickChick prop_plan_get.
+
+Definition genChunks : G (list (String.string * list String.string)) :=
+    fmap (combine ["k1"; "k2"; "k3"; "k4"; "k5"; "k6"]%string) (vectorOf 6 genHolders).
+
+(* a source as (samples, consecutive failures, age, bandwidth) *)
+Definition genSource : G (nat * nat * nat * nat) :=
+    bindGen (choose (0, 5)) (fun n => bindGen (choose (0, 4)) (fun c =>
+    bindGen (elems_ 0 [0; 301]) (fun a => bindGen (choose (1, 9)) (fun b => returnGen (n, c, a, b))))).
+
+Definition mk_source (nm : String.string) (x : nat * nat * nat * nat) : source :=
+    let '(n, c, a, b) := x in
+    mksource nm 100%N 1000000%N 0%N 0%N
+             (mkstats 100%N (N.of_nat b * 1000000)%N (N.of_nat n) 0%N 0%N (N.of_nat c)) (N.of_nat a).
+
+Definition with_sources (f : list source -> list (String.string * list String.string) -> bool) :=
+    forAll genSource (fun x => forAll genSource (fun y => forAll genChunks (fun cs =>
+        f [mk_source "a" x; mk_source "b" y] cs))).
+
+Definition known (n : String.string) : bool := String.eqb n "a" || String.eqb n "b".
+
+(* assign_each_once, assign_only_holders, assign_covers, assign_breaker *)
+Definition assign_ok (explore : bool) (lot : N) (srcs : list source) cs : bool :=
+    let a := assign 3600%N explore (fun _ => lot) srcs cs in
+    (length a =? length cs)
+    && forallb (fun c => existsb (fun e => String.eqb (fst c) (fst (fst e))) a) cs
+    && forallb (fun e =>
+           let hs := snd (fst e) in
+           match snd e with
+           | None => negb (existsb known hs)
+           | Some n =>
+               existsb (String.eqb n) hs && known n
+               && forallb (fun s =>
+                      negb (String.eqb s.(src_name) n)
+                      || match breaker s.(src_age_s) s.(src_stats) with
+                         | Open => forallb (fun s' => negb (existsb (String.eqb s'.(src_name)) hs)
+                                       || match breaker s'.(src_age_s) s'.(src_stats) with Closed => false | _ => true end) srcs
+                         | _ => true
+                         end) srcs
+           end) a.
+
+Definition prop_assign :=
+    forAll (elems_ false [false; true]) (fun explore =>
+    forAll (choose (0, 3)) (fun l =>
+        with_sources (assign_ok explore (nth l [0; 49999; 50000; 3000000]%N 0%N)))).
+QuickChick prop_assign.
+
+(* fetch_complete: every chunk is fetched, or has failed on every known holder; bit i
+   of the script says whether copy i succeeds *)
+Definition works (script : list bool) (s k : String.string) : bool :=
+    let i := match index 0 k "k1k2k3k4k5k6" with Some p => p | None => 0 end in
+    nth (i + (if String.eqb s "a" then 0 else 1)) script false.
+
+Definition script_round (script : list bool) (p : list (String.string * list String.string)) :=
+    let fs := flat_map (fun sg => List.map (fun k =>
+                  mkfinal _ _ (fst sg) k 1 (if works script (fst sg) k then Copied else Failed 1%Z)) (snd sg)) p in
+    (fs, List.map (fun f => mkmeasurement f.(f_sink) f.(f_result) 1000%N 0%N) fs).
+
+Definition prop_fetch :=
+    forAll (vectorOf 12 (elems_ false [false; true])) (fun script =>
+        with_sources (fun srcs cs =>
+            let fs := fst (fetch _ (fun s => s) (script_round script) ["a"; "b"]%string 3600%N false
+                                 (fun _ => 0%N) (S (weight cs)) srcs cs [] []) in
+            forallb (fun c =>
+                fetched _ fs (fst c)
+                || forallb (fun n => negb (known n)
+                       || existsb (fun f => String.eqb f.(f_key) (fst c) && String.eqb f.(f_sink) n
+                                            && negb (is_ok f.(f_result))) fs) (snd c)) cs
+            && forallb (fun f => negb (is_ok f.(f_result)) || works script f.(f_sink) f.(f_key)) fs)).
+QuickChick prop_fetch.
 
 (* a plan exists exactly for the weights the CLI accepts: one per sink, summing up to the chunks *)
 Definition prop_valid_weights :=

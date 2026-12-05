@@ -2,7 +2,7 @@
 
 # Sinks and sources — plan
 
-Status: **phases 1 and 2 (§12) are implemented**, the rest is a proposal. This document plans (1) a record of which sink holds which chunk, (2) checking
+Status: **phases 1 to 3 (§12) are implemented**, the rest is a proposal. This document plans (1) a record of which sink holds which chunk, (2) checking
 that the sinks still hold what they should, and (3) **sourcing** chunks from several places, with
 access latency, transfer speed and cost, so that faster and cheaper sources get priority. It also
 lists further sinks (WebDAV, SFTP, IMAP, NFS, SMB, …).
@@ -96,7 +96,7 @@ maps the key into its own namespace (`resource` for S3: `/<prefix>/<key>`; `sink
 
 ### 3.2 Module type
 
-Today:
+Before phase 2:
 
 ```coq
 Module Type SINK.
@@ -110,6 +110,8 @@ Module Type SINK.
     Parameter list_n : N -> Sink -> (Sink * list K).
 End SINK.
 ```
+
+Since phase 3 `get` takes the local file to write: `get : K -> string -> Sink -> …`.
 
 Added in phase 2, for probing and discovery (`lookup A` = `Found` a value, `Missing`, or
 `Unreachable` with a code):
@@ -135,14 +137,16 @@ A new kind of sink is:
 
 1. a Coq module implementing `SINK`, with its decisions and theorems as for `FSSink` / `S3Sink`,
 2. a few low-level axioms and their OCaml implementation,
-3. a constructor in `sink_type` and the matching branches (`copy_chunk`, `sink_policy`),
+3. a constructor in `sink_type` and the matching branches (`put_chunk`, `get_file`, `sink_policy`, …),
 4. a parser in `sinkconfig.ml`.
 
 Rules every sink follows:
 
-* `get` leaves either a chunk of exactly 262 144 bytes or nothing.
+* `get` writes into the file it is given and leaves there either a chunk of exactly 262 144 bytes or
+  nothing. It never writes into the chunk directory's own files (§6.1).
 * `put` is atomic where the protocol allows it (temp name + rename), otherwise the size is checked
-  afterwards.
+  afterwards. The temporary name differs per sink entry (`<chunk>.<sha3 of the sink name>.part`):
+  two entries may share storage and write in parallel.
 * Failures are classified as `Retry` or `Failed`; only the former is retried.
 * Secrets come only from `Sinkcheck.resolve_secret` (`*-env` first) and are never logged.
 
@@ -237,9 +241,10 @@ backup. One entry per assembly; numbers are strings, as in the other relations:
 
 ### 5.3 Execution
 
-The Coq scheduler stays as it is. For parallel transfers, run one `run` per sink in its own thread;
-the theorems hold per sink plan. This needs the client table in `s3access.ml` to be per thread, and
-a check that the runtime lock is released during transfers.
+The Coq scheduler is unchanged. `run` runs the plan of every sink through it, all sinks in parallel
+(`parallel_map`, one OCaml domain per sink in `elykseer-base/parallel.ml`; `s3access.ml` keeps a
+client table per domain). Every attempt is measured (`timed`). `run_all_result_each`: one result per
+planned copy; `run_ok_was_copied`: a reported success is what that sink answered.
 
 ---
 
@@ -247,20 +252,27 @@ a check that the runtime lock is released during transfers.
 
 ### 6.1 Which sources hold which chunk
 
-1. **Manifest** (`relchunks`) — used by `-d GET -D <db>` without weights: `plan_get`, with
-   `plan_get_only_holders` and `plan_get_covers`.
-2. **Weights replay** — with the old `-d GET <weights>` arguments, compute the same placement as
-   before (backward compatibility).
-3. **Discovery** — `-d GET -D <db>` without weights for an assembly without a record: every sink
-   is asked for the `size` of every chunk (`ask`, `holders`, `holders_have_chunk`). The chunks found
-   are fetched. They are recorded only if every sink answered (`all_answered`): a partial record
-   would hide the other copies from the next `GET`. Without local chunks the entry has no hashes.
+1. **Manifest** (`relchunks`) — used by `-d GET -D <db>` without weights and by `lxr_restore --sources`.
+2. **Weights replay** — with the old `-d GET <weights>` arguments, the same placement as for `PUT`
+   says which sinks hold what (backward compatibility).
+3. **Discovery** — for an assembly without a record: every sink is asked for the `size` of every chunk
+   (`ask`, `holders`, `holders_have_chunk`). The chunks found are fetched. They are recorded only if
+   every sink answered (`all_answered`): a partial record would hide the other copies from the next
+   `GET`. The entry has no hashes: there is nothing to verify a discovered chunk against, and a
+   local chunk may be damaged. A `PUT -D` with the chunks adds them.
 
-The local chunk directory is itself a source: a chunk that is already there is `Present`.
+In all three cases the chunk is then fetched from **one** of its holders (§6.3).
+
+The local chunk directory is itself a source (`local_chunk`): a full-size chunk with the recorded
+hash, or without a recorded hash, is used as it is. One that differs is fetched again.
+
+A chunk is received into a temporary file next to its place (`<key>.<run>.<sink>.part`), verified,
+and only then renamed to the key (`get_verified`, `install`). So an interrupted or wrong transfer
+never appears as a chunk. A differing local chunk stays where it is until a verified copy has
+arrived; it is then renamed to `<key>.<its hash>.corrupt`, nothing of it is deleted. A killed run may
+leave `*.part` files, which may be deleted. Without a recorded hash only the size is verified.
 
 ### 6.2 Measuring: relation `relmetrics`
-
-Implemented are the check results (`audit/…`); the transfer measurements are phase 3.
 
 Measurements go into their **own irmin repository** (`-m <path>`). It changes with every run and
 holds nothing needed for a restore: it may be deleted or its history squashed.
@@ -273,11 +285,10 @@ holds nothing needed for a restore: it may be deleted or its history squashed.
 ```json
 {
   "version": { "major": "0", "minor": "11", "build": "0" },
-  "updated": "2026-12-05T17:00:00Z",
-  "get": { "lat_us": "52000", "bw_bytes_s": "48000000", "p95_us": "90000",
-           "samples": "412", "ok": "410", "failed": "2", "consecutive_failures": "0" },
-  "put": { "lat_us": "61000", "bw_bytes_s": "21000000", "p95_us": "140000",
-           "samples": "160", "ok": "160", "failed": "0", "consecutive_failures": "0" }
+  "get": { "lat_us": "52000", "bw_bytes_s": "48000000", "samples": "412", "ok": "410",
+           "failed": "2", "consecutive_failures": "0", "updated_s": "1796490000" },
+  "put": { "lat_us": "61000", "bw_bytes_s": "21000000", "samples": "160", "ok": "160",
+           "failed": "0", "consecutive_failures": "0", "updated_s": "1796490000" }
 }
 ```
 
@@ -292,20 +303,21 @@ holds nothing needed for a restore: it may be deleted or its history squashed.
 }
 ```
 
-One commit per run; the history is the git log, there is no per-run subtree.
+One commit per run; the history is the git log, there is no per-run subtree. A `/` in a sink name
+becomes `_` in the path.
 
 | statistic | how | use |
 |---|---|---|
-| `lat` — time to first byte | EWMA, α = 0.2 | access cost |
+| `lat` — time to first byte | EWMA, α = 0.2. S3: from curl (uploads: until the transfer starts); FS: 0 | access cost |
 | `bw` — bytes / transfer time after first byte | EWMA, α = 0.2 | transfer cost |
-| `p95` of total time | streaming quantile (P² algorithm) | hedging threshold |
-| success rate, consecutive failures | counters | penalty, circuit breaker |
-| sample count, last update | counters | confidence, decay |
+| success and failure counts, consecutive failures | counters, per attempt | penalty, circuit breaker |
+| sample count, time of the last transfer | counters | confidence, decay |
 
-* **Priors:** `hints` from the configuration, or defaults per sink kind (e.g. FS 0.1 ms /
-  1000 MB/s, remote S3 50 ms / 50 MB/s, SFTP 30 ms / 30 MB/s, IMAP 300 ms / 5 MB/s). A prior counts
-  as a few pseudo-samples, so measurements take over quickly.
-* **Decay:** samples older than a half-life (default 7 days) weigh less.
+A p95 of the total time is not kept yet: only hedging (phase 4) would use it.
+
+* **Priors:** `hints` from the configuration, or defaults per sink kind (FS 0.1 ms / 1000 MB/s,
+  S3 50 ms / 50 MB/s). A prior counts as 3 pseudo-samples, so measurements take over quickly.
+* **Decay:** the number of samples halves every 7 days without being renewed.
 
 ### 6.3 Choosing a source per chunk
 
@@ -313,16 +325,15 @@ Time and money of fetching chunk `c` from source `s`:
 
 ```
 t1(s)    = lat(s) + 262144 / bw(s)
-T(s)     = inflight(s) · t1(s) + t1(s)
 C(s)     = 262144 / 1e9 · egress-gb(s) + get-per-1000(s) / 1000
-score(s) = (T(s) + time-value · C(s)) · (1 + penalty(s))      penalty grows with recent failures
+score(s) = ((load(s) + 1) · t1(s) + time-value · C(s)) · (1 + consecutive failures(s))
 ```
 
-`time-value` is the number of seconds one accepts to wait to save one unit of currency (default
-3600; `0` ignores cost). A missing `cost` counts as 0. With the illustrative S3 prices of §9, `C`
-adds about 0.09 s per chunk, more than the transfer time of a fast remote sink, so a free source
-wins unless it is clearly slower. Scores use integer units (µs, millionths of the currency), so that
-the selection can be a Coq function.
+`load` is the number of chunks already given to `s`. `time-value` is the number of seconds one
+accepts to wait to save one unit of currency (default 3600; `0` ignores cost). A missing `cost`
+counts as 0. With the illustrative S3 prices of §9, `C` adds about 0.09 s per chunk, more than the
+transfer time of a fast remote sink, so a free source wins unless it is clearly slower. Scores use
+integer units (µs, millionths of the currency): the selection is a Coq function.
 
 Storage and upload costs do not change the choice of a source. They are shown by
 `lxr_distribute --dry-run` (upload and monthly cost of a plan) and in the audit report. Weights
@@ -330,25 +341,36 @@ remain the user's decision. Not modelled: free tiers, minimum storage duration.
 
 Algorithm for one assembly (all `n` chunks needed):
 
-1. For every chunk, candidates = sources holding it, minus open circuit breakers.
-2. **Greedy:** assign the chunk with the fewest candidates first, to the source with the smallest
-   `score`, taking already assigned work into account. This spreads the load over several good
-   sources.
-3. **Exploration:** with probability ε (default 5 %), or when a source has < 3 samples, assign a
-   chunk to a non-best candidate, so estimates stay fresh.
-4. **Verification:** every fetched chunk is checked against the manifest `sha3` (when known); a
-   mismatch counts as failure of that source, is logged with sink name and key, and the chunk is
-   fetched from another source.
-5. **Circuit breaker:** after `k` consecutive failures (default 3) a source is skipped for a
-   back-off interval, then tried with one chunk.
-6. **Hedging** (later): if a transfer runs longer than `2 · p95(s)`, start the same chunk on the
-   next source; the first verified result wins. This needs cancellable, concurrent transfers.
+1. For every chunk, candidates = sources holding it whose circuit breaker allows it. If there is
+   none, all holders: an open breaker never makes a restore fail.
+2. **Greedy** (`assign`): the chunk with the fewest candidates first, to the source with the smallest
+   `score`. This spreads the load over several good sources.
+3. **Exploration**, only with `-m` (else nothing would be remembered): a source with fewer than 3
+   samples gets chunks first until it has them; else with probability 5 % a chunk goes to another
+   candidate than the best.
+4. **Rounds** (`fetch`): the assignment is run as a plan (§5.3), the measurements are taken in, and
+   every chunk that was not fetched is assigned again without the source that failed, until none is
+   left. A source is only left for another after the attempts its `retry` policy allows.
+5. **Verification** (`get_verified`): every fetched chunk is checked against the manifest `sha3`
+   (when known) before it is moved to its place; a mismatch removes the temporary file, counts as
+   failure of that source, and is reported with sink name and key.
+6. **Circuit breaker** (`breaker`): after 3 consecutive failures a source is skipped for 300 s, then
+   tried with one chunk.
+7. **Hedging** (phase 4): if a transfer runs longer than `2 · p95(s)`, start the same chunk on the
+   next source; the first verified result wins. This needs cancellable transfers.
+
+Theorems: `assign_each_once`, `assign_only_holders` (a chunk only goes to a known source that holds
+it), `assign_covers` (only a chunk without such a source is left out), `assign_breaker`,
+`get_chunks_complete` (every chunk is fetched, or failed on every source that holds it),
+`get_chunks_verified` (a fetched chunk had the recorded hash before it was moved to its place).
 
 ### 6.4 Integration with restore
 
-* `lxr_restore --sources sinks.json` — before restoring a file, compute the `aid`s of its blocks and
-  fetch the missing chunks of those assemblies into the chunk directory. No change to the verified
-  restore code.
+* `lxr_restore --sources sinks.json` — before restoring, the missing chunks of the assemblies of the
+  files' blocks are fetched into the chunk directory, from the record or after discovery. A restore
+  does not write the database, so it records nothing it discovers. No change to the verified restore
+  code. A chunk that cannot be fetched is reported; the restore then decides
+  for each file.
 * Later: hook into `Assembly.recall`, so the `AssemblyCache` pulls on demand — together with the
   tiers proposed in [10_GPU_AssemblyCache §3.5](10_GPU_AssemblyCache.md#35-tiers) (T2 local, T3
   remote sinks).
@@ -483,8 +505,9 @@ Changes to `theories/Distribution.v`:
 * **Keep** the plan, the scheduler, `SINK`, `sink_type` and their theorems.
 * Done in phase 2: `size` and `hash_range` in `SINK` for `FSSink` and `S3Sink` (new axioms
   `s3_head_object`, `s3_get_range`), the probe verdict, the selection of §7.2 and discovery.
-* **Add** (phase 3) the source selection of §6.3, with a proof that a chunk is only assigned to a
-  source that holds it, and that every chunk with a candidate is assigned.
+* Done in phase 3: statistics, breaker, selection, rounds and verification of §6, the parallel run of
+  §5.3 (new axioms `parallel_map` and `timed`, with their specifications), atomic `FSSink.put`.
+  `plan_get` is replaced by `assign`.
 * Update `Assumptions.expected`. After extraction, check that `lxr.ml` still contains the new I/O
   calls: extraction can drop a call whose result is not used.
 
@@ -519,16 +542,16 @@ Changes to `theories/Distribution.v`:
 
 * The prices are **illustrative**; enter those of the actual contract, all in one currency.
   `bandwidth_mbps` is in MB/s.
-* Used so far: `cost.storage-gb-month`, `cost.egress-gb`, `cost.get-per-1000` and
-  `defaults.currency`, by the report of `lxr_audit`. A price that is not given counts as 0, one
-  that is not a non-negative number is a configuration error. The other new keys are phase 3.
-* `cost`, `hints`, `roles` and `defaults` are optional. The current parser ignores unknown keys, so
-  a 1.1 file also works with today's `lxr_distribute`.
+* `cost` and `defaults.currency` are used by the selection (§6.3), `lxr_distribute --dry-run` and the
+  report of `lxr_audit`. A price that is not given counts as 0, one that is not a non-negative number
+  is a configuration error; so are invalid `roles`, `hints` and `time-value`.
+* `cost`, `hints`, `roles` and `defaults` are optional. Older versions ignore unknown keys, so a 1.1
+  file also works with them.
 * Sink names must be unique: the manifest and the measurements refer to them. Renaming a sink needs
   an update of the manifest.
-* `roles` lets a sink be source-only (e.g. a read-only mirror) or sink-only.
-* An unknown `type` gets an error that names the known kinds (today: only "invalid sink
-  configuration").
+* `roles` lets a sink be source-only (e.g. a read-only mirror: give it the weight 0 for `PUT`) or
+  sink-only (never fetched from; discovery and audits still ask it).
+* An unknown `type` gets an error that names the known kinds.
 * For further sinks, `Sinkcheck.resolve_secret` applies to every credential field (`<field>-env`)
   and `check_protocol` is per scheme (`https`, `sftp`, `imaps`; plain variants only for local hosts
   or with `--insecure`).
@@ -537,11 +560,11 @@ Changes to `theories/Distribution.v`:
 
 ## 10. Binaries
 
-* **`lxr_distribute`** — new options: `-D <db>` to record the manifest, and (phase 3)
-  `-m <metrics>`, `--dry-run` (plan and cost, no transfer); `-d GET` without weights uses the
-  manifest. Note that
-  `-d` is already the direction here, so the database gets another letter than in the other tools.
-* **`lxr_restore`** — `--sources sinks.json`, `-m <metrics>` (§6.4).
+* **`lxr_distribute`** — `-D <db>` to record the manifest, `-m <metrics>`, `--dry-run` (plan and
+  cost; nothing is transferred or written, sinks are not asked); `-d GET` without weights uses the
+  manifest. Note that `-d` is already the direction here, so the database gets another letter than in
+  the other tools.
+* **`lxr_restore`** — `--sources sinks.json`, `-m <metrics>`, `--insecure` (§6.4).
 * **`lxr_distribute`**, **`lxr_audit`**, **`lxr_chunks`** — `-a -` reads the assembly id from stdin.
 * **`lxr_audit`** and **`lxr_probe`** — §7. Exit codes and the audit as a regular task:
   [09_Operations](09_Operations.md).
@@ -551,12 +574,14 @@ Changes to `theories/Distribution.v`:
 ## 11. Testing
 
 * **QuickChick** (`theories/tests/DistributionQC.v`): probe, selection of the copies to check and
-  discovery as stated by their theorems. Phase 3: the selection only picks sources that hold the
-  chunk and leaves no chunk with a candidate unassigned.
-* **Scheduler and selection** with a scripted `copy` and clock, as `fake_run` in
-  `test/testUtils.ml`: faster and cheaper sources receive more chunks; exploration keeps estimates
-  alive; the circuit breaker opens and closes.
-* **Command line** (`test/test_cli.sh`): `GET` from the manifest without weights, discovery;
+  discovery, the assignment of sources and the completeness of the rounds, as stated by their
+  theorems.
+* **Selection** (`test/testUtils.ml`): faster and cheaper sources receive more chunks; exploration
+  keeps estimates alive; the circuit breaker opens and closes; the rounds fall back with a scripted
+  round.
+* **Command line** (`test/test_cli.sh`): `GET` from the manifest without weights, discovery; fast and
+  free sinks preferred, a corrupt copy replaced from another sink, `lxr_restore --sources`,
+  `--dry-run`, roles, two S3 sinks in parallel;
   delete, truncate and damage a chunk in an FS sink and expect `lxr_audit` to report `missing`,
   `wrong-size`, `corrupt` (with `--full 1`); `lxr_probe` rejects a key with `..`; the same audit
   against a minimal S3 server (Python, skipped without it) for `HEAD` and ranged `GET`. It checks no
@@ -573,8 +598,8 @@ Changes to `theories/Distribution.v`:
 |---|---|---|
 | **1 manifest** (done) | `relchunks`, unique sink names, `GET` without weights | restore of chunks with only database, identifier and `sinks.json` |
 | **2 check** (done) | `size` / `hash_range`, discovery, `lxr_probe`, `lxr_audit`, check results in `relmetrics` | a lost or damaged copy is reported |
-| **3 sourcing** | transfer measurements, cost in the score, selection in Coq, `lxr_restore --sources`, parallel transfers | faster and cheaper sources measurably preferred |
-| **4 more** | WebDAV, SFTP, rclone, IMAP, SMB, NFS; `lxr_audit --repair`; hedging; sourcing inside `Assembly.recall` | each sink passes the conformance tests |
+| **3 sourcing** (done) | transfer measurements, cost in the score, selection in Coq, `lxr_restore --sources`, parallel transfers | faster and cheaper sources measurably preferred |
+| **4 more** | WebDAV, SFTP, rclone, IMAP, SMB, NFS; `lxr_audit --repair`; p95 and hedging; sourcing inside `Assembly.recall` | each sink passes the conformance tests |
 | **5 tags** | HMAC-SHA3-256, tags next to the chunks (§7.3) | a damaged copy is found without a record |
 | **6 challenges** | remote program, expected answers in `relchunks` (§7.4) | a copy is checked without downloading it |
 
@@ -586,7 +611,8 @@ Changes to `theories/Distribution.v`:
 |---|---|
 | erasure coding | no; copies on several sinks through the weights (§5.1) |
 | manifest | relation `relchunks` in the meta data database (§5.2) |
-| measurements | relation `relmetrics` in its own repository (§6.2) |
+| measurements | relation `relmetrics` in its own repository (§6.2); latency and bandwidth, p95 only with hedging |
+| parallel transfers | one OCaml domain per sink (§5.3) |
 | costs | per sink in `sinks.json`, part of the score of a source (§6.3, §9) |
 | checking the sinks | `lxr_audit`, which uses `lxr_probe` (§7) |
 | authenticated checks | HMAC-SHA3-256 with keys derived from the `aid`, per chunk (§7.3, §7.4) |
@@ -598,7 +624,7 @@ Open:
 * An encrypted copy of `relchunks` on the sinks, for a restore on a new machine without the database
   backup? Today the database backup is needed anyway, it holds the keys.
 * When to squash the history of `relmetrics`.
-* Entries found by discovery without local chunks have no hashes, so only their size can be
+* Entries found by discovery have no hashes, so only their size can be
   checked. A `PUT -D` with the chunks adds them. Should `lxr_audit` be able to take them from a
   chunk directory?
 * HMAC-SHA3-256: `elykseer_crypto` has HMAC only for SHA-256, SHA-1 and MD5, and does not build

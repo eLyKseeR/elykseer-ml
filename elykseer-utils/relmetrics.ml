@@ -90,4 +90,67 @@ let find aid db =
                 with Failure _ | Not_found ->
                   Error (Printf.sprintf "the audit results of assembly %s are damaged" (Assembly.short_aid aid)))
 
+type measured = { stats : Distribution.stats; updated_s : int }
+
+type transfer = { get : measured option; put : measured option }
+
+let no_transfer = { get = None; put = None }
+
+(* a '/' would start another level of the tree *)
+let step s = String.map (function '/' -> '_' | c -> c) s
+
+let transfer_path ~host sink = [!my_id;"relmetrics";"transfer";step host;step sink]
+
+let measured2json (m : measured) : Git_store.contents =
+  let s = m.stats in
+  let n v = `String (string_of_int (Conversion.n2i v)) in
+  `O [ "lat_us", n s.st_lat_us
+     ; "bw_bytes_s", n s.st_bw
+     ; "samples", n s.st_samples
+     ; "ok", n s.st_ok
+     ; "failed", n s.st_failed
+     ; "consecutive_failures", n s.st_consec
+     ; "updated_s", `String (string_of_int m.updated_s) ]
+
+let json2measured = function
+  | `O o ->
+    let n k = Conversion.i2n (max 0 (Relutils.get_int k o)) in
+    { stats = { Distribution.st_lat_us = n "lat_us"; st_bw = n "bw_bytes_s"; st_samples = n "samples";
+                st_ok = n "ok"; st_failed = n "failed"; st_consec = n "consecutive_failures" }
+    ; updated_s = Relutils.get_int "updated_s" o }
+  | _ -> failwith "not an object"
+
+let transfer2json t : Git_store.contents =
+  let field name = function None -> [] | Some m -> [ name, measured2json m ] in
+  `O ([ "version", version_obj ] @ field "get" t.get @ field "put" t.put)
+
+let json2transfer = function
+  | `O o ->
+    begin match Relutils.get_int "major" (Relutils.get_obj "version" o) with
+      | 0 | 1 ->
+        let field name = Option.map json2measured (List.assoc_opt name o) in
+        { get = field "get"; put = field "put" }
+      | v -> failwith (Printf.sprintf "unknown major version %d" v)
+    end
+  | _ -> failwith "not an object"
+
+let add_transfers ~host entries db =
+  let msg = Fmt.str "transfers with %d sinks" (List.length entries) in
+  try%lwt
+    let%lwt () = Git_store.with_tree_exn ~info:(msg_info msg) db [] (fun t ->
+      let t0 = Option.value t ~default:(Git_store.Tree.empty ()) in
+      let%lwt t' = Lwt_list.fold_left_s (fun t (sink, e) ->
+                     Git_store.Tree.add t (transfer_path ~host sink) (transfer2json e)) t0 entries in
+      Lwt.return (Some t')) in
+    Lwt.return (Ok db)
+  with e -> Lwt.return (Error (Printf.sprintf "cannot store the transfer measurements: %s" (Printexc.to_string e)))
+
+let find_transfer ~host sink db =
+  match%lwt Git_store.find db (transfer_path ~host sink) with
+  | None -> Lwt.return (Ok no_transfer)
+  | Some j ->
+    Lwt.return (try Ok (json2transfer j)
+                with Failure _ | Not_found ->
+                  Error (Printf.sprintf "the transfer measurements of sink '%s' are damaged" sink))
+
 let close_map db = Git_store.Repo.close (Git_store.repo db)

@@ -57,10 +57,32 @@ Locate AssemblyCache.emptywrite_id.
 Print Assumptions AssemblyCache.emptywrite_id.
 Locate Distribution.plan_covers.
 Print Assumptions Distribution.plan_covers.
-Locate Distribution.plan_get_only_holders.
-Print Assumptions Distribution.plan_get_only_holders.
-Locate Distribution.plan_get_covers.
-Print Assumptions Distribution.plan_get_covers.
+Locate Distribution.assign_each_once.
+Print Assumptions Distribution.assign_each_once.
+Locate Distribution.assign_only_holders.
+Print Assumptions Distribution.assign_only_holders.
+Locate Distribution.assign_covers.
+Print Assumptions Distribution.assign_covers.
+Locate Distribution.assign_breaker.
+Print Assumptions Distribution.assign_breaker.
+Locate Distribution.fetch_complete.
+Print Assumptions Distribution.fetch_complete.
+Locate Distribution.get_chunks_verified.
+Print Assumptions Distribution.get_chunks_verified.
+Locate Distribution.get_chunks_complete.
+Print Assumptions Distribution.get_chunks_complete.
+Locate Distribution.get_verified_ok.
+Print Assumptions Distribution.get_verified_ok.
+Locate Distribution.local_ready_chunk.
+Print Assumptions Distribution.local_ready_chunk.
+Locate Distribution.run_all_result_each.
+Print Assumptions Distribution.run_all_result_each.
+Locate Distribution.run_ok_was_copied.
+Print Assumptions Distribution.run_ok_was_copied.
+Locate Distribution.FSSink.put_copied_is_chunk.
+Print Assumptions Distribution.FSSink.put_copied_is_chunk.
+Locate Distribution.FSSink.put_present_is_chunk.
+Print Assumptions Distribution.FSSink.put_present_is_chunk.
 Locate Distribution.holders_have_chunk.
 Print Assumptions Distribution.holders_have_chunk.
 Locate Distribution.probe_healthy.
@@ -136,6 +158,10 @@ Locate Processor.close.
 Print Assumptions Processor.close.
 Locate Distribution.run.
 Print Assumptions Distribution.run.
+Locate Distribution.get_chunks.
+Print Assumptions Distribution.get_chunks.
+Locate Distribution.local_chunk.
+Print Assumptions Distribution.local_chunk.
 Locate Distribution.sink_size.
 Print Assumptions Distribution.sink_size.
 Locate Distribution.sink_hash_range.

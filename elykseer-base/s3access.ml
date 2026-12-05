@@ -12,9 +12,22 @@ let extract_s3_region host =
 (* requests are signed with AWS SigV4 by curl, using the access and secret key
    that are set as username and password on each request; one client per region
    and per kind of request: ezcurl does not reset the options of a client, so a
-   HEAD or a range must not share one with other requests *)
-let clients : (string * Ezcurl.meth * bool, Ezcurl.t) Hashtbl.t = Hashtbl.create 2
+   HEAD or a range must not share one with other requests. Sinks run in parallel
+   domains, and each has its own clients *)
+let client_table : (string * Ezcurl.meth * bool, Ezcurl.t) Hashtbl.t Domain.DLS.key =
+  Domain.DLS.new_key (fun () -> Hashtbl.create 2)
+
+(* the time to the first byte of the last request of this domain, in microseconds *)
+let latency_us : int ref Domain.DLS.key = Domain.DLS.new_key (fun () -> ref 0)
+
+(* reads and resets it: 0 if there was no request since the last call *)
+let take_latency () =
+  let l = Domain.DLS.get latency_us in
+  let v = !l in
+  l := 0; v
+
 let client_for ~meth ~ranged host =
+  let clients = Domain.DLS.get client_table in
   let region = extract_s3_region host in
   match Hashtbl.find_opt clients (region, meth, ranged) with
   | Some c -> c
@@ -39,7 +52,11 @@ let request ~protocol ~host ~port ~user ~password ~meth ?content ?range path =
                Ezcurl.Config.password password in
   let client = client_for ~meth ~ranged:(range <> None) host in
   match Ezcurl.http ~config ~client ~headers:[] ~url ~meth ?content ?range () with
-  | Ok resp -> Ok resp
+  | Ok resp ->
+    (* the answer to an upload only comes after it: count the time until it starts *)
+    let first = if meth = Ezcurl.PUT then Curl.get_pretransfertime client else Curl.get_starttransfertime client in
+    Domain.DLS.get latency_us := int_of_float (first *. 1e6);
+    Ok resp
   | Error (code, msg) ->
     Printf.eprintf "error %d : %s\n" (Curl.int_of_curlCode code) msg;
     Error (- (Curl.int_of_curlCode code))

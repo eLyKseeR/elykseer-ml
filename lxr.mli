@@ -5,6 +5,8 @@ type nat =
 | O
 | S of nat
 
+val option_map : ('a1 -> 'a2) -> 'a1 option -> 'a2 option
+
 val fst : ('a1 * 'a2) -> 'a1
 
 val snd : ('a1 * 'a2) -> 'a2
@@ -100,6 +102,8 @@ module Pos :
 
   val sub_mask_carry : positive -> positive -> mask
 
+  val iter : ('a1 -> 'a1) -> 'a1 -> positive -> 'a1
+
   val compare_cont : comparison -> positive -> positive -> comparison
 
   val compare : positive -> positive -> comparison
@@ -166,6 +170,10 @@ module N :
 
   val min : n -> n -> n
 
+  val max : n -> n -> n
+
+  val div2 : n -> n
+
   val pow : n -> n -> n
 
   val div_eucl : n -> n -> n * n
@@ -173,6 +181,8 @@ module N :
   val div : n -> n -> n
 
   val modulo : n -> n -> n
+
+  val shiftr : n -> n -> n
 
   val to_nat : n -> nat
 
@@ -202,6 +212,8 @@ val firstn : nat -> 'a1 list -> 'a1 list
 
 val skipn : nat -> 'a1 list -> 'a1 list
 
+val nth_error : 'a1 list -> nat -> 'a1 option
+
 val removelast : 'a1 list -> 'a1 list
 
 val rev : 'a1 list -> 'a1 list
@@ -219,6 +231,8 @@ val existsb : ('a1 -> bool) -> 'a1 list -> bool
 val forallb : ('a1 -> bool) -> 'a1 list -> bool
 
 val filter : ('a1 -> bool) -> 'a1 list -> 'a1 list
+
+val find : ('a1 -> bool) -> 'a1 list -> 'a1 option
 
 val combine : 'a1 list -> 'a2 list -> ('a1 * 'a2) list
 
@@ -1599,7 +1613,7 @@ module Distribution :
 
     val put : coq_K -> coq_Sink -> coq_Sink * copy_result
 
-    val get : coq_K -> coq_Sink -> coq_Sink * copy_result
+    val get : coq_K -> string -> coq_Sink -> coq_Sink * copy_result
 
     val list_n : n -> coq_Sink -> coq_Sink * coq_K list
 
@@ -1623,6 +1637,8 @@ module Distribution :
   val read_failed : z
 
   val no_result : z
+
+  val bad_hash : z
 
   val local_path : ('a1, 'a2) sink -> string -> string
 
@@ -1666,9 +1682,11 @@ module Distribution :
 
     val sink_path : coq_Sink -> coq_K -> string
 
+    val part_path : coq_Sink -> coq_K -> string
+
     val put : coq_K -> coq_Sink -> coq_Sink * copy_result
 
-    val get : coq_K -> coq_Sink -> coq_Sink * copy_result
+    val get : coq_K -> string -> coq_Sink -> coq_Sink * copy_result
 
     val list_keys : coq_Sink -> coq_K list
 
@@ -1731,7 +1749,7 @@ module Distribution :
 
     val put : coq_K -> coq_Sink -> coq_Sink * copy_result
 
-    val get : coq_K -> coq_Sink -> coq_Sink * copy_result
+    val get : coq_K -> string -> coq_Sink -> coq_Sink * copy_result
 
     val list_n : n -> coq_Sink -> coq_Sink * coq_K list
 
@@ -1766,10 +1784,6 @@ module Distribution :
   val plan : 'a1 list -> n list -> 'a2 list -> ('a1 * 'a2 list) list option
 
   val held_by : string -> (string * string list) -> bool
-
-  val plan_get :
-    ('a1 -> string) -> 'a1 list -> (string * string list) list ->
-    ('a1 * string list) list
 
   val unheld :
     ('a1 -> string) -> 'a1 list -> (string * string list) list -> string list
@@ -1874,20 +1888,50 @@ module Distribution :
 
   val sink_policy : sink_type -> retrypolicy
 
-  val copy_chunk : direction -> sink_type -> string -> copy_result
+  val put_chunk : sink_type -> string -> copy_result
+
+  val get_file : sink_type -> string -> string -> copy_result
+
+  type measurement = { m_sink : string; m_result : copy_result; m_us : 
+                       n; m_lat_us : n }
+
+  val m_sink : measurement -> string
+
+  val m_result : measurement -> copy_result
+
+  val m_us : measurement -> n
+
+  val m_lat_us : measurement -> n
+
+  val timed : (unit -> 'a1) -> 'a1 * (n * n)
+
+  val parallel_map : ('a1 -> 'a2) -> 'a1 list -> 'a2 list
+
+  val measured :
+    (sink_type -> string -> copy_result) -> measurement list -> sink_type ->
+    string -> measurement list * copy_result
+
+  val run_group :
+    (sink_type -> string -> copy_result) -> (sink_type * string list) ->
+    (sink_type, string) final list * measurement list
+
+  val has_work : (sink_type * string list) -> bool
+
+  val run_all :
+    (sink_type -> string -> copy_result) -> (sink_type * string list) list ->
+    (sink_type, string) final list * measurement list
+
+  val planned : (sink_type * string list) list -> (sink_type * string) list
 
   val run :
-    direction -> (sink_type * string list) list -> (sink_type, string) final
-    list
+    (sink_type * string list) list -> (sink_type, string) final
+    list * measurement list
 
   val sink_size : sink_type -> string -> n lookup
 
   val sink_hash_range : sink_type -> string -> n -> n -> string lookup
 
   val restore_ok : string list -> ('a1, string) final list -> bool
-
-  val run_ok :
-    direction -> string list -> (sink_type, string) final list -> bool
 
   val segment_size : n
 
@@ -1997,6 +2041,199 @@ module Distribution :
   val select : n -> n -> candidate list -> (candidate * depth) list
 
   val segment_of : candidate -> n
+
+  val sink_local : sink_type -> string -> string
+
+  val has_hash : string -> string -> bool
+
+  type local_state =
+  | LocalReady
+  | LocalAbsent
+  | LocalDiffers of string
+  | LocalUnreadable
+
+  val local_state_rect :
+    'a1 -> 'a1 -> (string -> 'a1) -> 'a1 -> local_state -> 'a1
+
+  val local_state_rec :
+    'a1 -> 'a1 -> (string -> 'a1) -> 'a1 -> local_state -> 'a1
+
+  val local_chunk : string -> string -> local_state
+
+  val part_file : string -> sink_type -> string -> string
+
+  val discard : string -> copy_result -> copy_result
+
+  val install : string -> string -> string -> copy_result
+
+  val get_verified :
+    string -> (string -> string) -> sink_type -> string -> copy_result
+
+  type stats = { st_lat_us : n; st_bw : n; st_samples : n; st_ok : n;
+                 st_failed : n; st_consec : n }
+
+  val st_lat_us : stats -> n
+
+  val st_bw : stats -> n
+
+  val st_samples : stats -> n
+
+  val st_ok : stats -> n
+
+  val st_failed : stats -> n
+
+  val st_consec : stats -> n
+
+  val no_stats : stats
+
+  val ewma : n -> n -> n
+
+  val bandwidth : n -> n -> n
+
+  val observe : stats -> measurement -> stats
+
+  val half_life_s : n
+
+  val aged : n -> stats -> stats
+
+  val prior_weight : n
+
+  val blend : n -> n -> n -> n
+
+  type gate =
+  | Closed
+  | HalfOpen
+  | Open
+
+  val gate_rect : 'a1 -> 'a1 -> 'a1 -> gate -> 'a1
+
+  val gate_rec : 'a1 -> 'a1 -> 'a1 -> gate -> 'a1
+
+  val max_consecutive : n
+
+  val backoff_s : n
+
+  val breaker : n -> stats -> gate
+
+  type source = { src_name : string; src_prior_lat_us : n; src_prior_bw : 
+                  n; src_egress : n; src_get : n; src_stats : stats;
+                  src_age_s : n }
+
+  val src_name : source -> string
+
+  val src_prior_lat_us : source -> n
+
+  val src_prior_bw : source -> n
+
+  val src_egress : source -> n
+
+  val src_get : source -> n
+
+  val src_stats : source -> stats
+
+  val src_age_s : source -> n
+
+  val update_source : measurement list -> source -> source
+
+  val transfer_us : source -> n
+
+  val money_us : n -> source -> n
+
+  val score : n -> source -> n -> n
+
+  module CountOrder :
+   sig
+    type t = nat * (string * string list)
+
+    val leb : t -> t -> bool
+   end
+
+  module CountSort :
+   sig
+    val merge :
+      (nat * (string * string list)) list -> (nat * (string * string list))
+      list -> (nat * (string * string list)) list
+
+    val merge_list_to_stack :
+      (nat * (string * string list)) list option list ->
+      (nat * (string * string list)) list -> (nat * (string * string list))
+      list option list
+
+    val merge_stack :
+      (nat * (string * string list)) list option list ->
+      (nat * (string * string list)) list
+
+    val iter_merge :
+      (nat * (string * string list)) list option list ->
+      (nat * (string * string list)) list -> (nat * (string * string list))
+      list
+
+    val sort :
+      (nat * (string * string list)) list -> (nat * (string * string list))
+      list
+
+    val flatten_stack :
+      (nat * (string * string list)) list option list ->
+      (nat * (string * string list)) list
+   end
+
+  val candidates_of : source list -> (string * string list) -> source list
+
+  val load : ((string * string list) * string option) list -> string -> n
+
+  val allowed :
+    ((string * string list) * string option) list -> source -> bool
+
+  val usable :
+    ((string * string list) * string option) list -> source list -> source
+    list
+
+  val best :
+    n -> ((string * string list) * string option) list -> source list ->
+    source option
+
+  val min_samples : n
+
+  val explore_ppm : n
+
+  val select_source :
+    n -> bool -> ((string * string list) * string option) list -> n -> source
+    list -> source option
+
+  val assign_one :
+    n -> bool -> (string -> n) -> source list -> ((string * string
+    list) * string option) list -> (string * string list) -> (string * string
+    list) * string option
+
+  val fewest_first :
+    source list -> (string * string list) list -> (string * string list) list
+
+  val assign :
+    n -> bool -> (string -> n) -> source list -> (string * string list) list
+    -> ((string * string list) * string option) list
+
+  val grouped :
+    ('a1 -> string) -> 'a1 list -> ((string * string list) * string option)
+    list -> ('a1 * string list) list
+
+  val fetched : ('a1, string) final list -> string -> bool
+
+  val left_over :
+    ('a1, string) final list -> ((string * string list) * string option) list
+    -> (string * string list) list
+
+  val fetch :
+    ('a1 -> string) -> (('a1 * string list) list -> ('a1, string) final
+    list * measurement list) -> 'a1 list -> n -> bool -> (string -> n) -> nat
+    -> source list -> (string * string list) list -> ('a1, string) final list
+    -> measurement list -> ('a1, string) final list * measurement list
+
+  val weight : (string * string list) list -> nat
+
+  val get_chunks :
+    string -> n -> bool -> (string -> n) -> (string -> string) -> sink_type
+    list -> source list -> (string * string list) list -> (sink_type, string)
+    final list * measurement list
  end
 
 module Processor :

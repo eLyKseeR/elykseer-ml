@@ -44,6 +44,8 @@ Module Export Distribution.
     backoff (pure, parameterised over the copy function and the clock, proved)
   - probe: what a sink still holds of a chunk, and which copies of a record to check
     how deeply (pure, proved); run by lxr_probe and lxr_audit
+  - sourcing: which sink every chunk is fetched from, by measured time and cost, and
+    what is tried when one fails (pure, proved); the sinks of a round run in parallel
 *)
 
 (* the configuration json
@@ -151,8 +153,8 @@ Module Type SINK.
     Parameter init : configuration -> SMap.t string -> option Sink.
     (* local chunk -> sink *)
     Parameter put : K -> Sink -> (Sink * copy_result).
-    (* sink -> local chunk *)
-    Parameter get : K -> Sink -> (Sink * copy_result).
+    (* sink -> local file *)
+    Parameter get : K -> string (* local file *) -> Sink -> (Sink * copy_result).
     (* up to n randomly chosen chunks held by the sink *)
     Parameter list_n : N -> Sink -> (Sink * list K).
     (* the size of the chunk on the sink; nothing is transferred *)
@@ -172,6 +174,7 @@ Definition remove_failed : Z := (-1006)%Z.
 (* -1007 is used by elykseer-base/s3access.ml *)
 Definition read_failed : Z := (-1008)%Z.
 Definition no_result : Z := (-1009)%Z.     (* a probe that did not report *)
+Definition bad_hash : Z := (-1010)%Z.      (* a fetched chunk that differs from the record *)
 
 (* note on the theorems per sink: file_exists, file_size, .. are pure functions here, so
    they state which checks guard a result, not how the disk changed between two calls *)
@@ -283,24 +286,33 @@ Module FSSink <: SINK.
     Definition sink_path (s : Sink) (k : K) : string :=
         s.(connection).(fsbasepath) ++ "/" ++ k.
 
+    (* two sink entries may share storage and are written in parallel: each writes its
+       own temporary file and renames it, so a chunk appears complete or not at all *)
+    Definition part_path (s : Sink) (k : K) : string :=
+        sink_path s k ++ "." ++ Utilities.sha3_256 s.(name) ++ ".part".
+
     (* a missing sink directory is not created: it may be an unmounted stick *)
     Definition put (k : K) (s : Sink) : (Sink * copy_result) :=
         let base := Filesystem.Path.from_string s.(connection).(fsbasepath) in
         let src := Filesystem.Path.from_string (local_path s k) in
         let tgt := Filesystem.Path.from_string (sink_path s k) in
+        let part := Filesystem.Path.from_string (part_path s k) in
         (s, if negb (Filesystem.Path.is_directory base) then Failed no_sink_dir
             else if is_chunk_file tgt then Present
             else if negb (is_chunk_file src) then Failed wrong_size
-            else if negb (clear_partial tgt) then Failed remove_failed
             else if negb (ensure_parent tgt) then Retry mkdir_failed
-            else if Filesystem.copy_file src tgt then Copied
+            else if negb (clear_partial part) then Failed remove_failed
+            else if negb (Filesystem.copy_file src part)
+            then if clear_partial part then Retry copy_failed else Failed remove_failed
+            (* replaces a file of the wrong size *)
+            else if Filesystem.rename part tgt then Copied
             else Retry copy_failed).
 
-    Definition get (k : K) (s : Sink) : (Sink * copy_result) :=
+    Definition get (k : K) (file : string) (s : Sink) : (Sink * copy_result) :=
         let base := Filesystem.Path.from_string s.(connection).(fsbasepath) in
         let src := Filesystem.Path.from_string (sink_path s k) in
-        let tgt := Filesystem.Path.from_string (local_path s k) in
-        (* a chunk that is already here needs no sink: another sink may have delivered it *)
+        let tgt := Filesystem.Path.from_string file in
+        (* a chunk that is already there needs no sink *)
         (s, if is_chunk_file tgt then Present
             else if negb (Filesystem.Path.is_directory base) then Failed no_sink_dir
             else if negb (Filesystem.Path.file_exists src) then Failed no_source
@@ -363,20 +375,20 @@ Module FSSink <: SINK.
           simpl; intro H; try discriminate; auto.
     Qed.
 
-    Theorem get_copied_size : forall k s,
-        snd (get k s) = Copied ->
-        Filesystem.Path.file_size (Filesystem.Path.from_string (local_path s k)) = chunk_size.
+    Theorem get_copied_size : forall k file s,
+        snd (get k file s) = Copied ->
+        Filesystem.Path.file_size (Filesystem.Path.from_string file) = chunk_size.
     Proof.
-        intros k s; unfold get; simpl.
+        intros k file s; unfold get; simpl.
         repeat match goal with |- context [if ?b then _ else _] => destruct b eqn:? end;
           simpl; intro H; try discriminate.
         apply N.eqb_eq; assumption.
     Qed.
 
-    Theorem get_present_is_chunk : forall k s,
-        snd (get k s) = Present -> is_chunk_file (Filesystem.Path.from_string (local_path s k)) = true.
+    Theorem get_present_is_chunk : forall k file s,
+        snd (get k file s) = Present -> is_chunk_file (Filesystem.Path.from_string file) = true.
     Proof.
-        intros k s; unfold get; simpl.
+        intros k file s; unfold get; simpl.
         repeat match goal with |- context [if ?b then _ else _] => destruct b eqn:? end;
           simpl; intro H; try discriminate; auto.
     Qed.
@@ -471,12 +483,11 @@ Module S3Sink <: SINK.
         (s, if negb (is_chunk_file (Filesystem.Path.from_string lp)) then Failed wrong_size
             else s3_result (s3_put_object s.(connection) s.(creds) (resource s k) lp)).
 
-    Definition get (k : K) (s : Sink) : (Sink * copy_result) :=
-        let lp := local_path s k in
-        let p := Filesystem.Path.from_string lp in
+    Definition get (k : K) (file : string) (s : Sink) : (Sink * copy_result) :=
+        let p := Filesystem.Path.from_string file in
         (s, if is_chunk_file p then Present
             else if negb (clear_partial p) then Failed remove_failed
-            else match s3_result (s3_get_object s.(connection) s.(creds) (resource s k) lp) with
+            else match s3_result (s3_get_object s.(connection) s.(creds) (resource s k) file) with
                  | Copied =>
                      if N.eqb (Filesystem.Path.file_size p) chunk_size then Copied
                      (* a short download is transient; do not leave it behind *)
@@ -507,11 +518,11 @@ Module S3Sink <: SINK.
         destruct (is_chunk_file _); simpl; auto; discriminate.
     Qed.
 
-    Theorem get_copied_size : forall k s,
-        snd (get k s) = Copied ->
-        Filesystem.Path.file_size (Filesystem.Path.from_string (local_path s k)) = chunk_size.
+    Theorem get_copied_size : forall k file s,
+        snd (get k file s) = Copied ->
+        Filesystem.Path.file_size (Filesystem.Path.from_string file) = chunk_size.
     Proof.
-        intros k s; unfold get; simpl.
+        intros k file s; unfold get; simpl.
         destruct (is_chunk_file _); [discriminate|].
         destruct (clear_partial _); simpl; [|discriminate].
         destruct (s3_result _); try discriminate; auto.
@@ -710,7 +721,7 @@ Qed.
 
 End Plan.
 
-(** * Plan from the record: GET every chunk from the sinks that hold it *)
+(** * Record: which sinks hold which chunk *)
 
 Section Recorded.
 Open Scope list_scope.
@@ -721,9 +732,6 @@ Variable sname : Snk -> string.
 Definition held_by (n : string) (e : string * list string) : bool :=
     List.existsb (String.eqb n) (snd e).
 
-Definition plan_get (sinks : list Snk) (hs : list (string * list string)) : list (Snk * list string) :=
-    List.map (fun s => (s, List.map fst (List.filter (held_by (sname s)) hs))) sinks.
-
 (* the chunks that none of the sinks holds *)
 Definition unheld (sinks : list Snk) (hs : list (string * list string)) : list string :=
     List.map fst (List.filter (fun e => negb (List.existsb (fun s => held_by (sname s) e) sinks)) hs).
@@ -733,32 +741,6 @@ Proof.
     intros n e; unfold held_by; rewrite existsb_exists; split.
     - intros [x [Hx E]]. apply String.eqb_eq in E. subst; auto.
     - intro H; exists n; split; auto. apply String.eqb_refl.
-Qed.
-
-(* a chunk is only asked from a sink that holds it *)
-Theorem plan_get_only_holders : forall sinks hs s g k,
-    List.In (s, g) (plan_get sinks hs) -> List.In k g ->
-    List.In s sinks /\ exists ns, List.In (k, ns) hs /\ List.In (sname s) ns.
-Proof.
-    intros sinks hs s g k H Hk. unfold plan_get in H.
-    apply in_map_iff in H. destruct H as [s' [E Hs]]. injection E as -> <-.
-    split; auto. apply in_map_iff in Hk. destruct Hk as [[k' ns] [E He]]. simpl in E; subst k'.
-    apply filter_In in He. destruct He as [He Hh]. apply held_by_in in Hh. exists ns; auto.
-Qed.
-
-(* every recorded chunk that is not reported as unheld is planned *)
-Theorem plan_get_covers : forall sinks hs k ns,
-    List.In (k, ns) hs -> ~ List.In k (unheld sinks hs) ->
-    exists s g, List.In (s, g) (plan_get sinks hs) /\ List.In k g.
-Proof.
-    intros sinks hs k ns He Hu.
-    destruct (List.existsb (fun s => held_by (sname s) (k, ns)) sinks) eqn:E.
-    - apply existsb_exists in E. destruct E as [s [Hs Hh]].
-      exists s, (List.map fst (List.filter (held_by (sname s)) hs)). split.
-      + unfold plan_get. apply in_map_iff. exists s; auto.
-      + apply in_map_iff. exists (k, ns); split; auto. apply filter_In; auto.
-    - exfalso; apply Hu. unfold unheld. apply in_map_iff. exists (k, ns); split; auto.
-      apply filter_In; split; auto. rewrite E; reflexivity.
 Qed.
 
 (** ** Discovery: without a record, ask the sinks *)
@@ -774,7 +756,7 @@ Definition ask (size : Snk -> string -> lookup N) (sinks : list Snk) (ks : list 
     : list (string * list (Snk * lookup N)) :=
     List.map (fun k => (k, List.map (fun s => (s, size s k)) sinks)) ks.
 
-(* the entries for plan_get: the sinks that answered with a chunk of the right size *)
+(* the entries of the record: the sinks that answered with a chunk of the right size *)
 Definition holders (a : list (string * list (Snk * lookup N))) : list (string * list string) :=
     List.map (fun e => (fst e, List.map (fun sa => sname (fst sa))
                                         (List.filter (fun sa => is_chunk_answer (snd sa)) (snd e)))) a.
@@ -1132,30 +1114,112 @@ Arguments v_first {Snk}.
 Definition sink_policy (s : sink_type) : retrypolicy :=
     match s with S3 x => x.(retry) | FS x => x.(retry) end.
 
-Definition copy_chunk (d : direction) (s : sink_type) (k : string) : copy_result :=
-    match d, s with
-    | PUT, S3 x => snd (S3Sink.put k x)
-    | GET, S3 x => snd (S3Sink.get k x)
-    | PUT, FS x => snd (FSSink.put k x)
-    | GET, FS x => snd (FSSink.get k x)
+Definition put_chunk (s : sink_type) (k : string) : copy_result :=
+    match s with
+    | S3 x => snd (S3Sink.put k x)
+    | FS x => snd (FSSink.put k x)
     end.
 
-(* shortcut: the sinks have no state yet, so the world is only the clock (unit); thread the sinks through T once they get one *)
-Definition run (d : direction) (p : list (sink_type * list string)) : list (final sink_type string) :=
-    snd (fst (run_plan sink_type string unit sink_policy
-                (fun _ s k => (tt, copy_chunk d s k))
-                (fun _ => (tt, Utilities.now_ms tt))
-                (fun _ due => (tt, Utilities.sleep_until due))
-                tt p)).
+(* the sink writes into the given file; a GET goes through get_chunks, which verifies it *)
+Definition get_file (s : sink_type) (k file : string) : copy_result :=
+    match s with
+    | S3 x => snd (S3Sink.get k file x)
+    | FS x => snd (FSSink.get k file x)
+    end.
 
-(* a reported success is the result of put/get on that sink for that chunk *)
-Theorem run_ok_was_copied : forall d p f,
-    List.In f (run d p) -> is_ok f.(f_result) = true -> copy_chunk d f.(f_sink) f.(f_key) = f.(f_result).
+(* one attempt on a sink, as measured *)
+Record measurement : Type :=
+    mkmeasurement {
+        m_sink : string;
+        m_result : copy_result;
+        m_us : N;           (* the whole attempt *)
+        m_lat_us : N        (* until the first byte; 0 if the sink does not tell *)
+    }.
+
+(* runs a copy and measures it: (result, (total, time to first byte)) in microseconds
+   (elykseer-base/parallel.ml) *)
+Axiom timed : forall A : Type, (unit -> A) -> A * (N * N).
+Axiom timed_spec : forall (A : Type) (f : unit -> A), fst (timed A f) = f tt.
+
+(* applies f to every element, each in its own thread of control (elykseer-base/parallel.ml) *)
+Axiom parallel_map : forall A B : Type, (A -> B) -> list A -> list B.
+Axiom parallel_map_spec : forall (A B : Type) (f : A -> B) l, parallel_map A B f l = List.map f l.
+
+Section Running.
+Open Scope list_scope.
+Variable copy : sink_type -> string -> copy_result.
+
+Definition measured (ms : list measurement) (s : sink_type) (k : string) : list measurement * copy_result :=
+    let '(r, (us, lat)) := timed copy_result (fun _ => copy s k) in
+    (mkmeasurement (sink_name s) r us lat :: ms, r).
+
+(* the plan of one sink through the scheduler; its world collects the measurements.
+   shortcut: the sinks have no state yet; thread them through the world once they get one *)
+Definition run_group (sg : sink_type * list string)
+    : list (final sink_type string) * list measurement :=
+    let '(ms, fs, _) := run_plan sink_type string (list measurement) sink_policy measured
+                            (fun ms => (ms, Utilities.now_ms tt))
+                            (fun ms due => (ms, Utilities.sleep_until due))
+                            [] [sg] in
+    (fs, List.rev ms).
+
+Definition has_work (sg : sink_type * list string) : bool :=
+    match snd sg with [] => false | _ => true end.
+
+(* the sinks run in parallel, the chunks of one sink one after the other *)
+Definition run_all (p : list (sink_type * list string))
+    : list (final sink_type string) * list measurement :=
+    let rs := parallel_map _ _ run_group (List.filter has_work p) in
+    (List.flat_map fst rs, List.flat_map snd rs).
+
+Definition planned (p : list (sink_type * list string)) : list (sink_type * string) :=
+    List.flat_map (fun sg => List.map (fun k => (fst sg, k)) (snd sg)) p.
+
+Lemma run_group_result_each : forall sg,
+    Permutation (List.map (sk_f sink_type string) (fst (run_group sg)))
+                (List.map (fun k => (fst sg, k)) (snd sg)).
 Proof.
-    intros d p f; unfold run.
-    destruct (run_plan _ _ _ _ _ _ _ _ _) as [[st' fs] log] eqn:E; simpl.
-    intros Hin Hok. destruct (ok_was_copied _ _ _ _ _ _ _ _ _ _ _ _ _ E Hin Hok) as [st0 Hc]. exact Hc.
+    intro sg. unfold run_group.
+    destruct (run_plan _ _ _ _ _ _ _ _ _) as [[ms fs] log] eqn:E; simpl.
+    apply run_one_result_each in E. simpl in E. rewrite app_nil_r in E. exact E.
 Qed.
+
+(* exactly one result per planned copy *)
+Theorem run_all_result_each : forall p,
+    Permutation (List.map (sk_f sink_type string) (fst (run_all p))) (planned p).
+Proof.
+    intro p. unfold run_all, planned. simpl. rewrite parallel_map_spec.
+    induction p as [|sg p IH]; simpl; auto.
+    unfold has_work at 1. destruct (snd sg) as [|k ks] eqn:E; simpl; auto.
+    rewrite map_app, app_comm_cons. apply Permutation_app; auto.
+    pose proof (run_group_result_each sg) as H. rewrite E in H. exact H.
+Qed.
+
+(* a reported success is what copy returned for that sink and chunk *)
+Theorem run_all_ok_was_copied : forall p f,
+    List.In f (fst (run_all p)) -> is_ok f.(f_result) = true -> copy f.(f_sink) f.(f_key) = f.(f_result).
+Proof.
+    intros p f H Hok. unfold run_all in H. simpl in H. rewrite parallel_map_spec in H.
+    apply in_flat_map in H. destruct H as [r [Hr Hf]]. apply in_map_iff in Hr.
+    destruct Hr as [sg [<- _]]. unfold run_group in Hf.
+    destruct (run_plan _ _ _ _ _ _ _ _ _) as [[ms fs] log] eqn:E; simpl in Hf.
+    destruct (ok_was_copied _ _ _ _ _ _ _ _ _ _ _ _ _ E Hf Hok) as [st0 Hc].
+    revert Hc. unfold measured.
+    pose proof (timed_spec _ (fun _ => copy f.(f_sink) f.(f_key))) as Ht.
+    destruct (timed _ _) as [r [us lat]]. simpl in Ht |- *. subst; auto.
+Qed.
+
+End Running.
+
+(* PUT *)
+Definition run (p : list (sink_type * list string))
+    : list (final sink_type string) * list measurement :=
+    run_all put_chunk p.
+
+(* a reported success is the result of put on that sink for that chunk *)
+Theorem run_ok_was_copied : forall p f,
+    List.In f (fst (run p)) -> is_ok f.(f_result) = true -> put_chunk f.(f_sink) f.(f_key) = f.(f_result).
+Proof. intros p f; apply run_all_ok_was_copied. Qed.
 
 Definition sink_size (s : sink_type) (k : string) : lookup N :=
     match s with
@@ -1182,13 +1246,6 @@ Proof.
     apply andb_prop in Hb. destruct Hb as [He Hok].
     exists f; repeat split; auto. apply String.eqb_eq; auto.
 Qed.
-
-(* decides the exit code: a PUT must reach every planned sink (the copies are wanted) *)
-Definition run_ok (d : direction) (ks : list string) (fs : list (final sink_type string)) : bool :=
-    match d with
-    | PUT => distribution_ok sink_type string fs
-    | GET => restore_ok ks fs
-    end.
 
 (** * Probe: what does a sink still hold of a chunk? *)
 
@@ -1495,5 +1552,642 @@ Proof.
 Qed.
 
 End Select.
+
+(** * Receiving: a chunk is written to a temporary file, verified, and only then moved
+    to its place; "" is an unknown hash *)
+
+Definition sink_local (s : sink_type) (k : string) : string :=
+    match s with S3 x => local_path x k | FS x => local_path x k end.
+
+Definition has_hash (p sha3 : string) : bool :=
+    match hash_file_range p 0 chunk_size with Found h => String.eqb h sha3 | _ => false end.
+
+(* what is in the local chunk directory, which is a source as well *)
+Inductive local_state : Type :=
+    | LocalReady                (* a chunk with the expected content *)
+    | LocalAbsent               (* none, or one of the wrong size *)
+    | LocalDiffers (h : string) (* a chunk with another hash *)
+    | LocalUnreadable.
+
+Definition local_chunk (p sha3 : string) : local_state :=
+    if negb (is_chunk_file (Filesystem.Path.from_string p)) then LocalAbsent
+    else if String.eqb sha3 "" then LocalReady
+    else match hash_file_range p 0 chunk_size with
+         | Found h => if String.eqb h sha3 then LocalReady else LocalDiffers h
+         | _ => LocalUnreadable
+         end.
+
+Theorem local_ready_chunk : forall p sha3,
+    local_chunk p sha3 = LocalReady ->
+    is_chunk_file (Filesystem.Path.from_string p) = true /\ (sha3 <> "" -> has_hash p sha3 = true).
+Proof.
+    intros p sha3. unfold local_chunk, has_hash.
+    destruct (is_chunk_file _); simpl; [|discriminate].
+    destruct (String.eqb sha3 "") eqn:E.
+    { intros _; split; auto. apply String.eqb_eq in E; contradiction. }
+    destruct (hash_file_range _ _ _) as [h| |c]; try discriminate.
+    destruct (String.eqb h sha3); [auto|discriminate].
+Qed.
+
+(* one temporary file per run and sink, next to the target *)
+Definition part_file (tag : string) (s : sink_type) (target : string) : string :=
+    target ++ "." ++ tag ++ "." ++ Utilities.sha3_256 (sink_name s) ++ ".part".
+
+(* removes the temporary file and keeps the result *)
+Definition discard (tmp : string) (r : copy_result) : copy_result :=
+    if clear_partial (Filesystem.Path.from_string tmp) then r else Failed remove_failed.
+
+(* moves a verified file to its place. A good chunk that is there stays; one that
+   differs is renamed first, nothing of it is deleted *)
+Definition install (tmp target sha3 : string) : copy_result :=
+    let src := Filesystem.Path.from_string tmp in
+    let tgt := Filesystem.Path.from_string target in
+    match local_chunk target sha3 with
+    | LocalReady => discard tmp Present
+    | LocalAbsent => if Filesystem.rename src tgt then Copied else discard tmp (Failed copy_failed)
+    | LocalDiffers h =>
+        if negb (Filesystem.rename tgt (Filesystem.Path.from_string (target ++ "." ++ h ++ ".corrupt")))
+        then discard tmp (Failed copy_failed)
+        else if Filesystem.rename src tgt then Copied else discard tmp (Failed copy_failed)
+    | LocalUnreadable => discard tmp (Failed read_failed)
+    end.
+
+Definition get_verified (tag : string) (expected : string -> string) (s : sink_type) (k : string) : copy_result :=
+    let target := sink_local s k in
+    let tmp := part_file tag s target in
+    match get_file s k tmp with
+    | Retry c => discard tmp (Retry c)
+    | Failed c => discard tmp (Failed c)
+    | Copied | Present =>
+        if String.eqb (expected k) "" || has_hash tmp (expected k)
+        then install tmp target (expected k)
+        else discard tmp (Failed bad_hash)
+    end.
+
+Lemma discard_ok : forall tmp r, is_ok (discard tmp r) = true -> discard tmp r = r /\ is_ok r = true.
+Proof. intros tmp r; unfold discard; destruct (clear_partial _); [auto|discriminate]. Qed.
+
+Lemma install_ok : forall tmp target sha3,
+    is_ok (install tmp target sha3) = true ->
+    Filesystem.rename (Filesystem.Path.from_string tmp) (Filesystem.Path.from_string target) = true
+    \/ local_chunk target sha3 = LocalReady.
+Proof.
+    intros tmp target sha3. unfold install.
+    destruct (local_chunk target sha3) as [| |h|] eqn:E; auto.
+    - destruct (Filesystem.rename _ _) eqn:R; auto.
+      intro H; apply discard_ok in H; destruct H; discriminate.
+    - destruct (negb _); [intro H; apply discard_ok in H; destruct H; discriminate|].
+      destruct (Filesystem.rename (Filesystem.Path.from_string tmp) _) eqn:R; auto.
+      intro H; apply discard_ok in H; destruct H; discriminate.
+    - intro H; apply discard_ok in H; destruct H; discriminate.
+Qed.
+
+(* success: the temporary file had the expected hash, and it was moved to the target,
+   or the target already was good *)
+Theorem get_verified_ok : forall tag expected s k,
+    is_ok (get_verified tag expected s k) = true ->
+    let target := sink_local s k in
+    let tmp := part_file tag s target in
+    (expected k <> "" -> has_hash tmp (expected k) = true)
+    /\ (Filesystem.rename (Filesystem.Path.from_string tmp) (Filesystem.Path.from_string target) = true
+        \/ local_chunk target (expected k) = LocalReady).
+Proof.
+    intros tag expected s k. unfold get_verified. cbv zeta.
+    destruct (get_file _ _ _).
+    3, 4: intro H; apply discard_ok in H; destruct H; discriminate.
+    all: destruct (String.eqb (expected k) "") eqn:E; simpl;
+         [ intro H; split; [apply String.eqb_eq in E; contradiction | apply install_ok; auto]
+         | destruct (has_hash _ _) eqn:Eh;
+           [ intro H; split; [auto | apply install_ok; auto]
+           | intro H; apply discard_ok in H; destruct H; discriminate ] ].
+Qed.
+
+(** * Measurements: what is known about a sink *)
+
+Section Statistics.
+Open Scope N_scope.
+
+Record stats : Type :=
+    mkstats {
+        st_lat_us : N;      (* time to first byte, EWMA *)
+        st_bw : N;          (* bytes per second after the first byte, EWMA *)
+        st_samples : N;     (* successful transfers behind the two, decaying *)
+        st_ok : N;
+        st_failed : N;
+        st_consec : N       (* failures since the last success *)
+    }.
+
+Definition no_stats : stats := mkstats 0 0 0 0 0 0.
+
+(* alpha = 0.2 *)
+Definition ewma (old new : N) : N := (4 * old + new) / 5.
+
+Definition bandwidth (us lat : N) : N := chunk_size * 1000000 / N.max 1 (us - lat).
+
+(* a chunk that was already there says nothing about the sink *)
+Definition observe (s : stats) (m : measurement) : stats :=
+    match m.(m_result) with
+    | Present => s
+    | Copied =>
+        let lat := N.min m.(m_lat_us) m.(m_us) in
+        let bw := bandwidth m.(m_us) lat in
+        let first := N.eqb s.(st_samples) 0 in
+        mkstats (if first then lat else ewma s.(st_lat_us) lat)
+                (if first then bw else ewma s.(st_bw) bw)
+                (s.(st_samples) + 1) (s.(st_ok) + 1) s.(st_failed) 0
+    | Retry _ | Failed _ =>
+        mkstats s.(st_lat_us) s.(st_bw) s.(st_samples) s.(st_ok) (s.(st_failed) + 1) (s.(st_consec) + 1)
+    end.
+
+Definition half_life_s : N := 604800.     (* 7 days *)
+
+(* old measurements weigh less: their number halves every half-life *)
+Definition aged (age_s : N) (s : stats) : stats :=
+    mkstats s.(st_lat_us) s.(st_bw) (N.shiftr s.(st_samples) (age_s / half_life_s))
+            s.(st_ok) s.(st_failed) s.(st_consec).
+
+(* the prior counts as a few samples, so that measurements take over quickly *)
+Definition prior_weight : N := 3.
+Definition blend (prior measured samples : N) : N :=
+    (prior_weight * prior + samples * measured) / (prior_weight + samples).
+
+Inductive gate : Type := Closed | HalfOpen | Open.
+
+Definition max_consecutive : N := 3.
+Definition backoff_s : N := 300.
+
+(* the circuit breaker: after some failures a sink is left alone, then tried with one chunk *)
+Definition breaker (age_s : N) (s : stats) : gate :=
+    if s.(st_consec) <? max_consecutive then Closed
+    else if age_s <? backoff_s then Open else HalfOpen.
+
+End Statistics.
+
+(** * Sourcing: which sink every chunk is fetched from *)
+
+Record source : Type :=
+    mksource {
+        src_name : string;          (* of the sink *)
+        src_prior_lat_us : N;
+        src_prior_bw : N;           (* bytes per second *)
+        src_egress : N;             (* price of a GB downloaded, in millionths *)
+        src_get : N;                (* price of 1000 requests, in millionths *)
+        src_stats : stats;
+        src_age_s : N               (* since its last transfer *)
+    }.
+
+(* takes the measurements of this source into its statistics *)
+Definition update_source (ms : list measurement) (s : source) : source :=
+    match List.filter (fun m => String.eqb m.(m_sink) s.(src_name)) ms with
+    | [] => s
+    | mine => mksource s.(src_name) s.(src_prior_lat_us) s.(src_prior_bw) s.(src_egress) s.(src_get)
+                       (List.fold_left observe mine s.(src_stats)) 0
+    end.
+
+Lemma update_source_name : forall ms s, (update_source ms s).(src_name) = s.(src_name).
+Proof. intros ms s; unfold update_source; destruct (List.filter _ _); reflexivity. Qed.
+
+Section Score.
+Open Scope N_scope.
+
+(* the expected time of fetching one chunk *)
+Definition transfer_us (s : source) : N :=
+    let st := s.(src_stats) in
+    blend s.(src_prior_lat_us) st.(st_lat_us) st.(st_samples)
+    + chunk_size * 1000000 / N.max 1 (blend s.(src_prior_bw) st.(st_bw) st.(st_samples)).
+
+(* the price of one chunk as time: time_value is the seconds one waits to save one unit
+   of currency, the prices are in millionths, so the product is in microseconds *)
+Definition money_us (time_value : N) (s : source) : N :=
+    time_value * (chunk_size * s.(src_egress) + s.(src_get) * 1000000) / 1000000000.
+
+(* load: the chunks already given to this source *)
+Definition score (time_value : N) (s : source) (load : N) : N :=
+    ((load + 1) * transfer_us s + money_us time_value s) * (1 + s.(src_stats).(st_consec)).
+
+End Score.
+
+Module CountOrder <: Orders.TotalLeBool.
+    Definition t : Type := (nat * (string * list string))%type.
+    Definition leb (x y : t) : bool := Nat.leb (fst x) (fst y).
+    Theorem leb_total : forall x y, leb x y = true \/ leb y x = true.
+    Proof. intros x y; unfold leb; rewrite !Nat.leb_le; lia. Qed.
+End CountOrder.
+Module CountSort := Mergesort.Sort CountOrder.
+
+Section Assign.
+Open Scope list_scope.
+
+Variable time_value : N.
+Variable explore : bool.            (* spend a few chunks on sources that are not the best *)
+Variable lot : string -> N.         (* a random number per chunk key *)
+Variable srcs : list source.
+
+(* a chunk is its key and the names of the sinks that hold it *)
+Notation chunk := (string * list string)%type.
+Notation assignment := ((string * list string) * option string)%type.
+
+Definition candidates_of (c : chunk) : list source :=
+    List.filter (fun s => held_by s.(src_name) c) srcs.
+
+Definition load (a : list assignment) (n : string) : N :=
+    N.of_nat (List.length (List.filter
+        (fun e => match snd e with Some m => String.eqb m n | None => false end) a)).
+
+Definition allowed (a : list assignment) (s : source) : bool :=
+    match breaker s.(src_age_s) s.(src_stats) with
+    | Closed => true
+    | HalfOpen => N.eqb (load a s.(src_name)) 0
+    | Open => false
+    end.
+
+(* the candidates whose breaker allows it; if there is none, all of them: a chunk is
+   not given up because its sources failed lately *)
+Definition usable (a : list assignment) (cs : list source) : list source :=
+    match List.filter (allowed a) cs with [] => cs | u => u end.
+
+Fixpoint best (a : list assignment) (l : list source) : option source :=
+    match l with
+    | [] => None
+    | s :: r =>
+        match best a r with
+        | None => Some s
+        | Some b => if N.ltb (score time_value b (load a b.(src_name)))
+                             (score time_value s (load a s.(src_name)))
+                    then Some b else Some s
+        end
+    end.
+
+Definition min_samples : N := 3.
+Definition explore_ppm : N := 50000.      (* 5 % *)
+
+(* when exploring: first a source that has hardly been measured, and now and then
+   another one than the best, so that the estimates stay fresh *)
+Definition select_source (a : list assignment) (r : N) (u : list source) : option source :=
+    if negb explore then best a u else
+    match List.find (fun s => N.ltb (s.(src_stats).(st_samples) + load a s.(src_name)) min_samples) u with
+    | Some s => Some s
+    | None =>
+        match best a u with
+        | None => None
+        | Some b =>
+            let others := List.filter (fun s => negb (String.eqb s.(src_name) b.(src_name))) u in
+            if N.ltb (N.modulo r 1000000) explore_ppm
+            then match List.nth_error others
+                           (N.to_nat (N.modulo (r / 1000000) (N.of_nat (List.length others)))) with
+                 | Some o => Some o
+                 | None => Some b
+                 end
+            else Some b
+        end
+    end.
+
+Definition assign_one (a : list assignment) (c : chunk) : assignment :=
+    (c, option_map src_name (select_source a (lot (fst c)) (usable a (candidates_of c)))).
+
+(* the chunk with the fewest candidates first *)
+Definition fewest_first (cs : list chunk) : list chunk :=
+    List.map snd (CountSort.sort (List.map (fun c => (List.length (candidates_of c), c)) cs)).
+
+Definition assign (cs : list chunk) : list assignment :=
+    List.fold_left (fun a c => a ++ [assign_one a c]) (fewest_first cs) [].
+
+Lemma fewest_first_perm : forall cs, Permutation (fewest_first cs) cs.
+Proof.
+    intro cs. unfold fewest_first.
+    apply Permutation_trans with (List.map snd (List.map (fun c => (List.length (candidates_of c), c)) cs)).
+    - apply Permutation_map, Permutation_sym, CountSort.Permuted_sort.
+    - rewrite map_map. simpl. rewrite map_id. apply Permutation_refl.
+Qed.
+
+Lemma assign_fold : forall cs a,
+    List.map fst (List.fold_left (fun a c => a ++ [assign_one a c]) cs a) = List.map fst a ++ cs
+    /\ forall e, List.In e (List.fold_left (fun a c => a ++ [assign_one a c]) cs a) ->
+                 List.In e a \/ exists b, e = assign_one b (fst e).
+Proof.
+    induction cs as [|c cs IH]; intro a; simpl.
+    - rewrite app_nil_r; auto.
+    - destruct (IH (a ++ [assign_one a c])) as [Hm Hi]. split.
+      + rewrite Hm, map_app, <- app_assoc. reflexivity.
+      + intros e He. destruct (Hi e He) as [H|H]; auto.
+        apply in_app_or in H. destruct H as [H|[<-|[]]]; auto. right; exists a; reflexivity.
+Qed.
+
+Lemma assign_in : forall cs e, List.In e (assign cs) -> exists a, e = assign_one a (fst e).
+Proof.
+    intros cs e H. destruct (assign_fold (fewest_first cs) []) as [_ Hi].
+    destruct (Hi e H) as [[]|Ha]; exact Ha.
+Qed.
+
+(* every chunk is considered, once *)
+Theorem assign_each_once : forall cs, Permutation (List.map fst (assign cs)) cs.
+Proof.
+    intro cs. unfold assign. destruct (assign_fold (fewest_first cs) []) as [-> _].
+    apply fewest_first_perm.
+Qed.
+
+Lemma usable_in : forall a cs s, List.In s (usable a cs) -> List.In s cs.
+Proof.
+    intros a cs s. unfold usable. destruct (List.filter (allowed a) cs) as [|x r] eqn:E; auto.
+    rewrite <- E. intro H; apply filter_In in H; apply H.
+Qed.
+
+Lemma usable_empty : forall a cs, usable a cs = [] -> cs = [].
+Proof. intros a cs. unfold usable. destruct (List.filter _ _); [auto|discriminate]. Qed.
+
+Lemma best_in : forall a l s, best a l = Some s -> List.In s l.
+Proof.
+    intros a l; induction l as [|x r IH]; intros s H; simpl in H; [discriminate|].
+    destruct (best a r) as [b|].
+    - destruct (N.ltb _ _); injection H as <-; [right; auto | left; auto].
+    - injection H as <-; left; auto.
+Qed.
+
+Lemma best_some : forall a l, l <> [] -> best a l <> None.
+Proof.
+    intros a [|x r] H; [contradiction|]. simpl.
+    destruct (best a r); [destruct (N.ltb _ _)|]; discriminate.
+Qed.
+
+Lemma select_source_in : forall a r u s, select_source a r u = Some s -> List.In s u.
+Proof.
+    intros a r u s. unfold select_source.
+    destruct explore; simpl; [|apply best_in].
+    destruct (List.find _ u) as [x|] eqn:Ef.
+    { intro H; injection H as <-. apply find_some in Ef; apply Ef. }
+    destruct (best a u) as [b|] eqn:Eb; [|discriminate].
+    destruct (N.ltb _ _); [|intro H; injection H as <-; eapply best_in; eauto].
+    destruct (List.nth_error _ _) as [o|] eqn:En; intro H; injection H as <-.
+    - apply nth_error_In in En. apply filter_In in En; apply En.
+    - eapply best_in; eauto.
+Qed.
+
+Lemma select_source_none : forall a r u, select_source a r u = None -> u = [].
+Proof.
+    intros a r u H. destruct u as [|x u]; auto. exfalso.
+    assert (Hb : best a (x :: u) <> None) by (apply best_some; discriminate).
+    revert H. unfold select_source. destruct explore; simpl negb; cbv iota; [|exact Hb].
+    destruct (List.find _ _); [discriminate|].
+    destruct (best a (x :: u)); [|contradiction].
+    destruct (N.ltb _ _); [destruct (List.nth_error _ _)|]; discriminate.
+Qed.
+
+(* a chunk is only assigned to a known source that holds it *)
+Theorem assign_only_holders : forall cs c n,
+    List.In (c, Some n) (assign cs) ->
+    List.In n (snd c) /\ exists s, List.In s srcs /\ s.(src_name) = n.
+Proof.
+    intros cs c n H. apply assign_in in H. destruct H as [a H]. injection H as H.
+    destruct (select_source _ _ _) as [s|] eqn:E; [|discriminate]. injection H as ->.
+    apply select_source_in, usable_in, filter_In in E. destruct E as [Hs Hh].
+    apply held_by_in in Hh. split; auto. exists s; auto.
+Qed.
+
+(* a chunk is only left out if no source holds it *)
+Theorem assign_covers : forall cs c,
+    List.In (c, None) (assign cs) -> candidates_of c = [].
+Proof.
+    intros cs c H. apply assign_in in H. destruct H as [a H]. injection H as H.
+    destruct (select_source _ _ _) eqn:E; [discriminate|].
+    apply select_source_none, usable_empty in E. exact E.
+Qed.
+
+(* a source with an open breaker is only used if no candidate has a closed one *)
+Theorem assign_breaker : forall cs c n,
+    List.In (c, Some n) (assign cs) ->
+    exists s, List.In s (candidates_of c) /\ s.(src_name) = n
+      /\ (breaker s.(src_age_s) s.(src_stats) <> Open
+          \/ forall s', List.In s' (candidates_of c) -> breaker s'.(src_age_s) s'.(src_stats) <> Closed).
+Proof.
+    intros cs c n H. apply assign_in in H. destruct H as [a H]. injection H as H.
+    destruct (select_source _ _ _) as [s|] eqn:E; [|discriminate]. injection H as ->.
+    apply select_source_in in E. exists s. split; [eapply usable_in; eauto|]. split; auto.
+    unfold usable in E. simpl fst in E.
+    destruct (List.filter (allowed a) (candidates_of c)) as [|x r] eqn:Ef.
+    - right. intros s' Hs' Hc.
+      assert (Hin : List.In s' (List.filter (allowed a) (candidates_of c))).
+      { apply filter_In; split; auto. unfold allowed; rewrite Hc; reflexivity. }
+      rewrite Ef in Hin; contradiction.
+    - left. rewrite <- Ef in E. apply filter_In in E. destruct E as [_ E].
+      unfold allowed in E. intro Ho. rewrite Ho in E; discriminate.
+Qed.
+
+End Assign.
+
+(** * Fetch: in rounds, until every chunk is here or no source is left for it *)
+
+Section Fetch.
+Open Scope list_scope.
+
+Variable Snk : Type.
+Variable sname : Snk -> string.
+(* runs a plan: one result per planned copy, and the measurements *)
+Variable round : list (Snk * list string) -> list (final Snk string) * list measurement.
+Variable sinks : list Snk.
+Variable time_value : N.
+Variable explore : bool.
+Variable lot : string -> N.
+
+Definition grouped (a : list ((string * list string) * option string)) : list (Snk * list string) :=
+    List.map (fun s => (s, List.map (fun e => fst (fst e))
+        (List.filter (fun e => match snd e with Some n => String.eqb n (sname s) | None => false end) a)))
+        sinks.
+
+Definition fetched (fs : list (final Snk string)) (k : string) : bool :=
+    List.existsb (fun f => String.eqb f.(f_key) k && is_ok f.(f_result)) fs.
+
+(* what is left after a round: a chunk that was not fetched, without the source that
+   failed; one that had no source is dropped *)
+Definition left_over (fs : list (final Snk string)) (a : list ((string * list string) * option string))
+    : list (string * list string) :=
+    List.flat_map (fun e => match snd e with
+        | None => []
+        | Some n => if fetched fs (fst (fst e)) then []
+                    else [(fst (fst e), List.filter (fun h => negb (String.eqb h n)) (snd (fst e)))]
+        end) a.
+
+Fixpoint fetch (fuel : nat) (srcs : list source) (todo : list (string * list string))
+    (fs : list (final Snk string)) (ms : list measurement)
+    : list (final Snk string) * list measurement :=
+    match fuel with
+    | O => (fs, ms)
+    | S fuel' =>
+        match todo with
+        | [] => (fs, ms)
+        | _ =>
+            let a := assign time_value explore lot srcs todo in
+            let '(fs1, ms1) := round (grouped a) in
+            fetch fuel' (List.map (update_source ms1) srcs) (left_over fs1 a) (fs ++ fs1) (ms ++ ms1)
+        end
+    end.
+
+Definition weight (cs : list (string * list string)) : nat :=
+    List.list_sum (List.map (fun c => S (List.length (snd c))) cs).
+
+(* every result comes from a round *)
+Theorem fetch_from_round : forall fuel srcs todo fs ms f,
+    List.In f (fst (fetch fuel srcs todo fs ms)) -> List.In f fs \/ exists p, List.In f (fst (round p)).
+Proof.
+    induction fuel as [|fuel IH]; intros srcs todo fs ms f H; simpl in H; auto.
+    destruct todo as [|c todo]; auto.
+    destruct (round _) as [fs1 ms1] eqn:E. apply IH in H. destruct H as [H|H]; auto.
+    apply in_app_or in H. destruct H as [H|H]; auto. right. eexists. rewrite E. exact H.
+Qed.
+
+Lemma fetch_keeps : forall fuel srcs todo fs ms f,
+    List.In f fs -> List.In f (fst (fetch fuel srcs todo fs ms)).
+Proof.
+    induction fuel as [|fuel IH]; intros srcs todo fs ms f H; simpl; auto.
+    destruct todo as [|c todo]; auto.
+    destruct (round _) as [fs1 ms1]. apply IH, in_or_app; auto.
+Qed.
+
+Lemma fetched_incl : forall fs fs' k,
+    (forall f, List.In f fs -> List.In f fs') -> fetched fs k = true -> fetched fs' k = true.
+Proof.
+    intros fs fs' k Hi H. unfold fetched in *. apply existsb_exists in H.
+    destruct H as [f [Hf Hb]]. apply existsb_exists. exists f; auto.
+Qed.
+
+Lemma filter_shorter : forall (n : string) l,
+    List.In n l -> List.length (List.filter (fun h => negb (String.eqb h n)) l) < List.length l.
+Proof.
+    intros n l; induction l as [|x r IH]; intro H; [contradiction|]. simpl.
+    destruct (String.eqb x n) eqn:E; simpl.
+    - pose proof (filter_length_le (fun h => negb (String.eqb h n)) r). lia.
+    - destruct H as [H|H]; [subst; rewrite String.eqb_refl in E; discriminate|].
+      apply IH in H. lia.
+Qed.
+
+Lemma left_over_lighter : forall fs a,
+    (forall c n, List.In (c, Some n) a -> List.In n (snd c)) ->
+    weight (left_over fs a) + List.length a <= weight (List.map fst a).
+Proof.
+    intros fs a; induction a as [|[c o] a IH]; intro H; [simpl; auto|].
+    assert (Ha : weight (left_over fs a) + List.length a <= weight (List.map fst a))
+      by (apply IH; intros; apply H; right; auto).
+    unfold weight, left_over in *. simpl. rewrite map_app, list_sum_app.
+    destruct o as [n|]; simpl; [|lia].
+    destruct (fetched fs (fst c)); simpl; [lia|].
+    pose proof (filter_shorter n (snd c) (H c n (or_introl eq_refl))). lia.
+Qed.
+
+Section Complete.
+(* the round gives one result per planned copy *)
+Hypothesis round_each : forall p,
+    Permutation (List.map (sk_f Snk string) (fst (round p)))
+                (List.flat_map (fun sg => List.map (fun k => (fst sg, k)) (snd sg)) p).
+
+Definition tried (fs : list (final Snk string)) (k n : string) : Prop :=
+    exists f, List.In f fs /\ f.(f_key) = k /\ sname f.(f_sink) = n /\ is_ok f.(f_result) = false.
+
+Lemma fetch_inv : forall fuel srcs todo fs ms k hs,
+    weight todo < fuel ->
+    (forall s, List.In s srcs -> exists x, List.In x sinks /\ sname x = s.(src_name)) ->
+    List.In (k, hs) todo ->
+    let r := fst (fetch fuel srcs todo fs ms) in
+    fetched r k = true
+    \/ forall n, List.In n hs -> List.In n (List.map src_name srcs) -> tried r k n.
+Proof.
+    induction fuel as [|fuel IH]; intros srcs todo fs ms k hs Hw Hs Hin; [lia|].
+    cbn [fetch]. destruct todo as [|c0 todo0] eqn:Et; [contradiction|]. rewrite <- Et in *.
+    clear Et c0 todo0.
+    set (a := assign time_value explore lot srcs todo).
+    destruct (round (grouped a)) as [fs1 ms1] eqn:Er. cbv zeta.
+    assert (Hperm : Permutation (List.map fst a) todo) by apply assign_each_once.
+    assert (He : exists o, List.In ((k, hs), o) a).
+    { apply (Permutation_in _ (Permutation_sym Hperm)), in_map_iff in Hin.
+      destruct Hin as [[c o] [E H]]. simpl in E; subst c. exists o; auto. }
+    destruct He as [o He]. destruct o as [n0|].
+    2: { right. intros n Hn Hm. exfalso. apply assign_covers in He.
+         apply in_map_iff in Hm. destruct Hm as [s [E Hm]].
+         assert (Hc : List.In s (candidates_of srcs (k, hs))).
+         { apply filter_In; split; auto. apply held_by_in. simpl. rewrite E; auto. }
+         rewrite He in Hc; contradiction. }
+    destruct (assign_only_holders _ _ _ _ _ _ _ He) as [Hn0 [s0 [Hs0 En0]]].
+    destruct (Hs s0 Hs0) as [x [Hx Ex]].
+    (* the planned copy has a result *)
+    assert (Hf : exists f, List.In f fs1 /\ f.(f_key) = k /\ sname f.(f_sink) = n0).
+    { assert (Hp : List.In (x, k) (List.map (sk_f Snk string) fs1)).
+      { pose proof (round_each (grouped a)) as Hr. rewrite Er in Hr. simpl in Hr.
+        apply (Permutation_in _ (Permutation_sym Hr)), in_flat_map.
+        eexists. split. { unfold grouped. apply in_map_iff. exists x; split; [reflexivity|auto]. }
+        simpl. apply in_map_iff. exists k; split; auto.
+        apply in_map_iff. exists ((k, hs), Some n0); split; auto.
+        apply filter_In; split; auto. simpl. rewrite Ex, En0. apply String.eqb_refl. }
+      apply in_map_iff in Hp. destruct Hp as [f [E Hf]]. unfold sk_f in E. injection E as E1 E2.
+      exists f; repeat split; auto. rewrite E1, Ex; auto. }
+    destruct Hf as [f [Hf [Hk Hsn]]].
+    assert (Hkeep : forall g, List.In g fs1 ->
+              List.In g (fst (fetch fuel (List.map (update_source ms1) srcs) (left_over fs1 a) (fs ++ fs1) (ms ++ ms1))))
+      by (intros g Hg; apply fetch_keeps, in_or_app; auto).
+    destruct (fetched fs1 k) eqn:Ef.
+    { left. eapply fetched_incl; [exact Hkeep | exact Ef]. }
+    assert (Hlt : weight (left_over fs1 a) < fuel).
+    { assert (Hl := left_over_lighter fs1 a (fun c n H => proj1 (assign_only_holders _ _ _ _ _ _ _ H))).
+      assert (Hweq : weight (List.map fst a) = weight todo)
+        by (apply list_sum_perm, Permutation_map, Hperm).
+      destruct a; [contradiction|]. simpl List.length in Hl. lia. }
+    assert (Hs' : forall s, List.In s (List.map (update_source ms1) srcs) ->
+              exists y, List.In y sinks /\ sname y = s.(src_name)).
+    { intros s H. apply in_map_iff in H. destruct H as [s' [<- H]].
+      rewrite update_source_name. auto. }
+    assert (Hin' : List.In (k, List.filter (fun h => negb (String.eqb h n0)) hs) (left_over fs1 a)).
+    { apply in_flat_map. exists ((k, hs), Some n0); split; auto. simpl. rewrite Ef. left; auto. }
+    destruct (IH _ _ (fs ++ fs1) (ms ++ ms1) _ _ Hlt Hs' Hin') as [H|H]; [left; exact H|].
+    right. intros n Hn Hm.
+    destruct (String.eqb n n0) eqn:E.
+    - apply String.eqb_eq in E; subst n. exists f; repeat split; auto.
+      destruct (is_ok f.(f_result)) eqn:Eok; auto.
+      assert (fetched fs1 k = true).
+      { apply existsb_exists. exists f; split; auto. rewrite Hk, String.eqb_refl, Eok; reflexivity. }
+      congruence.
+    - apply H.
+      + apply filter_In; split; auto. rewrite E; reflexivity.
+      + rewrite map_map. erewrite map_ext; [exact Hm|]. intros; apply update_source_name.
+Qed.
+
+(* every chunk is fetched, or has failed on every known source that holds it *)
+Theorem fetch_complete : forall srcs todo k hs,
+    (forall s, List.In s srcs -> exists x, List.In x sinks /\ sname x = s.(src_name)) ->
+    List.In (k, hs) todo ->
+    let r := fst (fetch (S (weight todo)) srcs todo [] []) in
+    fetched r k = true
+    \/ forall n, List.In n hs -> List.In n (List.map src_name srcs) -> tried r k n.
+Proof. intros; apply fetch_inv; auto. Qed.
+
+End Complete.
+End Fetch.
+
+(* GET: every chunk from the best source that holds it, verified against its hash *)
+Definition get_chunks (tag : string) (time_value : N) (explore : bool) (lot : string -> N) (expected : string -> string)
+    (sinks : list sink_type) (srcs : list source) (todo : list (string * list string))
+    : list (final sink_type string) * list measurement :=
+    fetch sink_type sink_name (run_all (get_verified tag expected)) sinks time_value explore lot
+          (S (weight todo)) srcs todo [] [].
+
+(* a chunk reported as fetched was verified before it was moved to its place *)
+Theorem get_chunks_verified : forall tag tv ex lot expected sinks srcs todo f,
+    List.In f (fst (get_chunks tag tv ex lot expected sinks srcs todo)) -> is_ok f.(f_result) = true ->
+    let target := sink_local f.(f_sink) f.(f_key) in
+    let tmp := part_file tag f.(f_sink) target in
+    (expected f.(f_key) <> "" -> has_hash tmp (expected f.(f_key)) = true)
+    /\ (Filesystem.rename (Filesystem.Path.from_string tmp) (Filesystem.Path.from_string target) = true
+        \/ local_chunk target (expected f.(f_key)) = LocalReady).
+Proof.
+    intros tag tv ex lot expected sinks srcs todo f H Hok. unfold get_chunks in H.
+    apply fetch_from_round in H. destruct H as [[]|[p H]].
+    apply run_all_ok_was_copied in H; auto. rewrite <- H in Hok. apply get_verified_ok; auto.
+Qed.
+
+Theorem get_chunks_complete : forall tag tv ex lot expected sinks srcs todo k hs,
+    (forall s, List.In s srcs -> exists x, List.In x sinks /\ sink_name x = s.(src_name)) ->
+    List.In (k, hs) todo ->
+    let r := fst (get_chunks tag tv ex lot expected sinks srcs todo) in
+    fetched sink_type r k = true
+    \/ forall n, List.In n hs -> List.In n (List.map src_name srcs) -> tried sink_type sink_name r k n.
+Proof.
+    intros. apply fetch_complete; auto. intro p. apply run_all_result_each.
+Qed.
 
 End Distribution.
