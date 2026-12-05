@@ -8,7 +8,7 @@ set -u
 
 BIN="$(cd "${1:-_build/default/bin}" && pwd)"
 WORK="$(mktemp -d)"
-trap 'rm -rf "${WORK}"' EXIT
+trap '[ -n "${SRV:-}" ] && kill "${SRV}"; rm -rf "${WORK}"' EXIT
 cd "${WORK}"
 
 MYID=clitest
@@ -46,6 +46,11 @@ expect 2 "missing -x/-d is a usage error" "${BIN}/lxr_backup.exe" a.bin
 expect 2 "-n below 16 is a usage error" "${BIN}/lxr_backup.exe" -x chunks -d db -n 8 -i "${MYID}" a.bin
 expect 2 "-n above 256 is a usage error" "${BIN}/lxr_backup.exe" -x chunks -d db -n 300 -i "${MYID}" a.bin
 expect 0 "backup of two files" backup a.bin b.bin
+head -c 1000 /dev/urandom > v.bin
+expect 0 "verbose backup" "${BIN}/lxr_backup.exe" -v -x chunks.v -d db.v -n 16 -i "${MYID}" v.bin
+VAID=$("${BIN}/lxr_relfiles.exe" -d db.v -i "${MYID}" v.bin | sed -n 2p | cut -d, -f6 | tr -d '"')
+check "traces show the start of an identifier" grep -q "encrypted assembly: [0-9a-f]\{8\}$" out.log
+check "and not all of it" test -n "${VAID}" -a "$(grep -c "assembly:* ${VAID}" out.log)" -eq 0
 expect 1 "backup of a missing file fails" backup missing.bin
 touch stamp
 head -c 50000 /dev/urandom > c.bin
@@ -211,6 +216,145 @@ check "all 16 chunks fetched" test "$(find r3 -name '*.lxr' | wc -l | tr -d ' ')
 mv sink2.off sink2
 sed 's/"s2"/"s1"/' sinks.json > twice.json
 expect 2 "a sink name used twice is a configuration error" distribute -d PUT -x chunks -c twice.json 8 8
+
+echo "lxr_probe and lxr_audit"
+audit() { "${BIN}/lxr_audit.exe" -d db -m metrics -c sinks.json -i "${MYID}" -a "${AID}" "$@"; }
+probe() { "${BIN}/lxr_probe.exe" -c sinks.json; }
+rm -rf sink1 sink2 && mkdir sink1 sink2
+expect 0 "PUT both copies of every chunk" distribute -d PUT -D db -x chunks -c sinks.json 16 16
+K1=$(cd sink1 && find . -name '*.lxr' | sed 's|^./||' | sort | sed -n 1p)
+K2=$(cd sink1 && find . -name '*.lxr' | sed 's|^./||' | sort | sed -n 2p)
+K3=$(cd sink1 && find . -name '*.lxr' | sed 's|^./||' | sort | sed -n 3p)
+ask() { echo '{"sink":"s1","key":"'"$1"'","mode":"'"$2"'","sha3":"0","segment":0}' | probe; }
+expect 0 "probe: a chunk is there" ask "${K1}" exists
+check "it says ok" grep -q '"result":"ok"' out.log
+expect 1 "probe: data that differs from the hash" ask "${K1}" full
+check "it says corrupt" grep -q '"result":"corrupt"' out.log
+expect 2 "probe rejects a key with .." ask "../..${K1:5}" exists
+check "without a result" test "$(grep -c '"result"' out.log)" -eq 0
+expect 2 "probe without -c is a usage error" "${BIN}/lxr_probe.exe"
+expect 2 "audit without -m is a usage error" "${BIN}/lxr_audit.exe" -d db -c sinks.json -i "${MYID}"
+expect 2 "audit with a fraction above 1 is a usage error" audit --full 2
+expect 1 "audit of an identifier without a record" "${BIN}/lxr_audit.exe" -d db -m metrics -c sinks.json -i nobody
+expect 0 "audit of healthy sinks" audit --full 1
+check "every copy is healthy" grep -q "32 of 32 copies healthy" out.log
+check "the report shows the start of the identifier" grep -q "^assembly ${AID:0:8}: " out.log
+check "and not all of it" test "$(grep -c "${AID}" out.log)" -eq 0
+piped() { local aid=$1; shift; echo "${aid}" | "$@" -a - ; }
+expect 0 "audit with the identifier on stdin" piped "${AID}" "${BIN}/lxr_audit.exe" -d db -m metrics -c sinks.json -i "${MYID}" --sample 0 --full 0
+check "checks that assembly only" test "$(grep -c '^assembly ' out.log)" -eq 1
+expect 2 "nothing on stdin is a usage error, not all assemblies" piped "" "${BIN}/lxr_audit.exe" -d db -m metrics -c sinks.json -i "${MYID}"
+expect 0 "GET with the identifier on stdin" piped "${AID}" "${BIN}/lxr_distribute.exe" -i "${MYID}" -d GET -D db -x r.stdin -c sinks.json
+"${BIN}/lxr_chunks.exe" -a "${AID}" -i "${MYID}" > by.arg; echo "${AID}" | "${BIN}/lxr_chunks.exe" -a - -i "${MYID}" > by.stdin
+check "lxr_chunks reads it from stdin too" cmp -s by.arg by.stdin
+expect 0 "audit with the default fractions" audit
+rm "sink1/${K1}"
+head -c 1000 "sink2/${K2}" > "sink1/${K2}"
+printf 'damaged damaged!' | dd of="sink1/${K3}" bs=1 seek=100000 conv=notrunc 2> /dev/null
+expect 1 "audit reports damaged copies" audit --sample 0 --full 1
+check "a missing copy" grep -q "^${AID:0:8} s1 ${K1}: missing" out.log
+check "a truncated copy" grep -q "s1 ${K2}: wrong-size" out.log
+check "a corrupt copy" grep -q "s1 ${K3}: corrupt" out.log
+check "the other sink still has them" grep -q "29 of 32 copies healthy$" out.log
+expect 1 "a corrupt copy is not forgotten" audit --sample 0 --full 0
+check "it is read again" grep -q "s1 ${K3}: corrupt" out.log
+mv sink2 sink2.off
+expect 1 "audit with a sink directory missing" audit --sample 0 --full 0
+check "its copies are unreachable, not missing" grep -q "sink s2: 16 copies: 0 ok, 0 missing, 0 wrong-size, 0 corrupt, 16 unreachable" out.log
+check "the assembly is at risk" grep -q "AT RISK: 3 chunks" out.log
+mv sink2.off sink2
+cp "sink2/${K1}" "sink1/${K1}"; cp "sink2/${K2}" "sink1/${K2}"; cp "sink2/${K3}" "sink1/${K3}"
+expect 0 "audit after repairing the copies" audit --sample 0 --full 0
+expect 1 "audit with a sink that is not configured" audit -c one.json
+check "it says so" grep -q "sink 's2' holds copies but is not configured" out.log
+sed 's/"name": "s1",/"name": "s1", "cost": { "storage-gb-month": 1000, "get-per-1000": 1000 },/' sinks.json > cost.json
+sed -i.bak 's/^{ "sinks": \[/{ "defaults": { "currency": "EUR" }, "sinks": [/' cost.json
+expect 0 "audit with costs" audit -c cost.json --sample 0 --full 0
+check "storage cost" grep -q "monthly storage cost: 4.194304 EUR" out.log
+check "cost of the audit" grep -q "cost of this audit: 16.000000 EUR" out.log
+mkdir -p fake && cp "${BIN}/lxr_audit.exe" fake/ && printf '#!/bin/sh\nexit 0\n' > fake/lxr_probe.exe && chmod +x fake/lxr_probe.exe
+expect 1 "audit with a probe that does not report" fake/lxr_audit.exe -d db -m metrics -c sinks.json -i "${MYID}" -a "${AID}"
+check "its copies count as unreachable" grep -q "0 of 32 copies healthy" out.log
+if command -v git > /dev/null; then
+  check "one commit per audit" test "$(git --git-dir=metrics/.git rev-list --count main)" -eq 10
+fi
+# the S3 requests of a probe (HEAD, GET with a range), against a server that serves sink1
+if command -v python3 > /dev/null; then
+  mkdir -p s3root && cp -R sink1 s3root/lxr
+  cat > s3server.py <<'EOF'
+import http.server, sys
+class H(http.server.BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+    def answer(self, code, body=b""):
+        self.send_response(code)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        if self.command != "HEAD":
+            self.wfile.write(body)
+    def do_GET(self):
+        try:
+            data = open(sys.argv[1] + self.path, "rb").read()
+        except OSError:
+            return self.answer(404)
+        r = self.headers.get("Range")
+        if r and self.command == "GET":
+            a, b = map(int, r.split("=")[1].split("-"))
+            return self.answer(206, data[a:b + 1])
+        self.answer(200, data)
+    do_HEAD = do_GET
+    def log_message(self, *args):
+        pass
+server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+print(server.server_address[1], flush=True)
+server.serve_forever()
+EOF
+  python3 -I s3server.py s3root > s3port 2> s3server.log &
+  SRV=$!
+  for _ in $(seq 100); do [ -s s3port ] && break; perl -e 'select(undef,undef,undef,0.1)'; done
+  cat > s3.json <<EOF
+{ "sinks": [
+  { "type": "S3", "name": "s1", "credentials": { "access-key": "x", "secret-key": "y" },
+    "access": { "bucket": "b", "prefix": "lxr", "host": "127.0.0.1", "port": "$(cat s3port)", "protocol": "http" } },
+  { "type": "FS", "name": "s2", "credentials": { "user": "*" }, "access": { "basepath": "${WORK}/sink2" } } ] }
+EOF
+  chmod 600 s3.json
+  expect 0 "audit of an S3 sink in full" audit -c s3.json --full 1
+  expect 0 "audit of an S3 sink by segments" audit -c s3.json --full 0 --sample 1
+  expect 0 "audit of an S3 sink with both" audit -c s3.json --full 0.5 --sample 0.5
+  rm "s3root/lxr/${K1}"
+  printf 'damaged damaged!' | dd of="s3root/lxr/${K3}" bs=1 seek=100000 conv=notrunc 2> /dev/null
+  head -c 1000 "sink2/${K2}" > "s3root/lxr/${K2}"
+  expect 1 "audit reports damaged S3 objects" audit -c s3.json --full 1
+  check "a missing object" grep -q "s1 ${K1}: missing" out.log
+  check "a truncated object" grep -q "s1 ${K2}: wrong-size" out.log
+  check "a corrupt object" grep -q "s1 ${K3}: corrupt" out.log
+  kill "${SRV}"; wait "${SRV}" 2> /dev/null; SRV=
+  expect 1 "audit with the server gone" audit -c s3.json
+  check "its copies are unreachable" grep -q "sink s1: 16 copies: 0 ok, 0 missing, 0 wrong-size, 0 corrupt, 16 unreachable" out.log
+else
+  echo "  skip  S3 sink (no python3)"
+fi
+
+echo "discovery (GET without a record)"
+AAID=$(aid_of a.bin)
+check "another assembly" test "${AAID}" != "${AID}"
+rm -rf sink1 sink2 && mkdir sink1 sink2
+other() { "${BIN}/lxr_distribute.exe" -a "${AAID}" -i "${MYID}" -c sinks.json "$@"; }
+expect 0 "PUT without a record" other -n 16 -d PUT -x chunks 16 16
+mv sink2 sink2.off
+expect 0 "GET with one sink not answering" other -d GET -D db -x d0
+check "is not recorded" grep -q "not recorded: a sink did not answer" out.log
+mv sink2.off sink2
+expect 0 "GET asks the sinks" other -d GET -D db -x d1
+check "and finds all copies" grep -q "found 32 copies" out.log
+check "16 chunks fetched" test "$(find d1 -name '*.lxr' | wc -l | tr -d ' ')" -eq 16
+expect 0 "the next GET uses the record" other -d GET -D db -x d2
+check "without asking" test "$(grep -c 'found' out.log)" -eq 0
+expect 0 "the discovered copies can be audited" "${BIN}/lxr_audit.exe" -d db -m metrics -c sinks.json -i "${MYID}" -a "${AAID}" --full 1
+check "all healthy" grep -q "32 of 32 copies healthy" out.log
+# the sinks no longer hold the first assembly
+expect 1 "audit of all recorded assemblies" "${BIN}/lxr_audit.exe" -d db -m metrics -c sinks.json -i "${MYID}" --sample 0 --full 0
+check "reports both" test "$(grep -c '^assembly ' out.log)" -eq 2
 
 echo "audit regressions"
 # chunks that cannot all be written must fail the backup (half of the chunk subdirectories are read-only)

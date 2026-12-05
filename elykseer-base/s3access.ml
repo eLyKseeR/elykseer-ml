@@ -10,11 +10,13 @@ let extract_s3_region host =
     "us-east-1"
 
 (* requests are signed with AWS SigV4 by curl, using the access and secret key
-   that are set as username and password on each request; one client per region *)
-let clients : (string, Ezcurl.t) Hashtbl.t = Hashtbl.create 2
-let client_for host =
+   that are set as username and password on each request; one client per region
+   and per kind of request: ezcurl does not reset the options of a client, so a
+   HEAD or a range must not share one with other requests *)
+let clients : (string * Ezcurl.meth * bool, Ezcurl.t) Hashtbl.t = Hashtbl.create 2
+let client_for ~meth ~ranged host =
   let region = extract_s3_region host in
-  match Hashtbl.find_opt clients region with
+  match Hashtbl.find_opt clients (region, meth, ranged) with
   | Some c -> c
   | None ->
     let c = Ezcurl.make ~set_opts:(fun c ->
@@ -23,17 +25,20 @@ let client_for host =
            30 s to connect, and give up below 1 byte/s for 60 s *)
         Curl.set_connecttimeout c 30;
         Curl.set_lowspeedlimit c 1;
-        Curl.set_lowspeedtime c 60) () in
-    Hashtbl.add clients region c; c
+        Curl.set_lowspeedtime c 60;
+        (* otherwise curl waits for the body that a HEAD announces *)
+        if meth = Ezcurl.HEAD then Curl.set_nobody c true) () in
+    Hashtbl.add clients (region, meth, ranged) c; c
 
-(* the one request helper for put, get and list *)
-let request ~protocol ~host ~port ~user ~password ~meth ?content path =
+(* the one request helper *)
+let request ~protocol ~host ~port ~user ~password ~meth ?content ?range path =
   let url = Printf.sprintf "%s://%s:%s%s" protocol host port path in
   let config = Ezcurl.Config.default |>
                Ezcurl.Config.verbose false |> (* DEBUG: set verbose to true *)
                Ezcurl.Config.username user |>
                Ezcurl.Config.password password in
-  match Ezcurl.http ~config ~client:(client_for host) ~headers:[] ~url ~meth ?content () with
+  let client = client_for ~meth ~ranged:(range <> None) host in
+  match Ezcurl.http ~config ~client ~headers:[] ~url ~meth ?content ?range () with
   | Ok resp -> Ok resp
   | Error (code, msg) ->
     Printf.eprintf "error %d : %s\n" (Curl.int_of_curlCode code) msg;
@@ -73,6 +78,24 @@ let get_object ~protocol ~host ~port ~user ~password ~resource ~file =
       (* only remove what this call created *)
       if not existed then (try Sys.remove file with Sys_error _ -> ());
       local_io_error
+
+(* the status and the size of the object; a missing one is an answer, not an error *)
+let head_object ~protocol ~host ~port ~user ~password ~resource =
+  match request ~protocol ~host ~port ~user ~password ~meth:Ezcurl.HEAD resource with
+  | Error code -> code, 0
+  | Ok resp when not (is_2xx resp.code) -> resp.code, 0
+  | Ok resp ->
+    match List.find_map (fun (k, v) ->
+        if String.lowercase_ascii k = "content-length" then int_of_string_opt v else None) resp.headers with
+    | Some n -> resp.code, n
+    | None -> Printf.eprintf "no size in the answer for %s\n" resource; local_io_error, 0
+
+(* the status, the number of bytes received and their SHA3; nothing is written *)
+let get_range ~protocol ~host ~port ~user ~password ~resource ~offset ~length =
+  let range = Printf.sprintf "%d-%d" offset (offset + length - 1) in
+  match request ~protocol ~host ~port ~user ~password ~meth:Ezcurl.GET ~range resource with
+  | Error code -> code, 0, ""
+  | Ok resp -> resp.code, String.length resp.body, Elykseer_crypto.Sha3_256.string resp.body
 
 (* the text of every <tag>..</tag> in s *)
 let extract_all tag s =

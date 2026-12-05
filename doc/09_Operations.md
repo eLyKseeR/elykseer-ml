@@ -37,7 +37,7 @@ mkdir -p drill/chunks drill/out
 # 1. database from the off-site copy (or unpack the tar archive)
 git clone --no-checkout /secure/lxr-db-YYYY-MM-DD.bundle drill/db
 # 2. chunks from the sinks, for each assembly id (see lxr_relfiles output, column "aid"),
-#    from the sinks recorded in the database
+#    from the sinks recorded in the database (without a record the sinks are asked)
 lxr_distribute -d GET -D drill/db -a "$AID" -i $MYID -x drill/chunks -c sinks.json
 #    chunks distributed without -D: give the same weights as for PUT (e.g. 8 8 for two sinks)
 #    lxr_distribute -d GET -a "$AID" -n $NCHUNKS -i $MYID -x drill/chunks -c sinks.json 8 8
@@ -50,13 +50,39 @@ cmp file1 drill/out/file1 && cmp file2 drill/out/file2
 
 A drill passes if all commands exit with 0 and the files compare equal.
 
+## Assembly ids
+
+Logs and reports show the first 8 characters of an assembly id; `lxr_relfiles` lists them in full.
+`lxr_distribute`, `lxr_audit` and `lxr_chunks` read the id from stdin with `-a -`, which keeps it
+out of the process list:
+
+```
+echo "$AID" | lxr_distribute -a - -d GET -D "$DB" -i $MYID -x chunks -c sinks.json
+```
+
+## Checking the sinks
+
+Run regularly (e.g. weekly), after distributing:
+
+```sh
+lxr_audit -d "$DB" -m /var/lib/lxr/metrics -c sinks.json -i $MYID --sample 0.1 --full 0.01
+```
+
+- every recorded copy is asked for its size; `--sample` and `--full` set the fractions that are also read, by one 16 KiB segment or in full. Reading from a remote sink may cost money
+- the results are kept in the repository `-m`. It is not needed for a restore: no backup of it is needed, and it may be deleted
+- a copy listed as `missing`, `wrong-size` or `corrupt`: distribute the chunk again from another copy (`lxr_distribute -d GET -D`, then `-d PUT -D`); delete a `corrupt` or `wrong-size` copy in a filesystem sink first
+- `AT RISK` means a chunk has no healthy copy left: the files of that assembly cannot be restored from the sinks
+- copies recorded without hashes (found by `GET` without a record) are only checked for their size
+
 ## Exit codes
 
 | tool | 0 | 1 | 2 |
 |---|---|---|---|
 | `lxr_backup` | all files backed up | a file could not be read or backed up, or a block refers to an assembly without key | usage error |
 | `lxr_restore` | all files restored (or verified) completely | a file has no meta data, already exists, escapes `-o`, could not be restored completely (it is removed), or fails `--verify` | usage error, no database |
-| `lxr_distribute` | all chunks copied or already present | a chunk could not be copied, no configured sink holds it, or the record (`-D`) is missing, damaged or could not be written | usage error, invalid sink configuration, `-n` missing without `-D`, `-D` without database or without a key for the assembly |
+| `lxr_distribute` | all chunks copied or already present | a chunk could not be copied, no configured sink holds it, or the record (`-D`) is damaged, could not be written, or is missing and no sink has a chunk | usage error, invalid sink configuration, `-n` missing without `-D`, `-D` without database or without a key for the assembly |
+| `lxr_audit` | every recorded copy is healthy | a copy is missing, damaged or unreachable, nothing is recorded, or a record or the results cannot be read or written | usage error, invalid sink configuration, no database |
+| `lxr_probe` | all probes `ok` | another result | usage error, invalid sink configuration or request |
 
 ## Failure modes
 

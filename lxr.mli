@@ -52,6 +52,13 @@ module type EqLtLe =
   type t
  end
 
+module type TotalLeBool' =
+ sig
+  type t
+
+  val leb : t -> t -> bool
+ end
+
 module MakeOrderTac :
  functor (O:EqLtLe) ->
  functor (P:sig
@@ -190,6 +197,10 @@ val seq : nat -> nat -> nat list
 val repeat : 'a1 -> nat -> 'a1 list
 
 val nth : nat -> 'a1 list -> 'a1 -> 'a1
+
+val firstn : nat -> 'a1 list -> 'a1 list
+
+val skipn : nat -> 'a1 list -> 'a1 list
 
 val removelast : 'a1 list -> 'a1 list
 
@@ -588,6 +599,8 @@ module Assembly :
   type aid_t = string
 
   val mkaid : Configuration.configuration -> aid_t
+
+  val short_aid : aid_t -> string
 
   type snapshot_t = positive
 
@@ -1344,6 +1357,23 @@ module Make :
   val equal : ('a1 -> 'a1 -> bool) -> 'a1 t -> 'a1 t -> bool
  end
 
+module Sort :
+ functor (X:TotalLeBool') ->
+ sig
+  val merge : X.t list -> X.t list -> X.t list
+
+  val merge_list_to_stack :
+    X.t list option list -> X.t list -> X.t list option list
+
+  val merge_stack : X.t list option list -> X.t list
+
+  val iter_merge : X.t list option list -> X.t list -> X.t list
+
+  val sort : X.t list -> X.t list
+
+  val flatten_stack : X.t list option list -> X.t list
+ end
+
 module Distribution :
  sig
   module SMap :
@@ -1511,6 +1541,15 @@ module Distribution :
 
   val is_ok : copy_result -> bool
 
+  type 'a lookup =
+  | Found of 'a
+  | Missing
+  | Unreachable of z
+
+  val lookup_rect : ('a1 -> 'a2) -> 'a2 -> (z -> 'a2) -> 'a1 lookup -> 'a2
+
+  val lookup_rec : ('a1 -> 'a2) -> 'a2 -> (z -> 'a2) -> 'a1 lookup -> 'a2
+
   type direction =
   | PUT
   | GET
@@ -1563,6 +1602,10 @@ module Distribution :
     val get : coq_K -> coq_Sink -> coq_Sink * copy_result
 
     val list_n : n -> coq_Sink -> coq_Sink * coq_K list
+
+    val size : coq_K -> coq_Sink -> coq_Sink * n lookup
+
+    val hash_range : coq_K -> n -> n -> coq_Sink -> coq_Sink * string lookup
    end
 
   val no_sink_dir : z
@@ -1577,6 +1620,10 @@ module Distribution :
 
   val remove_failed : z
 
+  val read_failed : z
+
+  val no_result : z
+
   val local_path : ('a1, 'a2) sink -> string -> string
 
   val is_chunk_file : Filesystem.path -> bool
@@ -1584,6 +1631,10 @@ module Distribution :
   val clear_partial : Filesystem.path -> bool
 
   val ensure_parent : Filesystem.path -> bool
+
+  val close_with : Cstdio.fptr -> string lookup -> string lookup
+
+  val hash_file_range : string -> n -> n -> string lookup
 
   val sample : (n -> n) -> nat -> 'a1 list -> 'a1 list
 
@@ -1622,6 +1673,10 @@ module Distribution :
     val list_keys : coq_Sink -> coq_K list
 
     val list_n : n -> coq_Sink -> coq_Sink * coq_K list
+
+    val size : coq_K -> coq_Sink -> coq_Sink * n lookup
+
+    val hash_range : coq_K -> n -> n -> coq_Sink -> coq_Sink * string lookup
    end
 
   type s3sink = { s3protocol : string; s3host : string; s3port : string;
@@ -1649,7 +1704,14 @@ module Distribution :
 
   val s3_list_objects : s3sink -> s3credentials -> string -> string list
 
+  val s3_head_object : s3sink -> s3credentials -> string -> z * n
+
+  val s3_get_range :
+    s3sink -> s3credentials -> string -> n -> n -> z * (n * string)
+
   val s3_result : z -> copy_result
+
+  val s3_lookup : z -> 'a1 -> 'a1 lookup
 
   val s3_default_retry : retrypolicy
 
@@ -1672,6 +1734,10 @@ module Distribution :
     val get : coq_K -> coq_Sink -> coq_Sink * copy_result
 
     val list_n : n -> coq_Sink -> coq_Sink * coq_K list
+
+    val size : coq_K -> coq_Sink -> coq_Sink * n lookup
+
+    val hash_range : coq_K -> n -> n -> coq_Sink -> coq_Sink * string lookup
    end
 
   type sink_type =
@@ -1707,6 +1773,20 @@ module Distribution :
 
   val unheld :
     ('a1 -> string) -> 'a1 list -> (string * string list) list -> string list
+
+  val is_chunk_answer : n lookup -> bool
+
+  val answered : n lookup -> bool
+
+  val ask :
+    ('a1 -> string -> n lookup) -> 'a1 list -> string list ->
+    (string * ('a1 * n lookup) list) list
+
+  val holders :
+    ('a1 -> string) -> (string * ('a1 * n lookup) list) list ->
+    (string * string list) list
+
+  val all_answered : (string * ('a1 * n lookup) list) list -> bool
 
   val delay : retrypolicy -> nat -> n
 
@@ -1800,10 +1880,123 @@ module Distribution :
     direction -> (sink_type * string list) list -> (sink_type, string) final
     list
 
+  val sink_size : sink_type -> string -> n lookup
+
+  val sink_hash_range : sink_type -> string -> n -> n -> string lookup
+
   val restore_ok : string list -> ('a1, string) final list -> bool
 
   val run_ok :
     direction -> string list -> (sink_type, string) final list -> bool
+
+  val segment_size : n
+
+  val segments : n
+
+  type probe_mode =
+  | ProbeExists
+  | ProbeRange of n * string
+  | ProbeFull of string
+
+  val probe_mode_rect :
+    'a1 -> (n -> string -> 'a1) -> (string -> 'a1) -> probe_mode -> 'a1
+
+  val probe_mode_rec :
+    'a1 -> (n -> string -> 'a1) -> (string -> 'a1) -> probe_mode -> 'a1
+
+  type probe_result =
+  | Healthy
+  | Lost
+  | WrongSize
+  | Damaged
+  | NoAnswer of z
+
+  val probe_result_rect :
+    'a1 -> 'a1 -> 'a1 -> 'a1 -> (z -> 'a1) -> probe_result -> 'a1
+
+  val probe_result_rec :
+    'a1 -> 'a1 -> 'a1 -> 'a1 -> (z -> 'a1) -> probe_result -> 'a1
+
+  val probe_data : probe_mode -> ((n * n) * string) option
+
+  val probe :
+    n lookup -> (n -> n -> string lookup) -> probe_mode -> probe_result
+
+  val probe_bytes : probe_mode -> probe_result -> n
+
+  val remember : probe_result -> probe_result -> probe_result
+
+  val is_healthy : probe_result -> bool
+
+  val at_risk : (string * probe_result list) list -> string list
+
+  type candidate = { c_id : n; c_hashed : bool; c_damaged : bool;
+                     c_sampled : n; c_full : n; c_lot : n }
+
+  val c_id : candidate -> n
+
+  val c_hashed : candidate -> bool
+
+  val c_damaged : candidate -> bool
+
+  val c_sampled : candidate -> n
+
+  val c_full : candidate -> n
+
+  val c_lot : candidate -> n
+
+  type depth =
+  | ByExists
+  | ByRange
+  | ByFull
+
+  val depth_rect : 'a1 -> 'a1 -> 'a1 -> depth -> 'a1
+
+  val depth_rec : 'a1 -> 'a1 -> 'a1 -> depth -> 'a1
+
+  module KeyOrder :
+   sig
+    type t = n * candidate
+
+    val leb : t -> t -> bool
+   end
+
+  module KeySort :
+   sig
+    val merge :
+      (n * candidate) list -> (n * candidate) list -> (n * candidate) list
+
+    val merge_list_to_stack :
+      (n * candidate) list option list -> (n * candidate) list ->
+      (n * candidate) list option list
+
+    val merge_stack : (n * candidate) list option list -> (n * candidate) list
+
+    val iter_merge :
+      (n * candidate) list option list -> (n * candidate) list ->
+      (n * candidate) list
+
+    val sort : (n * candidate) list -> (n * candidate) list
+
+    val flatten_stack :
+      (n * candidate) list option list -> (n * candidate) list
+   end
+
+  val by_key : (candidate -> n) -> candidate list -> candidate list
+
+  val quota : n -> n -> nat
+
+  val first_by :
+    (candidate -> n) -> nat -> candidate list -> candidate list * candidate
+    list
+
+  val pick_some :
+    (candidate -> n) -> nat -> candidate list -> candidate list * candidate
+    list
+
+  val select : n -> n -> candidate list -> (candidate * depth) list
+
+  val segment_of : candidate -> n
  end
 
 module Processor :

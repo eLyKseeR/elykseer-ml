@@ -5,6 +5,7 @@
 From Stdlib Require Import Program.
 From Stdlib Require Import ZArith NArith PArith.
 From Stdlib Require Import NArith.BinNat Lists.List Sorting.Permutation Strings.String Structures.OrderedTypeEx FSets.FMapList Lia.
+From Stdlib Require Import Sorting.Mergesort Structures.Orders.
 
 From LXR Require Import Cstdio Assembly Configuration Filesystem Nchunks Utilities.
 
@@ -41,6 +42,8 @@ Module Export Distribution.
   - plan: which chunk goes to which sink (pure, proved)
   - schedule: tries every planned chunk, retries transient failures with exponential
     backoff (pure, parameterised over the copy function and the clock, proved)
+  - probe: what a sink still holds of a chunk, and which copies of a record to check
+    how deeply (pure, proved); run by lxr_probe and lxr_audit
 *)
 
 (* the configuration json
@@ -100,6 +103,15 @@ Inductive copy_result : Type :=
 Definition is_ok (r : copy_result) : bool :=
     match r with Copied | Present => true | _ => false end.
 
+(* what a sink answers about a chunk *)
+Inductive lookup (A : Type) : Type :=
+    | Found (a : A)
+    | Missing
+    | Unreachable (code : Z).   (* no answer: nothing is known about the chunk *)
+Arguments Found {A}.
+Arguments Missing {A}.
+Arguments Unreachable {A}.
+
 Inductive direction : Type := PUT | GET.
 
 Record retrypolicy : Type :=
@@ -143,6 +155,11 @@ Module Type SINK.
     Parameter get : K -> Sink -> (Sink * copy_result).
     (* up to n randomly chosen chunks held by the sink *)
     Parameter list_n : N -> Sink -> (Sink * list K).
+    (* the size of the chunk on the sink; nothing is transferred *)
+    Parameter size : K -> Sink -> (Sink * lookup N).
+    (* the SHA3 of exactly length bytes of the chunk on the sink, from offset on;
+       no local file is written *)
+    Parameter hash_range : K -> N (* offset *) -> N (* length *) -> Sink -> (Sink * lookup string).
 End SINK.
 
 (* local failure codes; below the negated curl error codes (-1 .. -99) that S3 returns *)
@@ -152,6 +169,9 @@ Definition wrong_size : Z := (-1003)%Z.
 Definition mkdir_failed : Z := (-1004)%Z.
 Definition no_source : Z := (-1005)%Z.
 Definition remove_failed : Z := (-1006)%Z.
+(* -1007 is used by elykseer-base/s3access.ml *)
+Definition read_failed : Z := (-1008)%Z.
+Definition no_result : Z := (-1009)%Z.     (* a probe that did not report *)
 
 (* note on the theorems per sink: file_exists, file_size, .. are pure functions here, so
    they state which checks guard a result, not how the disk changed between two calls *)
@@ -170,6 +190,31 @@ Definition clear_partial (p : Filesystem.path) : bool :=
 Definition ensure_parent (p : Filesystem.path) : bool :=
     let dir := Filesystem.Path.parent p in
     Filesystem.Path.is_directory dir || Filesystem.create_directories dir.
+
+(* closes the file and keeps the answer; a failed close is no answer *)
+Definition close_with (f : Cstdio.fptr) (r : lookup string) : lookup string :=
+    match Cstdio.fclose f with
+    | Some _ => r
+    | None => Unreachable read_failed
+    end.
+
+(* the SHA3 of exactly len bytes of a file; a short read is no answer *)
+Definition hash_file_range (p : string) (offset len : N) : lookup string :=
+    match Cstdio.fopen p Cstdio.read_mode with
+    | None => Unreachable read_failed
+    | Some f =>
+        match Cstdio.fseek f offset with
+        | None => close_with f (Unreachable read_failed)
+        | Some f' =>
+            match Cstdio.fread f' len with
+            | None => close_with f (Unreachable read_failed)
+            | Some (n, b) =>
+                close_with f (if N.eqb n len
+                              then Found (BufferEncrypted.calc_checksum (BufferEncrypted.from_buffer b))
+                              else Unreachable read_failed)
+            end
+        end
+    end.
 
 (* picks up to n elements of ls; rand i gives the i-th random number *)
 Fixpoint sample {A : Set} (rand : N -> N) (n : nat) (ls : list A) : list A :=
@@ -283,6 +328,23 @@ Module FSSink <: SINK.
     Definition list_n (n : N) (s : Sink) : (Sink * list K) :=
         (s, sample Utilities.rnd (N.to_nat n) (list_keys s)).
 
+    (* a missing sink directory says nothing about the chunk.
+       shortcut: a chunk below a directory that cannot be read counts as Missing, as
+       <filesystem> reports it; tell them apart once the bindings return the error *)
+    Definition size (k : K) (s : Sink) : (Sink * lookup N) :=
+        let base := Filesystem.Path.from_string s.(connection).(fsbasepath) in
+        let p := Filesystem.Path.from_string (sink_path s k) in
+        (s, if negb (Filesystem.Path.is_directory base) then Unreachable no_sink_dir
+            else if Filesystem.Path.is_regular_file p then Found (Filesystem.Path.file_size p)
+            else Missing).
+
+    Definition hash_range (k : K) (offset len : N) (s : Sink) : (Sink * lookup string) :=
+        let base := Filesystem.Path.from_string s.(connection).(fsbasepath) in
+        let p := Filesystem.Path.from_string (sink_path s k) in
+        (s, if negb (Filesystem.Path.is_directory base) then Unreachable no_sink_dir
+            else if Filesystem.Path.is_regular_file p then hash_file_range (sink_path s k) offset len
+            else Missing).
+
     Theorem put_copied_is_chunk : forall k s,
         snd (put k s) = Copied -> is_chunk_file (Filesystem.Path.from_string (local_path s k)) = true.
     Proof.
@@ -346,12 +408,21 @@ Axiom s3_put_object : s3sink -> s3credentials -> string (* resource *) -> string
 Axiom s3_get_object : s3sink -> s3credentials -> string (* resource *) -> string (* local file *) -> Z.
 (* the object names below the prefix *)
 Axiom s3_list_objects : s3sink -> s3credentials -> string (* prefix *) -> list string.
+(* HEAD: the status and the size of the object *)
+Axiom s3_head_object : s3sink -> s3credentials -> string (* resource *) -> Z * N.
+(* GET with a Range header: the status, the number of bytes received and their SHA3 *)
+Axiom s3_get_range : s3sink -> s3credentials -> string (* resource *) -> N (* offset *) -> N (* length *) -> Z * (N * string).
 
 (* curl errors, 5xx, 429 and 408 are transient; other codes outside 2xx are permanent *)
 Definition s3_result (code : Z) : copy_result :=
     if (200 <=? code)%Z && (code <? 300)%Z then Copied
     else if (code <? 0)%Z || (500 <=? code)%Z || (code =? 429)%Z || (code =? 408)%Z then Retry code
     else Failed code.
+
+Definition s3_lookup {A : Type} (code : Z) (a : A) : lookup A :=
+    if (200 <=? code)%Z && (code <? 300)%Z then Found a
+    else if (code =? 404)%Z then Missing
+    else Unreachable code.
 
 Definition s3_default_retry : retrypolicy :=
     {| max_attempts := 5; base_delay_ms := 500; max_delay_ms := 30000; deadline_ms := 600000 |}.
@@ -416,6 +487,18 @@ Module S3Sink <: SINK.
 
     Definition list_n (n : N) (s : Sink) : (Sink * list K) :=
         (s, sample Utilities.rnd (N.to_nat n) (s3_list_objects s.(connection) s.(creds) s.(connection).(s3prefix))).
+
+    Definition size (k : K) (s : Sink) : (Sink * lookup N) :=
+        let '(code, n) := s3_head_object s.(connection) s.(creds) (resource s k) in
+        (s, s3_lookup code n).
+
+    (* a server that ignores the range, or a short answer, does not give len bytes *)
+    Definition hash_range (k : K) (offset len : N) (s : Sink) : (Sink * lookup string) :=
+        let '(code, (n, h)) := s3_get_range s.(connection) s.(creds) (resource s k) offset len in
+        (s, match s3_lookup code h with
+            | Found h' => if N.eqb n len then Found h' else Unreachable read_failed
+            | r => r
+            end).
 
     Theorem put_copied_is_chunk : forall k s,
         snd (put k s) = Copied -> is_chunk_file (Filesystem.Path.from_string (local_path s k)) = true.
@@ -676,6 +759,44 @@ Proof.
       + apply in_map_iff. exists (k, ns); split; auto. apply filter_In; auto.
     - exfalso; apply Hu. unfold unheld. apply in_map_iff. exists (k, ns); split; auto.
       apply filter_In; split; auto. rewrite E; reflexivity.
+Qed.
+
+(** ** Discovery: without a record, ask the sinks *)
+
+Definition is_chunk_answer (a : lookup N) : bool :=
+    match a with Found n => N.eqb n chunk_size | _ => false end.
+
+Definition answered (a : lookup N) : bool :=
+    match a with Unreachable _ => false | _ => true end.
+
+(* every sink is asked for every key, once *)
+Definition ask (size : Snk -> string -> lookup N) (sinks : list Snk) (ks : list string)
+    : list (string * list (Snk * lookup N)) :=
+    List.map (fun k => (k, List.map (fun s => (s, size s k)) sinks)) ks.
+
+(* the entries for plan_get: the sinks that answered with a chunk of the right size *)
+Definition holders (a : list (string * list (Snk * lookup N))) : list (string * list string) :=
+    List.map (fun e => (fst e, List.map (fun sa => sname (fst sa))
+                                        (List.filter (fun sa => is_chunk_answer (snd sa)) (snd e)))) a.
+
+(* only then is the discovery complete enough to be recorded *)
+Definition all_answered (a : list (string * list (Snk * lookup N))) : bool :=
+    List.forallb (fun e => List.forallb (fun sa => answered (snd sa)) (snd e)) a.
+
+(* a discovered holder answered that it has a chunk of the right size *)
+Theorem holders_have_chunk : forall size sinks ks k ns n,
+    List.In (k, ns) (holders (ask size sinks ks)) -> List.In n ns ->
+    List.In k ks /\ exists s, List.In s sinks /\ sname s = n /\ size s k = Found chunk_size.
+Proof.
+    intros size sinks ks k ns n H Hn. unfold holders, ask in H.
+    rewrite map_map in H. apply in_map_iff in H. destruct H as [k' [E Hk]].
+    simpl in E. injection E as -> <-. split; auto.
+    apply in_map_iff in Hn. destruct Hn as [[s a] [E Hf]]. simpl in E.
+    apply filter_In in Hf. destruct Hf as [Hf Ha]. simpl in Ha.
+    apply in_map_iff in Hf. destruct Hf as [s' [E' Hs]]. injection E' as -> <-.
+    exists s; repeat split; auto.
+    unfold is_chunk_answer in Ha. destruct (size s k); try discriminate.
+    apply N.eqb_eq in Ha. subst; auto.
 Qed.
 
 End Recorded.
@@ -1036,6 +1157,18 @@ Proof.
     intros Hin Hok. destruct (ok_was_copied _ _ _ _ _ _ _ _ _ _ _ _ _ E Hin Hok) as [st0 Hc]. exact Hc.
 Qed.
 
+Definition sink_size (s : sink_type) (k : string) : lookup N :=
+    match s with
+    | S3 x => snd (S3Sink.size k x)
+    | FS x => snd (FSSink.size k x)
+    end.
+
+Definition sink_hash_range (s : sink_type) (k : string) (offset len : N) : lookup string :=
+    match s with
+    | S3 x => snd (S3Sink.hash_range k offset len x)
+    | FS x => snd (FSSink.hash_range k offset len x)
+    end.
+
 (* a restore needs every chunk from one sink only: the other sinks that hold it may fail *)
 Definition restore_ok {Snk : Type} (ks : list string) (fs : list (final Snk string)) : bool :=
     List.forallb (fun k => List.existsb (fun f => String.eqb f.(f_key) k && is_ok f.(f_result)) fs) ks.
@@ -1056,5 +1189,311 @@ Definition run_ok (d : direction) (ks : list string) (fs : list (final sink_type
     | PUT => distribution_ok sink_type string fs
     | GET => restore_ok ks fs
     end.
+
+(** * Probe: what does a sink still hold of a chunk? *)
+
+Section Probe.
+Open Scope N_scope.
+
+(* the record of a chunk holds a hash for each of its segments *)
+Definition segment_size : N := 16384.
+Definition segments : N := 16.
+
+Lemma segments_cover : segments * segment_size = chunk_size.
+Proof. reflexivity. Qed.
+
+Inductive probe_mode : Type :=
+    | ProbeExists                               (* the size only: nothing is downloaded *)
+    | ProbeRange (segment : N) (sha3 : string)  (* one segment against its hash *)
+    | ProbeFull (sha3 : string).                (* the whole chunk against its hash *)
+
+Inductive probe_result : Type :=
+    | Healthy
+    | Lost
+    | WrongSize
+    | Damaged
+    | NoAnswer (code : Z).
+
+(* the data a mode reads: offset, length, expected hash *)
+Definition probe_data (m : probe_mode) : option (N * N * string) :=
+    match m with
+    | ProbeExists => None
+    | ProbeRange i h => Some (i * segment_size, segment_size, h)
+    | ProbeFull h => Some (0, chunk_size, h)
+    end.
+
+(* size is the answer of the sink, hash reads from it; data is only read from a
+   chunk of the right size *)
+Definition probe (size : lookup N) (hash : N -> N -> lookup string) (m : probe_mode) : probe_result :=
+    match size with
+    | Missing => Lost
+    | Unreachable c => NoAnswer c
+    | Found n =>
+        if negb (N.eqb n chunk_size) then WrongSize else
+        match probe_data m with
+        | None => Healthy
+        | Some (offset, len, expected) =>
+            match hash offset len with
+            | Missing => Lost
+            | Unreachable c => NoAnswer c
+            | Found h => if String.eqb h expected then Healthy else Damaged
+            end
+        end
+    end.
+
+(* the bytes downloaded by a probe that compared data *)
+Definition probe_bytes (m : probe_mode) (r : probe_result) : N :=
+    match r, probe_data m with
+    | (Healthy | Damaged), Some (_, len, _) => len
+    | _, _ => 0
+    end.
+
+(* a healthy copy has the right size and, if the mode reads data, the expected hash *)
+Theorem probe_healthy : forall size hash m,
+    probe size hash m = Healthy ->
+    size = Found chunk_size
+    /\ forall offset len expected, probe_data m = Some (offset, len, expected) -> hash offset len = Found expected.
+Proof.
+    intros size hash m; unfold probe. destruct size as [n| |c]; try discriminate.
+    destruct (N.eqb n chunk_size) eqn:E; simpl; [|discriminate].
+    apply N.eqb_eq in E; subst n. intro H; split; auto.
+    intros offset len expected Hd. rewrite Hd in H.
+    destruct (hash offset len) as [h| |c]; try discriminate.
+    destruct (String.eqb h expected) eqn:Eh; [|discriminate].
+    apply String.eqb_eq in Eh; subst; auto.
+Qed.
+
+(* Damaged is only said about data that was read and differs *)
+Theorem probe_damaged : forall size hash m,
+    probe size hash m = Damaged ->
+    exists offset len expected h,
+        probe_data m = Some (offset, len, expected) /\ hash offset len = Found h /\ h <> expected.
+Proof.
+    intros size hash m; unfold probe. destruct size as [n| |c]; try discriminate.
+    destruct (N.eqb n chunk_size); simpl; [|discriminate].
+    destruct (probe_data m) as [[[offset len] expected]|]; [|discriminate].
+    destruct (hash offset len) as [h| |c] eqn:Eh; try discriminate.
+    destruct (String.eqb h expected) eqn:E; [discriminate|].
+    intros _. exists offset, len, expected, h. repeat split; auto. apply String.eqb_neq; auto.
+Qed.
+
+(* a probe that gets no answer says nothing else *)
+Theorem probe_no_answer : forall c hash m, probe (Unreachable c) hash m = NoAnswer c.
+Proof. reflexivity. Qed.
+
+(* what is remembered of a copy: a damaged one stays so until a probe gets an answer *)
+Definition remember (old new : probe_result) : probe_result :=
+    match old, new with
+    | Damaged, NoAnswer _ => Damaged
+    | _, _ => new
+    end.
+
+Definition is_healthy (r : probe_result) : bool :=
+    match r with Healthy => true | _ => false end.
+
+(* the chunks without a healthy copy; an entry is a chunk key with the results of its copies *)
+Definition at_risk (cs : list (string * list probe_result)) : list string :=
+    List.map fst (List.filter (fun e => negb (List.existsb is_healthy (snd e))) cs).
+
+Theorem not_at_risk_healthy : forall cs k rs,
+    List.In (k, rs) cs -> ~ List.In k (at_risk cs) -> List.In Healthy rs.
+Proof.
+    intros cs k rs He Hn. destruct (List.existsb is_healthy rs) eqn:E.
+    - apply existsb_exists in E. destruct E as [r [Hr Hh]]. destruct r; try discriminate; auto.
+    - exfalso; apply Hn. unfold at_risk. apply in_map_iff. exists (k, rs); split; auto.
+      apply filter_In; split; auto. simpl. rewrite E; reflexivity.
+Qed.
+
+Theorem at_risk_not_healthy : forall cs k,
+    List.In k (at_risk cs) -> exists rs, List.In (k, rs) cs /\ ~ List.In Healthy rs.
+Proof.
+    intros cs k H. unfold at_risk in H. apply in_map_iff in H. destruct H as [[k' rs] [E H]].
+    simpl in E; subst k'. apply filter_In in H. destruct H as [H Hn]. simpl in Hn.
+    exists rs; split; auto. intro Hh.
+    assert (E : List.existsb is_healthy rs = true) by (apply existsb_exists; exists Healthy; auto).
+    rewrite E in Hn; discriminate.
+Qed.
+
+End Probe.
+
+(** * Selection: which copies to check how deeply *)
+
+Record candidate : Type :=
+    mkcandidate {
+        c_id : N;           (* tells the copies apart *)
+        c_hashed : bool;    (* the record holds its hashes: data can be checked *)
+        c_damaged : bool;   (* remembered as damaged *)
+        c_sampled : N;      (* when data of it was last read; 0: never *)
+        c_full : N;         (* when it was last read in full; 0: never *)
+        c_lot : N           (* a random number *)
+    }.
+
+Inductive depth : Type := ByExists | ByRange | ByFull.
+
+Module KeyOrder <: Orders.TotalLeBool.
+    Definition t : Type := (N * candidate)%type.
+    Definition leb (x y : t) : bool := N.leb (fst x) (fst y).
+    Theorem leb_total : forall x y, leb x y = true \/ leb y x = true.
+    Proof. intros x y; unfold leb; rewrite !N.leb_le; lia. Qed.
+End KeyOrder.
+Module KeySort := Mergesort.Sort KeyOrder.
+
+Section Select.
+Open Scope list_scope.
+
+Definition by_key (key : candidate -> N) (cs : list candidate) : list candidate :=
+    List.map snd (KeySort.sort (List.map (fun c => (key c, c)) cs)).
+
+(* ppm millionths of n, rounded up: a fraction above 0 checks at least one *)
+Definition quota (ppm n : N) : nat := N.to_nat (N.min n ((ppm * n + 999999) / 1000000)).
+
+(* the first k by key, and the others *)
+Definition first_by (key : candidate -> N) (k : nat) (cs : list candidate)
+    : list candidate * list candidate :=
+    let s := by_key key cs in (List.firstn k s, List.skipn k s).
+
+(* the k read longest ago, and a tenth as many drawn from the others; and the rest *)
+Definition pick_some (age : candidate -> N) (k : nat) (cs : list candidate)
+    : list candidate * list candidate :=
+    let '(old, r) := first_by age k cs in
+    let '(drawn, others) := first_by c_lot (quota 100000 (N.of_nat k)) r in
+    (old ++ drawn, others).
+
+(* full_ppm and range_ppm: the fractions of the copies to read in full and by one
+   segment. Damaged copies are always read in full, the others are only checked
+   for their size *)
+Definition select (full_ppm range_ppm : N) (cs : list candidate) : list (candidate * depth) :=
+    let hashed := List.filter c_hashed cs in
+    let n := N.of_nat (List.length hashed) in
+    let '(f, r) := pick_some c_full (quota full_ppm n) (List.filter (fun c => negb (c_damaged c)) hashed) in
+    let '(g, s) := pick_some c_sampled (quota range_ppm n) r in
+    List.map (fun c => (c, ByFull)) (List.filter c_damaged hashed ++ f)
+    ++ List.map (fun c => (c, ByRange)) g
+    ++ List.map (fun c => (c, ByExists)) (s ++ List.filter (fun c => negb (c_hashed c)) cs).
+
+(* the segment a ByRange check reads *)
+Definition segment_of (c : candidate) : N := N.modulo c.(c_lot) segments.
+
+Theorem segment_of_bounded : forall c, (segment_of c < segments)%N.
+Proof. intro c; unfold segment_of; apply N.mod_lt; discriminate. Qed.
+
+Lemma by_key_perm : forall key cs, Permutation (by_key key cs) cs.
+Proof.
+    intros key cs. unfold by_key.
+    apply Permutation_trans with (List.map snd (List.map (fun c => (key c, c)) cs)).
+    - apply Permutation_map, Permutation_sym, KeySort.Permuted_sort.
+    - rewrite map_map. simpl. rewrite map_id. apply Permutation_refl.
+Qed.
+
+Lemma first_by_perm : forall key k cs a b, first_by key k cs = (a, b) -> Permutation (a ++ b) cs.
+Proof.
+    unfold first_by. intros key k cs a b H. injection H as <- <-.
+    rewrite firstn_skipn. apply by_key_perm.
+Qed.
+
+Lemma pick_some_perm : forall age k cs a b, pick_some age k cs = (a, b) -> Permutation (a ++ b) cs.
+Proof.
+    unfold pick_some. intros age k cs a b.
+    destruct (first_by age k cs) as [old r] eqn:E1.
+    destruct (first_by c_lot _ r) as [drawn others] eqn:E2.
+    intro H; injection H as <- <-.
+    apply first_by_perm in E1. apply first_by_perm in E2.
+    rewrite <- app_assoc. eapply perm_trans; [|exact E1]. apply Permutation_app_head, E2.
+Qed.
+
+Lemma filter_split_perm : forall (f : candidate -> bool) cs,
+    Permutation (List.filter f cs ++ List.filter (fun c => negb (f c)) cs) cs.
+Proof.
+    intros f cs; induction cs as [|c cs IH]; simpl; auto.
+    destruct (f c); simpl; [apply perm_skip, IH|].
+    eapply perm_trans; [apply Permutation_sym, Permutation_middle | apply perm_skip, IH].
+Qed.
+
+Lemma map_tag : forall (d : depth) cs, List.map fst (List.map (fun c : candidate => (c, d)) cs) = cs.
+Proof. intros d cs; rewrite map_map; apply map_id. Qed.
+
+(* every copy is checked, once *)
+Theorem select_each_once : forall fp rp cs, Permutation (List.map fst (select fp rp cs)) cs.
+Proof.
+    intros fp rp cs. unfold select.
+    set (hashed := List.filter c_hashed cs).
+    destruct (pick_some c_full _ _) as [f r] eqn:E1.
+    destruct (pick_some c_sampled _ r) as [g s] eqn:E2.
+    rewrite !map_app, !map_tag.
+    apply pick_some_perm in E1. apply pick_some_perm in E2.
+    eapply perm_trans; [|apply (filter_split_perm c_hashed cs)]. fold hashed.
+    rewrite <- !app_assoc.
+    eapply perm_trans; [|apply Permutation_app_tail, (filter_split_perm c_damaged hashed)].
+    rewrite <- !app_assoc. apply Permutation_app_head.
+    eapply perm_trans; [|apply Permutation_app_tail, E1].
+    rewrite <- !app_assoc. apply Permutation_app_head.
+    rewrite app_assoc. apply Permutation_app_tail, E2.
+Qed.
+
+Lemma in_tag : forall (d d' : depth) c cs,
+    List.In (c, d') (List.map (fun c : candidate => (c, d)) cs) -> d' = d /\ List.In c cs.
+Proof.
+    intros d d' c cs H. apply in_map_iff in H. destruct H as [x [E H]]. injection E as -> ->; auto.
+Qed.
+
+(* data is only read of copies whose hashes are recorded *)
+Theorem select_reads_hashed : forall fp rp cs c d,
+    List.In (c, d) (select fp rp cs) -> d <> ByExists -> c_hashed c = true.
+Proof.
+    intros fp rp cs c d. unfold select.
+    set (hashed := List.filter c_hashed cs).
+    destruct (pick_some c_full _ _) as [f r] eqn:E1.
+    destruct (pick_some c_sampled _ r) as [g s] eqn:E2.
+    apply pick_some_perm in E1. apply pick_some_perm in E2.
+    assert (Hh : forall x, List.In x hashed -> c_hashed x = true)
+      by (intros x Hx; apply filter_In in Hx; apply Hx).
+    assert (Hf : forall x, List.In x (f ++ r) -> c_hashed x = true).
+    { intros x Hx. apply (Permutation_in _ E1) in Hx. apply filter_In in Hx. apply Hh, Hx. }
+    intros H Hd. apply in_app_or in H. destruct H as [H|H].
+    - apply in_tag in H. destruct H as [_ H]. apply in_app_or in H. destruct H as [H|H].
+      + apply filter_In in H. apply Hh, H.
+      + apply Hf, in_or_app; auto.
+    - apply in_app_or in H. destruct H as [H|H].
+      + apply in_tag in H. destruct H as [_ H]. apply Hf, in_or_app; right.
+        eapply Permutation_in; [exact E2 | apply in_or_app; auto].
+      + apply in_tag in H. destruct H; contradiction.
+Qed.
+
+(* a copy remembered as damaged is read in full again *)
+Theorem select_damaged_full : forall fp rp cs c,
+    List.In c cs -> c_hashed c = true -> c_damaged c = true -> List.In (c, ByFull) (select fp rp cs).
+Proof.
+    intros fp rp cs c Hc Hh Hd. unfold select.
+    destruct (pick_some c_full _ _) as [f r]. destruct (pick_some c_sampled _ r) as [g s].
+    apply in_or_app; left. apply in_map_iff. exists c; split; auto.
+    apply in_or_app; left. apply filter_In; split; auto. apply filter_In; auto.
+Qed.
+
+(* the whole fraction reads every copy with hashes in full *)
+Theorem select_all_full : forall rp cs c,
+    List.In c cs -> c_hashed c = true -> List.In (c, ByFull) (select 1000000 rp cs).
+Proof.
+    intros rp cs c Hc Hh.
+    destruct (c_damaged c) eqn:Hd; [apply select_damaged_full; auto|].
+    unfold select. set (hashed := List.filter c_hashed cs).
+    set (good := List.filter (fun c => negb (c_damaged c)) hashed).
+    assert (Hg : List.In c good).
+    { apply filter_In; split; [apply filter_In; auto | rewrite Hd; reflexivity]. }
+    assert (Hle : List.length good <= quota 1000000 (N.of_nat (List.length hashed))).
+    { assert (List.length good <= List.length hashed) by apply filter_length_le.
+      unfold quota.
+      assert (E : ((1000000 * N.of_nat (List.length hashed) + 999999) / 1000000 = N.of_nat (List.length hashed))%N).
+      { rewrite N.mul_comm, N.div_add_l by discriminate. rewrite N.div_small by reflexivity. apply N.add_0_r. }
+      rewrite E, N.min_id, Nat2N.id. assumption. }
+    destruct (pick_some c_full _ good) as [f r] eqn:E1.
+    destruct (pick_some c_sampled _ r) as [g s].
+    apply in_or_app; left. apply in_map_iff. exists c; split; auto. apply in_or_app; right.
+    unfold pick_some, first_by in E1.
+    rewrite firstn_all2 in E1 by (rewrite (Permutation_length (by_key_perm _ _)); exact Hle).
+    injection E1 as <- _.
+    apply in_or_app; left. eapply Permutation_in; [apply Permutation_sym, by_key_perm | exact Hg].
+Qed.
+
+End Select.
 
 End Distribution.

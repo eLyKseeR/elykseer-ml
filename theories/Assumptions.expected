@@ -90,6 +90,24 @@
   (closed under the global context)
 == LXR.Distribution.Distribution.plan_get_covers
   (closed under the global context)
+== LXR.Distribution.Distribution.holders_have_chunk
+  (closed under the global context)
+== LXR.Distribution.Distribution.probe_healthy
+  (closed under the global context)
+== LXR.Distribution.Distribution.probe_damaged
+  (closed under the global context)
+== LXR.Distribution.Distribution.not_at_risk_healthy
+  (closed under the global context)
+== LXR.Distribution.Distribution.at_risk_not_healthy
+  (closed under the global context)
+== LXR.Distribution.Distribution.select_each_once
+  (closed under the global context)
+== LXR.Distribution.Distribution.select_reads_hashed
+  (closed under the global context)
+== LXR.Distribution.Distribution.select_damaged_full
+  (closed under the global context)
+== LXR.Distribution.Distribution.select_all_full
+  (closed under the global context)
 == LXR.DistributionReplicas.DistributionReplicas.copies_exact
   (closed under the global context)
 == LXR.DistributionReplicas.DistributionReplicas.plan_replicas
@@ -374,6 +392,29 @@
   Axioms: Utilities.Utilities.sleep_until
   Axioms: s3_get_object
   Axioms: s3_put_object
+== LXR.Distribution.Distribution.sink_size
+  Axioms: Filesystem.Filesystem.Path.file_size
+  Axioms: Filesystem.Filesystem.Path.from_string
+  Axioms: Filesystem.Filesystem.Path.is_directory
+  Axioms: Filesystem.Filesystem.Path.is_regular_file
+  Axioms: Filesystem.Filesystem.path
+  Axioms: s3_head_object
+== LXR.Distribution.Distribution.sink_hash_range
+  Axioms: Cstdio.Cstdio.BufferEncrypted.calc_checksum
+  Axioms: Cstdio.Cstdio.BufferEncrypted.from_buffer
+  Axioms: Cstdio.Cstdio.cstdio_buffer
+  Axioms: Cstdio.Cstdio.fclose
+  Axioms: Cstdio.Cstdio.fopen
+  Axioms: Cstdio.Cstdio.fptr
+  Axioms: Cstdio.Cstdio.fread
+  Axioms: Cstdio.Cstdio.fseek
+  Axioms: Filesystem.Filesystem.Path.from_string
+  Axioms: Filesystem.Filesystem.Path.is_directory
+  Axioms: Filesystem.Filesystem.Path.is_regular_file
+  Axioms: Filesystem.Filesystem.path
+  Axioms: s3_get_range
+== LXR.Distribution.Distribution.probe
+  (closed under the global context)
 == all assumptions
   Axioms: Conversion.Conversion.i2s
   Axioms: Conversion.Conversion.n2i
@@ -381,6 +422,7 @@
   Axioms: Cstdio.Cstdio.BufferEncrypted.buffer_create
   Axioms: Cstdio.Cstdio.BufferEncrypted.buffer_len
   Axioms: Cstdio.Cstdio.BufferEncrypted.buffer_t
+  Axioms: Cstdio.Cstdio.BufferEncrypted.calc_checksum
   Axioms: Cstdio.Cstdio.BufferEncrypted.copy_sz_pos
   Axioms: Cstdio.Cstdio.BufferEncrypted.from_buffer
   Axioms: Cstdio.Cstdio.BufferEncrypted.to_buffer
@@ -410,6 +452,7 @@
   Axioms: Filesystem.Filesystem.Path.file_size
   Axioms: Filesystem.Filesystem.Path.from_string
   Axioms: Filesystem.Filesystem.Path.is_directory
+  Axioms: Filesystem.Filesystem.Path.is_regular_file
   Axioms: Filesystem.Filesystem.Path.parent
   Axioms: Filesystem.Filesystem.Path.to_string
   Axioms: Filesystem.Filesystem.copy_file
@@ -435,5 +478,7 @@
   Axioms: id_buffer_t_from_full
   Axioms: id_enc_from_buffer_t
   Axioms: s3_get_object
+  Axioms: s3_get_range
+  Axioms: s3_head_object
   Axioms: s3_put_object
   Axioms: sealed_slot

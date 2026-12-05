@@ -178,4 +178,24 @@ lxr_distribute -d PUT -D ${ELYKSEER_db} -x ${ELYKSEER_chunks} -i $MYID -a $AID -
 lxr_distribute -d GET -D ${ELYKSEER_db} -x ${PWD}/chunks.record -i $MYID -a $AID -c sinks-fs.json
 ```
 
-A repeated `PUT` adds copies to the record. The record refers to sinks by their name: do not rename them.
+A repeated `PUT` adds copies to the record. The record refers to sinks by their name: do not rename them. For an assembly without a record, `GET` asks the sinks which chunks they hold.
+
+
+lxr_audit
+=========
+
+Check that the sinks still hold what is recorded: the size of every copy, one 16 KiB segment of a tenth of them, 1 % in full (the defaults). The results are kept in the repository `-m`, which is created if missing:
+
+```sh
+lxr_audit -d ${ELYKSEER_db} -m ${PWD}/metrics -c sinks-fs.json -i $MYID -a $AID
+# read every copy in full
+lxr_audit -d ${ELYKSEER_db} -m ${PWD}/metrics -c sinks-fs.json -i $MYID --full 1
+```
+
+Without `-a` all recorded assemblies are checked. It exits with code 1 if a copy is missing, damaged or unreachable. `lxr_audit` starts `lxr_probe`, which reads requests as JSON lines and can also be used on its own:
+
+```sh
+# a chunk key "ab/cd/<cident>.lxr" of the first sink
+KEY=$(cd sink1 && find . -name '*.lxr' | sed -n '1s|^\./||p')
+echo '{"sink":"sink1","key":"'$KEY'","mode":"exists"}' | lxr_probe -c sinks-fs.json
+```

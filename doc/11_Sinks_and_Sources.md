@@ -2,7 +2,7 @@
 
 # Sinks and sources — plan
 
-Status: **phase 1 (§12) is implemented**, the rest is a proposal. This document plans (1) a record of which sink holds which chunk, (2) checking
+Status: **phases 1 and 2 (§12) are implemented**, the rest is a proposal. This document plans (1) a record of which sink holds which chunk, (2) checking
 that the sinks still hold what they should, and (3) **sourcing** chunks from several places, with
 access latency, transfer speed and cost, so that faster and cheaper sources get priority. It also
 lists further sinks (WebDAV, SFTP, IMAP, NFS, SMB, …).
@@ -111,17 +111,23 @@ Module Type SINK.
 End SINK.
 ```
 
-To add, for probing and discovery (`lookup A` = found a value, missing, or unreachable with a code):
+Added in phase 2, for probing and discovery (`lookup A` = `Found` a value, `Missing`, or
+`Unreachable` with a code):
 
 ```coq
     Parameter size : K -> Sink -> (Sink * lookup N).
-    Parameter get_range : K -> N (* offset *) -> N (* length *) -> Sink -> (Sink * lookup buffer).
+    Parameter hash_range : K -> N (* offset *) -> N (* length *) -> Sink -> (Sink * lookup string).
 ```
 
-| sink | `size` | `get_range` |
+`hash_range` returns the SHA3 of exactly that many bytes, not the bytes: nothing else needs them,
+and no local file is written.
+
+| sink | `size` | `hash_range` |
 |---|---|---|
-| FS | `file_exists`, `file_size` | `fseek`, `fread` (`theories/Cstdio.v`) |
-| S3 | `HEAD` | `GET` with a `Range` header; expects 206 |
+| FS | `is_regular_file`, `file_size`; a missing sink directory is `Unreachable` | `fopen`, `fseek`, `fread` (`theories/Cstdio.v`) |
+| S3 | `HEAD`; 404 is `Missing` | `GET` with a `Range` header; an answer of another length is `Unreachable` |
+
+Limit of the FS sink: a chunk below a directory that cannot be read counts as `Missing`.
 
 ### 3.3 Adding a sink
 
@@ -180,10 +186,10 @@ premise is that the `n` chunk keys are distinct, which rests on SHA3 collision r
 
 Limits:
 
-* Different sink entries need not be different storage, and sink names are not checked for
-  uniqueness.
+* Different sink entries need not be different storage.
 * `FSSink.put` reports `Present` when a file of the right size exists, and `S3Sink.put` always
-  overwrites. A corrupt FS copy of the right size must be deleted before it can be replaced.
+  overwrites. A corrupt FS copy of the right size (`lxr_audit`, §7) must be deleted before it can
+  be replaced.
 
 ### 5.2 The manifest: relation `relchunks`
 
@@ -215,8 +221,8 @@ backup. One entry per assembly; numbers are strings, as in the other relations:
   lists all of them, also those without a copy.
 * A chunk whose hashes differ from the recorded ones keeps its record; `lxr_distribute` reports it
   and exits with 1. A damaged entry is reported, not replaced.
-* A copy reported as `Present` is recorded too: an FS sink only compares the size (§5.1), checking
-  the content is phase 2.
+* A copy reported as `Present` is recorded too: an FS sink only compares the size (§5.1);
+  `lxr_audit` checks the content (§7).
 * The history of the distribution is the git log of the database.
 * The entry only changes when the placement changes. Check results go to `relmetrics` (§6.2), so
   audits do not grow the database that holds the keys.
@@ -224,6 +230,9 @@ backup. One entry per assembly; numbers are strings, as in the other relations:
   anything fetched from a source (problem 3), and the segment hashes allow checking a part of a
   chunk without downloading it (§7).
 * The manifest stays local. The `aid` in it never reaches a sink.
+* Logs and reports show only the first 8 characters of an `aid` (`short_aid`). The databases and the
+  listings of `lxr_relfiles` and `lxr_relkeys` hold it in full. `-a -` reads it from stdin, which
+  keeps it out of the process list.
 * Limit: no writing while `lxr_backup` writes to the same database.
 
 ### 5.3 Execution
@@ -242,12 +251,16 @@ a check that the runtime lock is released during transfers.
    `plan_get_only_holders` and `plan_get_covers`.
 2. **Weights replay** — with the old `-d GET <weights>` arguments, compute the same placement as
    before (backward compatibility).
-3. **Discovery** (phase 2) — otherwise ask the sinks with `size`, and record the answers in the
-   manifest.
+3. **Discovery** — `-d GET -D <db>` without weights for an assembly without a record: every sink
+   is asked for the `size` of every chunk (`ask`, `holders`, `holders_have_chunk`). The chunks found
+   are fetched. They are recorded only if every sink answered (`all_answered`): a partial record
+   would hide the other copies from the next `GET`. Without local chunks the entry has no hashes.
 
 The local chunk directory is itself a source: a chunk that is already there is `Present`.
 
 ### 6.2 Measuring: relation `relmetrics`
+
+Implemented are the check results (`audit/…`); the transfer measurements are phase 3.
 
 Measurements go into their **own irmin repository** (`-m <path>`). It changes with every run and
 holds nothing needed for a restore: it may be deleted or its history squashed.
@@ -273,7 +286,8 @@ holds nothing needed for a restore: it may be deleted or its history squashed.
   "version": { "major": "0", "minor": "11", "build": "0" },
   "copies": [
     { "key": "ab/cd/<cident>.lxr", "sink": "s3_aws", "result": "ok", "mode": "range",
-      "checked": "2026-12-05T17:00:00Z", "verified_full": "2026-11-01T09:00:00Z" }
+      "checked": "2026-12-05T17:00:00Z", "sampled": "2026-12-05T17:00:00Z",
+      "full_checked": "2026-11-01T09:00:00Z", "verified_full": "2026-11-01T09:00:00Z" }
   ]
 }
 ```
@@ -343,8 +357,9 @@ Algorithm for one assembly (all `n` chunks needed):
 
 ## 7. Checking the sinks: `lxr_probe` and `lxr_audit`
 
-`lxr_audit` is the tool to use. It decides what to check and reports; it has `lxr_probe` do the
-access to the sinks.
+`lxr_audit` is the tool to use. It selects what to check and reports; it has `lxr_probe` do the
+access to the sinks. What a probe result means and which copies are read are Coq functions
+(`probe`, `select`).
 
 ### 7.1 `lxr_probe`
 
@@ -353,52 +368,111 @@ lxr_probe -c sinks.json [--insecure]
 ```
 
 Stateless: it opens no database. It reads one request per line (JSON) from stdin and writes one
-result per line to stdout.
+result per line to stdout; anything else goes to stderr.
 
 ```
 in:  {"sink":"s3_aws","key":"ab/cd/<cident>.lxr","mode":"range","segment":7,"sha3":"<expected>"}
-out: {"sink":"s3_aws","key":"ab/cd/<cident>.lxr","result":"ok","code":206,"lat_us":48000,"us":51000,"bytes":16384}
+out: {"sink":"s3_aws","key":"ab/cd/<cident>.lxr","result":"ok","lat_us":48000,"us":99000,"bytes":16384}
 ```
 
 | mode | checks | download |
 |---|---|---|
 | `exists` | the object is there and has 262 144 bytes | none |
-| `range` | one 16 KiB segment against its hash | 16 KiB |
-| `full` | the whole chunk against `sha3` | 256 KiB |
+| `range` | also one 16 KiB segment against its hash | 16 KiB |
+| `full` | also the whole chunk against `sha3` | 256 KiB |
 
-* `result` = `ok | missing | wrong-size | corrupt | unreachable`.
-* The input is validated: a `key` must have the form `ab/cd/<cident>.lxr` (no path traversal).
-* Exit code 0: all `ok`; 1: at least one other result; 2: usage or configuration error.
+* The size is always asked first; data is only read from a chunk of the right size. So `range` and
+  `full` take two requests.
+* `result` = `ok | missing | wrong-size | corrupt | unreachable`; `unreachable` comes with a `code`.
+* `lat_us` is the time until the sink told the size, `us` that of the whole probe.
+* The input is validated: a `key` must have the form `ab/cd/<cident>.lxr` with 64 hex digits (no
+  path traversal), and the sink must be configured.
+* Exit code 0: all `ok`; 1: at least one other result; 2: usage or configuration error, or an
+  invalid request.
+
+Theorems: `probe_healthy` (`ok` only with the right size and, if data was read, the expected hash),
+`probe_damaged` (`corrupt` only for data that was read and differs), `probe_no_answer`.
 
 ### 7.2 `lxr_audit`
 
 ```
-lxr_audit -d <db> -m <metrics> -c sinks.json -i <myid> [-a <aid>] [--sample P] [--full P]
+lxr_audit -d <db> -m <metrics> -c sinks.json -i <myid> [-a <aid>] [--sample P] [--full P] [-v]
 ```
 
-1. Read `relchunks` (all assemblies, or one).
-2. Select the copies: never checked and longest unchecked first, plus some at random. `--sample` is
-   the fraction checked with `range`, `--full` the fraction checked with `full`; all others get
-   `exists`.
-3. Start one `lxr_probe` per sink (argument vector, no shell), so the sinks are probed in parallel.
-   A request without a result line counts as `unreachable`.
-4. Write the results to `relmetrics`.
-5. Report: results and latency per sink, healthy copies per assembly, **assemblies at risk** (a chunk
-   without a healthy copy), monthly storage cost and the cost of this audit.
+1. Read `relchunks` (all assemblies, or one) and the last results from `relmetrics`.
+2. Select the copies (`select`). `--full` (default 0.01) is the fraction read in full, `--sample`
+   (default 0.1) the fraction of which one random segment is read; all others get `exists`. Each
+   fraction is rounded up and takes the copies read longest ago first (never read before all), plus
+   a tenth as many drawn at random. A copy remembered as `corrupt` is always read in full. Copies
+   without hashes can only be checked with `exists`.
+3. Start one `lxr_probe` per sink (the one next to `lxr_audit`, else on the `PATH`; argument vector,
+   no shell), so the sinks are probed in parallel. A request without a result line counts as
+   `unreachable`.
+4. Write the results to `relmetrics`, one commit per run. A copy found `corrupt` stays so while its
+   sink does not answer (`remember`).
+5. Report: every copy that is not `ok`; results and median latency per sink; healthy copies per
+   assembly and **assemblies at risk** (a chunk without a copy that is `ok` now, `at_risk`); with
+   `cost` in the configuration (§9), the monthly storage cost of the recorded copies and the cost
+   of this audit.
 
-Exit codes as for `lxr_probe`. Entries without hashes (no local chunk when they were recorded) can
-only be checked with `exists`.
+Exit code 0: every copy `ok` and no assembly at risk; 1: otherwise, also if nothing is recorded or
+a record cannot be read or written; 2: usage or configuration error. Copies on a sink that is not
+configured count as `unreachable`.
+
+Theorems: `select_each_once`, `select_reads_hashed`, `select_damaged_full`, `select_all_full`
+(`--full 1` reads every copy with hashes), `not_at_risk_healthy`, `at_risk_not_healthy`.
 
 What sampling gives:
 
-* With a fraction `p` of the copies checked and `f` bad copies, the chance to detect at least one is
-  about `1 − (1 − p)^f`. Taking the longest unchecked first covers every copy within about `1/p`
-  runs.
-* A lost or overwritten object is found by any probe. A single damaged segment is found by one
+* With a fraction `p` of the copies read and `f` corrupt copies, the chance to detect at least one
+  is about `1 − (1 − p)^f`. Taking those read longest ago first covers every copy within about
+  `1/p` runs.
+* A lost or truncated object is found by every run, as every copy is asked for its size. A single damaged segment is found by one
   `range` probe with probability 1/16.
 * This detects loss and corruption. It is not a proof of storage against a malicious provider.
 
 `--repair` (later) copies a chunk again from a healthy source, deleting a corrupt copy first (§5.1).
+
+### 7.3 Tags on the sinks (phase 5, proposed)
+
+The SHA3 hashes of §5.2 are only as good as `relchunks`. A tag stored next to the chunk can be
+checked without a record: after losing it, or for copies found by discovery (§6.1).
+
+```
+K_tag = HMAC-SHA3-256(aid, "lxr chunk tag v1" ‖ chunk_key)
+tag   = HMAC-SHA3-256(K_tag, offset ‖ length ‖ bytes)       offset, length: fixed width
+```
+
+* 17 tags per chunk (the whole chunk and its 16 segments of 16 KiB), 544 bytes. Offset and length
+  are part of the input, the chunk key is part of the key: a tag cannot be moved elsewhere.
+* Stored as object metadata (S3), which could come with the answer to the size request, or as a
+  file next to the chunk (FS). Existing layouts keep working: chunks without tags stay valid.
+* The key comes from the `aid` (256 random bits), so no access to `relkeys` is needed. The `aid`
+  itself is never sent, and the key differs per chunk, so a sink cannot group chunks by assembly.
+* Limit: `relchunks` and `relfiles` hold the `aid`. The tags protect against sinks, not against
+  somebody who can read the meta data.
+
+### 7.4 Remote challenges (phase 6, proposed)
+
+A program running close to the data (own host, cloud function; a plain S3 bucket or file share
+cannot) computes an HMAC with a key sent to it, and the answer is compared locally: a check without
+downloading the chunk.
+
+```
+K_i      = HMAC-SHA3-256(aid, "lxr challenge v1" ‖ chunk_key ‖ i)
+expected = HMAC-SHA3-256(K_i, offset ‖ length ‖ bytes)
+```
+
+* With a fixed key the answers could be computed once and replayed after the data is gone; hence a
+  key per challenge. Another label than for the tags: whoever gets `K_i` cannot forge a tag.
+* The expected answers (random segment or whole chunk) are computed when the chunk is local and
+  kept with `i`, 32 bytes each. New ones need the local chunk or one full download.
+* `i = max(last i + 1, unix seconds)`, so new challenges do not repeat earlier numbers, even after
+  an old copy of the database was restored.
+* A challenge is committed as used **before** its key is sent. After restoring an old copy, the
+  unused challenges are discarded and new ones made. One machine does the remote checks.
+* With the chunk at hand neither counter nor expected answers are needed: a random 32 byte key.
+* What an answer shows: the program could get the bytes at that moment, not where from.
 
 ---
 
@@ -407,11 +481,10 @@ What sampling gives:
 Changes to `theories/Distribution.v`:
 
 * **Keep** the plan, the scheduler, `SINK`, `sink_type` and their theorems.
-* **Add** `size` and `get_range` to `SINK`, for `FSSink` and `S3Sink`, with their axioms.
-* **Add** the probe verdict (size, hash and status code → result) and the sample selection as pure
-  functions.
-* **Add** the source selection of §6.3, with a proof that a chunk is only assigned to a source that
-  holds it, and that every chunk with a candidate is assigned.
+* Done in phase 2: `size` and `hash_range` in `SINK` for `FSSink` and `S3Sink` (new axioms
+  `s3_head_object`, `s3_get_range`), the probe verdict, the selection of §7.2 and discovery.
+* **Add** (phase 3) the source selection of §6.3, with a proof that a chunk is only assigned to a
+  source that holds it, and that every chunk with a candidate is assigned.
 * Update `Assumptions.expected`. After extraction, check that `lxr.ml` still contains the new I/O
   calls: extraction can drop a call whose result is not used.
 
@@ -446,6 +519,9 @@ Changes to `theories/Distribution.v`:
 
 * The prices are **illustrative**; enter those of the actual contract, all in one currency.
   `bandwidth_mbps` is in MB/s.
+* Used so far: `cost.storage-gb-month`, `cost.egress-gb`, `cost.get-per-1000` and
+  `defaults.currency`, by the report of `lxr_audit`. A price that is not given counts as 0, one
+  that is not a non-negative number is a configuration error. The other new keys are phase 3.
 * `cost`, `hints`, `roles` and `defaults` are optional. The current parser ignores unknown keys, so
   a 1.1 file also works with today's `lxr_distribute`.
 * Sink names must be unique: the manifest and the measurements refer to them. Renaming a sink needs
@@ -461,27 +537,30 @@ Changes to `theories/Distribution.v`:
 
 ## 10. Binaries
 
-* **`lxr_distribute`** — new options: `-D <db>` to record the manifest, `-m <metrics>`,
-  `--dry-run` (plan and cost, no transfer); `-d GET` without weights uses the manifest. Note that
+* **`lxr_distribute`** — new options: `-D <db>` to record the manifest, and (phase 3)
+  `-m <metrics>`, `--dry-run` (plan and cost, no transfer); `-d GET` without weights uses the
+  manifest. Note that
   `-d` is already the direction here, so the database gets another letter than in the other tools.
 * **`lxr_restore`** — `--sources sinks.json`, `-m <metrics>` (§6.4).
-* **`lxr_audit`** (new) and **`lxr_probe`** (new) — §7.
-
-[09_Operations](09_Operations.md) gains their exit codes, the audit as a regular task and the advice
-on what to back up, once implemented.
+* **`lxr_distribute`**, **`lxr_audit`**, **`lxr_chunks`** — `-a -` reads the assembly id from stdin.
+* **`lxr_audit`** and **`lxr_probe`** — §7. Exit codes and the audit as a regular task:
+  [09_Operations](09_Operations.md).
 
 ---
 
 ## 11. Testing
 
-* **QuickChick** (`theories/tests/DistributionQC.v`): the selection only
-  picks sources that hold the chunk and leaves no chunk with a candidate unassigned.
+* **QuickChick** (`theories/tests/DistributionQC.v`): probe, selection of the copies to check and
+  discovery as stated by their theorems. Phase 3: the selection only picks sources that hold the
+  chunk and leaves no chunk with a candidate unassigned.
 * **Scheduler and selection** with a scripted `copy` and clock, as `fake_run` in
   `test/testUtils.ml`: faster and cheaper sources receive more chunks; exploration keeps estimates
   alive; the circuit breaker opens and closes.
-* **Command line** (`test/test_cli.sh`): `GET` from the manifest without weights; delete, truncate
-  and bit-flip a chunk in an FS sink and expect `lxr_audit` to report `missing`, `wrong-size`,
-  `corrupt` (with `--full 1`); `lxr_probe` rejects a key with `..`.
+* **Command line** (`test/test_cli.sh`): `GET` from the manifest without weights, discovery;
+  delete, truncate and damage a chunk in an FS sink and expect `lxr_audit` to report `missing`,
+  `wrong-size`, `corrupt` (with `--full 1`); `lxr_probe` rejects a key with `..`; the same audit
+  against a minimal S3 server (Python, skipped without it) for `HEAD` and ranged `GET`. It checks no
+  signatures: that needs the conformance tests below.
 * **Sink conformance**, against every sink: put/get roundtrip, second put, missing object, size,
   range, no partial object after a killed transfer. FS in a temp directory always; S3 against MinIO,
   later WebDAV, SFTP and IMAP against containers (`docker/`), in a separate CI job.
@@ -493,9 +572,11 @@ on what to back up, once implemented.
 | phase | content | done when |
 |---|---|---|
 | **1 manifest** (done) | `relchunks`, unique sink names, `GET` without weights | restore of chunks with only database, identifier and `sinks.json` |
-| **2 check** | `size` / `get_range`, `lxr_probe`, `lxr_audit`, check results in `relmetrics` | a lost or damaged copy is reported |
+| **2 check** (done) | `size` / `hash_range`, discovery, `lxr_probe`, `lxr_audit`, check results in `relmetrics` | a lost or damaged copy is reported |
 | **3 sourcing** | transfer measurements, cost in the score, selection in Coq, `lxr_restore --sources`, parallel transfers | faster and cheaper sources measurably preferred |
 | **4 more** | WebDAV, SFTP, rclone, IMAP, SMB, NFS; `lxr_audit --repair`; hedging; sourcing inside `Assembly.recall` | each sink passes the conformance tests |
+| **5 tags** | HMAC-SHA3-256, tags next to the chunks (§7.3) | a damaged copy is found without a record |
+| **6 challenges** | remote program, expected answers in `relchunks` (§7.4) | a copy is checked without downloading it |
 
 ---
 
@@ -508,6 +589,8 @@ on what to back up, once implemented.
 | measurements | relation `relmetrics` in its own repository (§6.2) |
 | costs | per sink in `sinks.json`, part of the score of a source (§6.3, §9) |
 | checking the sinks | `lxr_audit`, which uses `lxr_probe` (§7) |
+| authenticated checks | HMAC-SHA3-256 with keys derived from the `aid`, per chunk (§7.3, §7.4) |
+| showing the `aid` | the first 8 characters in logs and reports; `-a -` for stdin |
 | where the logic lives | in Coq, as today (§2) |
 
 Open:
@@ -515,5 +598,10 @@ Open:
 * An encrypted copy of `relchunks` on the sinks, for a restore on a new machine without the database
   backup? Today the database backup is needed anyway, it holds the keys.
 * When to squash the history of `relmetrics`.
-* Chunks distributed before `relchunks` exists: record them by replaying the weights, or by
-  discovery with `size`.
+* Entries found by discovery without local chunks have no hashes, so only their size can be
+  checked. A `PUT -D` with the chunks adds them. Should `lxr_audit` be able to take them from a
+  chunk directory?
+* HMAC-SHA3-256: `elykseer_crypto` has HMAC only for SHA-256, SHA-1 and MD5, and does not build
+  that module. Add it there, or build it on `Sha3_256`?
+* Phase 5: do the 17 tags fit into the object metadata of the S3 providers in use?
+* Phase 6: how the remote program is reached, and how many challenges to keep per chunk.

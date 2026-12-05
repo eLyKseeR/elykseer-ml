@@ -41,6 +41,10 @@ Definition mkaid (c : configuration) : aid_t :=
 Axiom aid_collision_resistance : forall c1 c2,
   mkaid c1 = mkaid c2 -> my_id c1 = my_id c2.
 
+(* logs and reports show only the start of an identifier *)
+Definition short_aid (a : aid_t) : string := substring 0 8 a.
+Example short_aid_8 : short_aid "0123456789abcdef" = "01234567". Proof. reflexivity. Qed.
+
 Definition snapshot_t := positive.
 
 Definition RecordAssemblyInformation := Set.

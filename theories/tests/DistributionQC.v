@@ -3,7 +3,8 @@
 *)
 
 (**
- Property tests of the pure parts of Distribution.v (plan, delay, schedule).
+ Property tests of the pure parts of Distribution.v (plan, delay, schedule,
+ probe, selection).
 
  Each property states a theorem of Distribution.v on random inputs, so a wrongly
  stated theorem shows up before the proof work. The scheduler runs with a fake
@@ -108,6 +109,79 @@ Definition prop_valid_weights :=
         Bool.eqb (match plan (seq 0 nsinks) (Ns ws) ks with Some _ => true | None => false end)
                  ((length ws =? nsinks) && (length ks <=? sum ws))))).
 QuickChick prop_valid_weights.
+
+(** * Probe: answers and modes are generated as numbers *)
+
+Definition answer {A : Set} (found other : A) (n : nat) : lookup A :=
+    match n with 0 => Found found | 1 => Found other | 2 => Missing | _ => Unreachable 503%Z end.
+
+Definition mode_of (n : nat) : probe_mode :=
+    match n with 0 => ProbeExists | 1 => ProbeRange 3%N "h" | _ => ProbeFull "h" end.
+
+(* probe_healthy, probe_damaged, probe_no_answer *)
+Definition prop_probe :=
+    forAll (choose (0, 3)) (fun s => forAll (choose (0, 3)) (fun d => forAll (choose (0, 2)) (fun m =>
+        let size := answer chunk_size 10%N s in
+        let data := answer "h"%string "x"%string d in
+        match probe size (fun _ _ => data) (mode_of m) with
+        | Healthy => (s =? 0) && ((m =? 0) || (d =? 0))
+        | Damaged => (s =? 0) && negb (m =? 0) && (d =? 1)
+        | WrongSize => s =? 1
+        | Lost => (s =? 2) || ((s =? 0) && negb (m =? 0) && (d =? 2))
+        | NoAnswer _ => (s =? 3) || ((s =? 0) && negb (m =? 0) && (d =? 3))
+        end))).
+QuickChick prop_probe.
+
+(* not_at_risk_healthy and at_risk_not_healthy: a chunk is at risk iff no copy is healthy *)
+Definition prop_at_risk :=
+    forAll (vectorOf 4 (choose (0, 3))) (fun ns =>
+        let results n := match n with 0 => [] | 1 => [Lost] | 2 => [Damaged; Healthy] | _ => [Healthy] end in
+        let cs := combine ["k1"; "k2"; "k3"; "k4"]%string (List.map results ns) in
+        forallb (fun e => Bool.eqb (existsb (String.eqb (fst e)) (at_risk cs))
+                                   (negb (existsb is_healthy (snd e)))) cs).
+QuickChick prop_at_risk.
+
+(* holders_have_chunk, and all_answered *)
+Definition prop_discovery :=
+    forAll (vectorOf 6 (choose (0, 3))) (fun ns =>
+        let at_ (s k : string) := (if String.eqb s "a" then 0 else 3)
+                                  + (if String.eqb k "k1" then 0 else if String.eqb k "k2" then 1 else 2) in
+        let size s k := answer chunk_size 10%N (nth (at_ s k) ns 0) in
+        let a := ask _ size ["a"; "b"]%string ["k1"; "k2"; "k3"]%string in
+        forallb (fun e => forallb (fun s =>
+                    Bool.eqb (existsb (String.eqb s) (snd e)) (nth (at_ s (fst e)) ns 0 =? 0))
+                    ["a"; "b"]%string) (holders _ (fun s => s) a)
+        && Bool.eqb (all_answered _ a) (forallb (fun n => negb (n =? 3)) ns)).
+QuickChick prop_discovery.
+
+(** * Selection: a copy is (hashed, damaged, sampled, full, lot) as numbers *)
+
+Definition genCopy : G (nat * nat * nat * nat * nat) :=
+    bindGen (choose (0, 3)) (fun h => bindGen (choose (0, 3)) (fun d =>
+    bindGen (genSmallNat 5) (fun s => bindGen (genSmallNat 5) (fun f =>
+    bindGen (genSmallNat 1000) (fun l => returnGen (h, d, s, f, l)))))).
+
+Definition candidates (cs : list (nat * nat * nat * nat * nat)) : list candidate :=
+    List.map (fun ic => let '(i, (h, d, s, f, l)) := ic in
+        mkcandidate (N.of_nat i) (negb (h =? 0)) (d =? 0) (N.of_nat s) (N.of_nat f) (N.of_nat l))
+        (combine (seq 0 (length cs)) cs).
+
+(* select_each_once, select_reads_hashed, select_damaged_full, select_all_full *)
+Definition prop_select :=
+    forAll (bindGen (choose (0, 30)) (fun n => vectorOf n genCopy)) (fun gs =>
+    forAll (choose (0, 4)) (fun fp => forAll (choose (0, 4)) (fun rp =>
+        let cs := candidates gs in
+        let sel := select (N.of_nat fp * 250000) (N.of_nat rp * 250000) cs in
+        (length sel =? length cs)
+        && forallb (fun c => length (filter (fun cd => (c_id (fst cd) =? c_id c)%N) sel) =? 1) cs
+        && forallb (fun cd =>
+               let c := fst cd in
+               match snd cd with
+               | ByExists => negb (c_hashed c && (c_damaged c || (fp =? 4)))
+               | ByRange => c_hashed c && negb (c_damaged c) && negb (fp =? 4)
+               | ByFull => c_hashed c
+               end) sel))).
+QuickChick prop_select.
 
 (** * Delay *)
 

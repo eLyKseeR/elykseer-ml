@@ -1,0 +1,32 @@
+open Elykseer__Lxr
+
+(* the lines lxr_audit and lxr_probe exchange: one JSON object per request and
+   per result *)
+
+type request = { sink : string; key : string; mode : Distribution.probe_mode }
+
+type response = {
+  rsink : string;
+  rkey : string;
+  result : Distribution.probe_result;
+  lat_us : int;             (* until the sink told the size *)
+  us : int;                 (* the whole probe *)
+  bytes : int               (* data downloaded and compared *)
+}
+
+(* true for a chunk key "ab/cd/<cident>.lxr" *)
+val valid_key : string -> bool
+
+(* "ok" | "missing" | "wrong-size" | "corrupt" | "unreachable" *)
+val result_name : Distribution.probe_result -> string
+val result_of_name : ?code:z -> string -> Distribution.probe_result option
+
+(* "exists" | "range" | "full" *)
+val mode_name : Distribution.probe_mode -> string
+
+val request_to_line : request -> string
+(* validates the input: Error for anything but a well formed request *)
+val request_of_line : string -> (request, string) result
+
+val response_to_line : response -> string
+val response_of_line : string -> response option

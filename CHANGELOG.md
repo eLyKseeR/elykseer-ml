@@ -18,6 +18,15 @@
 - "lxr_distribute": new option `-D <db>`: `PUT` records which sink holds which chunk, with the SHA3 of the
   encrypted chunk and of its 16 KiB segments (new relation `relchunks`); `GET` without weights fetches the
   chunks from the recorded sinks. Sink names must be unique, a name used twice is a configuration error
+- logs and reports show only the first 8 characters of assembly ids; "lxr_distribute", "lxr_audit" and
+  "lxr_chunks" read the id from stdin with `-a -`
+- new tools "lxr_audit" and "lxr_probe": check that the sinks still hold the recorded chunks, by size, by one
+  16 KiB segment (`--sample`) or in full (`--full`), and report lost or damaged copies, assemblies at risk
+  and, with `cost` in the sink configuration, costs. The results are kept in their own repository
+  (new relation `relmetrics`, `-m`). The verdict and the selection are proved Coq code
+- "lxr_distribute": `-d GET -D` without weights asks the sinks which chunks they hold if the assembly has
+  no record, and records the answer if every sink gave one
+- "lxr_distribute": a sink configuration that cannot be read is reported as an error (exit code 2)
 - **breaking:** "lxr_distribute" without `-D` requires `-n`; it defaulted to 16, which silently left out
   chunks of larger assemblies. With `-D` the number comes from the database
 - format: no random header in new assemblies, data starts at apos 0 (leftover from AES-CBC; with

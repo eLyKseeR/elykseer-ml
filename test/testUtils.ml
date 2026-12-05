@@ -340,6 +340,71 @@ let test_chunk_record () =
   check (list string) "a changed chunk is a conflict" ["aa/bb/k1.lxr"] conflicts;
   check bool "and keeps the record" true (m' = m)
 
+(* checking the sinks *)
+
+let test_probe_lines () =
+  let open Alcotest in
+  let key = Distribution.chunk_key_of_cid (Elykseer_crypto.Sha3_256.string "some chunk") in
+  check bool "a chunk key" true (Probeio.valid_key key);
+  List.iter (fun k -> check bool k false (Probeio.valid_key k))
+    [ ""; "ab/cd/x.lxr"; "../" ^ String.sub key 3 71; "/etc/passwd";
+      "../../" ^ String.sub key 6 64 ^ ".lxr"; key ^ "x" ];
+  List.iter (fun mode ->
+      let r = { Probeio.sink = "s"; key; mode } in
+      check bool ("request " ^ Probeio.mode_name mode) true
+        (Probeio.request_of_line (Probeio.request_to_line r) = Ok r))
+    [ Distribution.ProbeExists; ProbeRange (Conversion.i2n 15, "h"); ProbeFull "h" ];
+  let line mode segment = Printf.sprintf {|{"sink":"s","key":"%s","mode":"%s","segment":%d,"sha3":"h"}|} key mode segment in
+  List.iter (fun l -> check bool l true (Result.is_error (Probeio.request_of_line l)))
+    [ line "range" 16; line "range" (-1); line "all" 0; "{}"; "[]"; "not json";
+      Printf.sprintf {|{"sink":"s","key":"%s","mode":"full"}|} key ];
+  List.iter (fun result ->
+      let r = { Probeio.rsink = "s"; rkey = key; result; lat_us = 1; us = 2; bytes = 3 } in
+      check bool ("result " ^ Probeio.result_name result) true
+        (Probeio.response_of_line (Probeio.response_to_line r) = Some r))
+    [ Distribution.Healthy; Lost; WrongSize; Damaged; NoAnswer (Conversion.i2z 503) ];
+  check bool "no result" true (Probeio.response_of_line "fopen error" = None)
+
+let test_probe () =
+  let open Alcotest in
+  let name = Probeio.result_name in
+  let reads = ref [] in
+  let hash offset len = reads := (Conversion.n2i offset, Conversion.n2i len) :: !reads; Distribution.Found "h" in
+  let full = Distribution.Found Distribution.chunk_size in
+  let probe size mode = name (Distribution.probe size hash mode) in
+  check string "size only" "ok" (probe full Distribution.ProbeExists);
+  check string "short" "wrong-size" (probe (Distribution.Found (Conversion.i2n 10)) (Distribution.ProbeFull "h"));
+  check string "missing" "missing" (probe Distribution.Missing (Distribution.ProbeFull "h"));
+  check (list (pair int int)) "nothing read so far" [] !reads;
+  check string "segment" "ok" (probe full (Distribution.ProbeRange (Conversion.i2n 2, "h")));
+  check string "differs" "corrupt" (probe full (Distribution.ProbeFull "other"));
+  check (list (pair int int)) "ranges read" [(0, 262144); (32768, 16384)] !reads
+
+let test_select () =
+  let open Alcotest in
+  let cand ?(hashed = true) ?(damaged = false) ?(sampled = 0) ?(full = 0) i =
+    { Distribution.c_id = Conversion.i2n i; c_hashed = hashed; c_damaged = damaged;
+      c_sampled = Conversion.i2n sampled; c_full = Conversion.i2n full; c_lot = Conversion.i2n (100 - i) } in
+  let select full sample cs =
+    List.map (fun ((c : Distribution.candidate), d) ->
+        (Conversion.n2i c.c_id, match d with Distribution.ByExists -> "exists" | ByRange -> "range" | ByFull -> "full"))
+      (Distribution.select (Conversion.i2n full) (Conversion.i2n sample) cs)
+    |> List.sort compare in
+  let res = list (pair int string) in
+  let cs = [ cand 1 ~sampled:5; cand 2 ~sampled:3; cand 3; cand 4 ~hashed:false; cand 5 ~damaged:true ~sampled:9 ] in
+  check res "nothing sampled: only the damaged copy is read"
+    [1, "exists"; 2, "exists"; 3, "exists"; 4, "exists"; 5, "full"] (select 0 0 cs);
+  (* a quarter of the 4 copies with hashes is 1, the longest unread; one more is drawn by lot *)
+  check res "longest unread first, one more by lot"
+    [1, "exists"; 2, "range"; 3, "range"; 4, "exists"; 5, "full"] (select 0 250000 cs);
+  check res "everything in full"
+    [1, "full"; 2, "full"; 3, "full"; 4, "exists"; 5, "full"] (select 1000000 100000 cs);
+  let many = List.init 100 (fun i -> cand i ~sampled:(i + 1)) in
+  let ranged = List.filter (fun (_, d) -> d = "range") (select 0 100000 many) in
+  check int "a tenth, and a tenth of that by lot" 11 (List.length ranged);
+  check bool "the longest unread are among them" true
+    (List.for_all (fun i -> List.mem_assoc i ranged) (List.init 10 Fun.id))
+
 let test =
   let open Alcotest in
   "LXR Utils",
@@ -357,6 +422,9 @@ let test =
     test_case "nchunks range" `Quick test_nchunks_spec;
     test_case "FS sink put/get/list_n" `Quick test_fssink;
     test_case "retry scheduler" `Quick test_scheduler;
+    test_case "probe requests and results" `Quick test_probe_lines;
+    test_case "probe verdict" `Quick test_probe;
+    test_case "selection of copies to check" `Quick test_select;
   ]
 
 let test_relchunks_roundtrip _ () =
@@ -371,7 +439,24 @@ let test_relchunks_roundtrip _ () =
   Alcotest.(check bool) "stored" true (Result.is_ok added);
   let%lwt found = Relchunks.find aid db in
   Alcotest.(check bool) "found" true (found = Ok (Some chunks));
+  let%lwt aids = Relchunks.aids db in
+  Alcotest.(check (list string)) "assemblies" [aid] aids;
   Relchunks.close_map db
+
+let test_relmetrics_roundtrip _ () =
+  let path_db = Filename.temp_dir "lxr_relmetrics" "" in
+  let%lwt db = Relmetrics.new_map (config ~path_db ()) in
+  let checks : Relmetrics.check list =
+    [ { key = "aa/bb/k.lxr"; sink = "s1"; result = "ok"; mode = "range"; checked = "t2"; sampled = "t2";
+        full_checked = "t1"; verified_full = "" } ] in
+  let aid = "abcdef0123" in
+  let%lwt none = Relmetrics.find aid db in
+  Alcotest.(check bool) "no checks" true (none = Ok []);
+  let%lwt added = Relmetrics.add_all [(aid, checks)] db in
+  Alcotest.(check bool) "stored" true (Result.is_ok added);
+  let%lwt found = Relmetrics.find aid db in
+  Alcotest.(check bool) "found" true (found = Ok checks);
+  Relmetrics.close_map db
 
 let test_lwt =
   let open Alcotest_lwt in
@@ -379,4 +464,5 @@ let test_lwt =
   [
     test_case "add and find" `Quick test_relfiles_roundtrip;
     test_case "chunk record add and find" `Quick test_relchunks_roundtrip;
+    test_case "audit results add and find" `Quick test_relmetrics_roundtrip;
   ]

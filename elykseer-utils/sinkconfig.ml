@@ -116,3 +116,45 @@ let has_inline_secrets j =
                   let cs = Yojson.Basic.Util.member "credentials" s in
                   Sinkcheck.has_inline_secret cs "access-key" || Sinkcheck.has_inline_secret cs "secret-key") ss
   | _ -> false
+
+let load ~insecure c path =
+  try
+    let j = Yojson.Basic.from_file path in
+    match Sinkcheck.check_config_mode ~insecure ~inline_secrets:(has_inline_secrets j) path with
+    | Error msg -> Error msg
+    | Ok () ->
+      let sinks = from_json_sinks ~insecure c j in
+      if List.exists Option.is_none sinks then Error (Printf.sprintf "invalid sink configuration in '%s'" path)
+      else Ok (j, List.filter_map Fun.id sinks)
+  with Sys_error msg | Yojson.Json_error msg | Yojson.Basic.Util.Type_error (msg, _) ->
+    Error (Printf.sprintf "cannot read sink configuration '%s': %s" path msg)
+
+type cost = { storage_gb_month : float; egress_gb : float; get_per_1000 : float }
+
+(* a price that is not given counts as 0 *)
+let cost_of_json name c =
+  let field k = match Yojson.Basic.Util.member k c with
+    | `Null -> Ok 0.
+    | `Int i when i >= 0 -> Ok (float_of_int i)
+    | `Float f when f >= 0. -> Ok f
+    | _ -> Error (Printf.sprintf "sink '%s': cost.%s must be a non-negative number" name k) in
+  match field "storage-gb-month", field "egress-gb", field "get-per-1000" with
+  | Ok storage_gb_month, Ok egress_gb, Ok get_per_1000 -> Ok { storage_gb_month; egress_gb; get_per_1000 }
+  | Error e, _, _ | _, Error e, _ | _, _, Error e -> Error e
+
+let costs j =
+  let open Yojson.Basic.Util in
+  try
+    List.fold_left (fun acc s ->
+        match acc, member "cost" s with
+        | Error _, _ | _, `Null -> acc
+        | Ok l, c ->
+          let name = member "name" s |> to_string in
+          Result.map (fun cost -> (name, cost) :: l) (cost_of_json name c))
+      (Ok []) (match member "sinks" j with `Null -> [] | l -> to_list l)
+  with Type_error (msg, _) -> Error ("invalid cost in the sink configuration: " ^ msg)
+
+let currency j =
+  let open Yojson.Basic.Util in
+  try member "defaults" j |> member "currency" |> to_string_option |> Option.value ~default:""
+  with Type_error _ -> ""

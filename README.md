@@ -28,7 +28,7 @@ _eLyKseeR_ keeps backups confidential and tamper-evident on storage you do not t
 It does **not** protect:
 
 - the meta data database (`-d`): it holds the encryption keys in plain text and must stay on trusted storage; whoever has it and the chunks can read the backup, whoever loses it cannot
-- availability: deleted or lost chunks make the affected files unrecoverable; distribute chunks to several sinks with `lxr_distribute`
+- availability: deleted or lost chunks make the affected files unrecoverable; distribute chunks to several sinks with `lxr_distribute`, and check them with `lxr_audit`
 - the machine running the backup, and data before it is encrypted
 
 [License](LICENSE): [GNU General Public License v3 or later](https://www.gnu.org/licenses)

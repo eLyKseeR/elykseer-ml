@@ -38,4 +38,7 @@ val new_map : Configuration.configuration -> t Lwt.t
 val add : aid -> chunk list -> t -> (t, string) result Lwt.t
 (* [Ok None]: nothing recorded; [Error _]: the entry cannot be read *)
 val find : aid -> t -> (chunk list option, string) result Lwt.t
+(* the assemblies with a record, sorted *)
+val aids : t -> aid list Lwt.t
+
 val close_map : t -> unit Lwt.t

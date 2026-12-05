@@ -323,6 +323,16 @@ Extract Constant s3_list_objects => "fun c cr prefix ->
    Elykseer_base.S3access.list_objects ~protocol:c.s3protocol ~host:c.s3host ~port:c.s3port
      ~user:cr.s3user ~password:cr.s3password ~prefix".
 
+Extract Constant s3_head_object => "fun c cr res ->
+   let code, n = Elykseer_base.S3access.head_object ~protocol:c.s3protocol ~host:c.s3host ~port:c.s3port
+     ~user:cr.s3user ~password:cr.s3password ~resource:res in
+   (Conversion.i2z code, Conversion.i2n n)".
+Extract Constant s3_get_range => "fun c cr res offset len ->
+   let code, n, h = Elykseer_base.S3access.get_range ~protocol:c.s3protocol ~host:c.s3host ~port:c.s3port
+     ~user:cr.s3user ~password:cr.s3password ~resource:res
+     ~offset:(Conversion.n2i offset) ~length:(Conversion.n2i len) in
+   (Conversion.i2z code, (Conversion.i2n n, h))".
+
 Extract Constant now_ms => "fun () -> Conversion.i2n (Elykseer_base.Clock.now_ms ())".
 Extract Constant sleep_until => "fun due -> Conversion.i2n (Elykseer_base.Clock.sleep_until (Conversion.n2i due))".
 

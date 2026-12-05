@@ -1,0 +1,93 @@
+open Elykseer__Lxr
+
+open Lwt.Syntax
+
+module Git_store = Irmin_git_unix.FS.KV(Irmin.Contents.Json_value)
+module Git_info = Irmin_unix.Info(Git_store.Info)
+
+type t = Git_store.t
+
+type aid = string
+
+type check = {
+  key : string;
+  sink : string;
+  result : string;
+  mode : string;
+  checked : string;
+  sampled : string;
+  full_checked : string;
+  verified_full : string
+}
+
+let my_id = ref "unset"
+let my_log = ref "unset (0.0.1)"
+
+let new_map (config : Configuration.configuration) =
+  my_id := Printf.sprintf "%s" config.my_id;
+  my_log := Printf.sprintf "%s (%s)" config.my_id Version.version;
+  let git_config = Irmin_git.config ~bare:true config.path_db in
+  let* repo = Git_store.Repo.v git_config in
+  Git_store.main repo
+
+let repo_path aid =
+  let d1 = String.sub aid 4 2 in
+  [!my_id;"relmetrics";"audit";d1;aid]
+
+let version_obj : Git_store.contents =
+  `O [ "major", `String Version.major
+     ; "minor", `String Version.minor
+     ; "build", `String Version.build ]
+
+let check2json c : Git_store.contents =
+  `O [ "key", `String c.key
+     ; "sink", `String c.sink
+     ; "result", `String c.result
+     ; "mode", `String c.mode
+     ; "checked", `String c.checked
+     ; "sampled", `String c.sampled
+     ; "full_checked", `String c.full_checked
+     ; "verified_full", `String c.verified_full ]
+
+let record2json checks : Git_store.contents =
+  `O [ "version", version_obj
+     ; "copies", `A (List.map check2json checks) ]
+
+let msg_info msg = Git_info.v ~author:!my_log "%s" msg
+
+let add_all records db =
+  let msg = Fmt.str "audit of %d assemblies" (List.length records) in
+  try%lwt
+    let%lwt () = Git_store.with_tree_exn ~info:(msg_info msg) db [] (fun t ->
+      let t0 = Option.value t ~default:(Git_store.Tree.empty ()) in
+      let%lwt t' = Lwt_list.fold_left_s (fun t (aid, checks) ->
+                     Git_store.Tree.add t (repo_path aid) (record2json checks)) t0 records in
+      Lwt.return (Some t')) in
+    Lwt.return (Ok db)
+  with e -> Lwt.return (Error (Printf.sprintf "cannot store the results of the audit: %s" (Printexc.to_string e)))
+
+let json2check = function
+  | `O o ->
+    let str k = Relutils.get_str k o in
+    { key = str "key"; sink = str "sink"; result = str "result"; mode = str "mode"
+    ; checked = str "checked"; sampled = str "sampled"
+    ; full_checked = str "full_checked"; verified_full = str "verified_full" }
+  | _ -> failwith "not an object"
+
+let json2record = function
+  | `O o ->
+    begin match Relutils.get_int "major" (Relutils.get_obj "version" o) with
+      | 0 | 1 -> List.map json2check (Relutils.get_arr "copies" o)
+      | v -> failwith (Printf.sprintf "unknown major version %d" v)
+    end
+  | _ -> failwith "not an object"
+
+let find aid db =
+  match%lwt Git_store.find db (repo_path aid) with
+  | None -> Lwt.return (Ok [])
+  | Some j ->
+    Lwt.return (try Ok (json2record j)
+                with Failure _ | Not_found ->
+                  Error (Printf.sprintf "the audit results of assembly %s are damaged" (Assembly.short_aid aid)))
+
+let close_map db = Git_store.Repo.close (Git_store.repo db)

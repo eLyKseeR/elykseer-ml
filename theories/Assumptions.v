@@ -61,6 +61,24 @@ Locate Distribution.plan_get_only_holders.
 Print Assumptions Distribution.plan_get_only_holders.
 Locate Distribution.plan_get_covers.
 Print Assumptions Distribution.plan_get_covers.
+Locate Distribution.holders_have_chunk.
+Print Assumptions Distribution.holders_have_chunk.
+Locate Distribution.probe_healthy.
+Print Assumptions Distribution.probe_healthy.
+Locate Distribution.probe_damaged.
+Print Assumptions Distribution.probe_damaged.
+Locate Distribution.not_at_risk_healthy.
+Print Assumptions Distribution.not_at_risk_healthy.
+Locate Distribution.at_risk_not_healthy.
+Print Assumptions Distribution.at_risk_not_healthy.
+Locate Distribution.select_each_once.
+Print Assumptions Distribution.select_each_once.
+Locate Distribution.select_reads_hashed.
+Print Assumptions Distribution.select_reads_hashed.
+Locate Distribution.select_damaged_full.
+Print Assumptions Distribution.select_damaged_full.
+Locate Distribution.select_all_full.
+Print Assumptions Distribution.select_all_full.
 Locate DistributionReplicas.copies_exact.
 Print Assumptions DistributionReplicas.copies_exact.
 Locate DistributionReplicas.plan_replicas.
@@ -118,3 +136,9 @@ Locate Processor.close.
 Print Assumptions Processor.close.
 Locate Distribution.run.
 Print Assumptions Distribution.run.
+Locate Distribution.sink_size.
+Print Assumptions Distribution.sink_size.
+Locate Distribution.sink_hash_range.
+Print Assumptions Distribution.sink_hash_range.
+Locate Distribution.probe.
+Print Assumptions Distribution.probe.

@@ -13,5 +13,7 @@
   %{exe:../bin/lxr_backup.exe}
   %{exe:../bin/lxr_restore.exe}
   %{exe:../bin/lxr_relfiles.exe}
-  %{exe:../bin/lxr_distribute.exe})
+  %{exe:../bin/lxr_distribute.exe}
+  %{exe:../bin/lxr_probe.exe}
+  %{exe:../bin/lxr_audit.exe})
  (action (run bash %{dep:test_cli.sh} ../bin)))

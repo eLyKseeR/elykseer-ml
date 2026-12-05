@@ -71,3 +71,24 @@
  (ocamlopt_flags -O3 -cclib -s)
  (libraries elykseer elykseer_base elykseer_utils yojson)
 )
+
+(executable
+ (public_name lxr_probe)
+ (package elykseer)
+ (name lxr_probe)
+ (instrumentation (backend bisect_ppx))
+ (modules lxr_probe)
+ (ocamlopt_flags -O3 -cclib -s)
+ (libraries elykseer elykseer_base elykseer_utils unix)
+)
+
+(executable
+ (public_name lxr_audit)
+ (package elykseer)
+ (name lxr_audit)
+ (instrumentation (backend bisect_ppx))
+ (modules lxr_audit)
+ (preprocess (pps lwt_ppx))
+ (ocamlopt_flags -O3 -cclib -s)
+ (libraries elykseer elykseer_base elykseer_utils unix)
+)

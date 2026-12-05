@@ -1,0 +1,300 @@
+(* checks that the sinks still hold what the record of the distribution (relation
+   relchunks) says: it selects what to check (Coq code, theories/Distribution.v),
+   starts one lxr_probe per sink, keeps the results in a repository of their own
+   (relation relmetrics) and reports *)
+
+open Elykseer__Lxr
+open Elykseer__Lxr.Configuration
+
+open Elykseer_utils
+
+(* example:
+   lxr_audit -d db -m metrics -c sinks.json -i $MYID --sample 0.1 --full 0.01
+*)
+
+let arg_verbose = ref false
+let arg_dbpath = ref ""
+let arg_metricspath = ref ""
+let arg_configpath = ref ""
+let arg_myid = ref Cli.default_myid
+let arg_aid = ref ""
+let arg_sample = ref 0.1
+let arg_full = ref 0.01
+let arg_insecure = ref false
+
+let argspec =
+  [
+    ("-v", Arg.Set arg_verbose, "verbose output");
+    ("-d", Arg.Set_string arg_dbpath, "sets path of the meta data database");
+    ("-m", Arg.Set_string arg_metricspath, "sets path of the repository for the results (created if missing)");
+    ("-c", Arg.Set_string arg_configpath, "sets path for sink configuration file");
+    ("-i", Arg.Set_string arg_myid, "sets own identifier");
+    ("-a", Arg.Set_string arg_aid, "checks only this assembly; - reads the id from stdin");
+    ("--sample", Arg.Set_float arg_sample, "sets the fraction of the copies of which one 16 KiB segment is checked (default 0.1)");
+    ("--full", Arg.Set_float arg_full, "sets the fraction of the copies that are checked in full (default 0.01)");
+    ("--insecure", Arg.Set arg_insecure, "allows http to non-local hosts and a sink configuration with inline secrets that is readable by group or others");
+  ]
+
+let usage_msg = "lxr_audit -d dbpath -m metricspath -c sinks.json [-i myid] [-a aid] [--sample P] [--full P] [-v] [--insecure]"
+
+let anon_args_fun a = raise (Arg.Bad (Printf.sprintf "unexpected argument: '%s'" a))
+
+let failure code msg = Printf.eprintf "%s\n" msg; exit code
+
+(* a recorded copy of a chunk *)
+type copy = {
+  aid : string;
+  chunk : Relchunks.chunk;
+  sink : string;
+  previous : Relmetrics.check option
+}
+
+(* the records of the assemblies, with the results of the last checks;
+   false if a record could not be read *)
+let read_records conf mconf =
+  let%lwt db = Relchunks.new_map conf in
+  let%lwt metrics = Relmetrics.new_map mconf in
+  let%lwt aids = if !arg_aid <> "" then Lwt.return [!arg_aid] else Relchunks.aids db in
+  let%lwt records = Lwt_list.map_s (fun aid ->
+      match%lwt Relchunks.find aid db with
+      | Error msg -> Printf.eprintf "%s\n" msg; Lwt.return (Error ())
+      | Ok None -> Printf.eprintf "no distribution of assembly '%s' is recorded\n" (Assembly.short_aid aid); Lwt.return (Error ())
+      | Ok (Some chunks) ->
+        let%lwt checks = match%lwt Relmetrics.find aid metrics with
+          | Ok checks -> Lwt.return checks
+          | Error msg -> Printf.eprintf "%s: they are replaced\n" msg; Lwt.return [] in
+        Lwt.return (Ok (aid, chunks, checks)))
+      aids in
+  let%lwt () = Relmetrics.close_map metrics in
+  let%lwt () = Relchunks.close_map db in
+  Lwt.return (List.filter_map Result.to_option records, List.for_all Result.is_ok records)
+
+let save_checks mconf records =
+  let%lwt metrics = Relmetrics.new_map mconf in
+  let%lwt r = Relmetrics.add_all records metrics in
+  let%lwt () = Relmetrics.close_map metrics in
+  Lwt.return (Result.map ignore r)
+
+let copies_of (aid, chunks, checks) =
+  List.concat_map (fun (chunk : Relchunks.chunk) ->
+      List.map (fun (c : Relchunks.copy) ->
+          let previous = List.find_opt (fun (m : Relmetrics.check) -> m.key = chunk.key && m.sink = c.sink) checks in
+          { aid; chunk; sink = c.sink; previous })
+        chunk.copies)
+    chunks
+
+(* "2026-12-05T17:00:00Z" as the number 20261205170000; "" as 0 *)
+let stamp s =
+  String.fold_left (fun n c -> match c with '0'..'9' -> n * 10 + Char.code c - Char.code '0' | _ -> n) 0 s
+  |> Conversion.i2n
+
+let candidate i (c : copy) =
+  let before f = match c.previous with Some m -> f m | None -> "" in
+  { Distribution.c_id = Conversion.i2n i;
+    c_hashed = c.chunk.sha3 <> "" && List.length c.chunk.segments = Conversion.n2i Distribution.segments;
+    c_damaged = Probeio.result_of_name (before (fun m -> m.result)) = Some Distribution.Damaged;
+    c_sampled = stamp (before (fun m -> m.sampled));
+    c_full = stamp (before (fun m -> m.full_checked));
+    c_lot = Conversion.i2n (Random.bits ()) }
+
+let mode_of (c : copy) cand = function
+  | Distribution.ByExists -> Distribution.ProbeExists
+  | Distribution.ByFull -> Distribution.ProbeFull c.chunk.sha3
+  | Distribution.ByRange ->
+    let i = Distribution.segment_of cand in
+    Distribution.ProbeRange (i, List.nth c.chunk.segments (Conversion.n2i i))
+
+(* the lxr_probe next to this program, else the one on the PATH *)
+let probe_program () =
+  let name = if Filename.check_suffix Sys.executable_name ".exe" then "lxr_probe.exe" else "lxr_probe" in
+  let beside = Filename.concat (Filename.dirname Sys.executable_name) name in
+  if Sys.file_exists beside then beside else name
+
+(* the signals of exiting children interrupt the wait for another one *)
+let rec wait_for pid =
+  try snd (Unix.waitpid [] pid)
+  with Unix.Unix_error (Unix.EINTR, _, _) -> wait_for pid
+
+(* starts a probe with the requests on its stdin; files instead of pipes, so that
+   neither side can block the other. The result waits for it and reads its lines *)
+let start_probe requests =
+  let input = Filename.temp_file "lxr_audit" ".req" and output = Filename.temp_file "lxr_audit" ".res" in
+  let cleanup () = List.iter (fun f -> try Sys.remove f with Sys_error _ -> ()) [input; output] in
+  Out_channel.with_open_text input (fun oc ->
+      List.iter (fun r -> output_string oc (Probeio.request_to_line r ^ "\n")) requests);
+  let prog = probe_program () in
+  let argv = [ prog; "-c"; !arg_configpath ] @ (if !arg_insecure then ["--insecure"] else []) in
+  let fdin = Unix.openfile input [Unix.O_RDONLY; Unix.O_CLOEXEC] 0
+  and fdout = Unix.openfile output [Unix.O_WRONLY; Unix.O_CLOEXEC] 0 in
+  let pid =
+    try Ok (Unix.create_process prog (Array.of_list argv) fdin fdout Unix.stderr)
+    with Unix.Unix_error (e, _, _) -> Error (Unix.error_message e) in
+  Unix.close fdin; Unix.close fdout;
+  fun sink ->
+    Fun.protect ~finally:cleanup (fun () ->
+        let failed msg = Printf.eprintf "lxr_probe for sink '%s' failed: %s\n" sink msg in
+        match pid with
+        | Error msg -> failed msg; []
+        | Ok pid ->
+          begin match wait_for pid with
+            | Unix.WEXITED (0 | 1) -> ()
+            | Unix.WEXITED n -> failed (Printf.sprintf "exit code %d" n)
+            | Unix.WSIGNALED n | Unix.WSTOPPED n -> failed (Printf.sprintf "signal %d" n)
+          end;
+          In_channel.with_open_text output In_channel.input_lines |> List.filter_map Probeio.response_of_line)
+
+(* one probe per sink, all at the same time; the answers by (sink, key) *)
+let probe_all sinks requests =
+  let running = List.filter_map (fun sink ->
+      match List.filter (fun (r : Probeio.request) -> r.sink = sink) requests with
+      | [] -> None
+      | rs -> Some (sink, start_probe rs))
+      sinks in
+  let answers = Hashtbl.create (List.length requests) in
+  List.iter (fun (sink, wait) ->
+      List.iter (fun (r : Probeio.response) ->
+          if r.rsink = sink then Hashtbl.replace answers (sink, r.rkey) r)
+        (wait sink))
+    running;
+  answers
+
+(* a copy with what was asked and answered *)
+type checked = {
+  copy : copy;
+  mode : Distribution.probe_mode option;  (* None: the sink is not configured *)
+  response : Probeio.response option;
+  result : Distribution.probe_result
+}
+
+(* what to keep of a check; the times of earlier ones stay *)
+let to_check now (c : checked) =
+  match c.mode with
+  | None -> c.copy.previous
+  | Some mode ->
+    let before f = match c.copy.previous with Some m -> f m | None -> "" in
+    let remembered = match Probeio.result_of_name (before (fun m -> m.result)) with
+      | Some old -> Distribution.remember old c.result
+      | None -> c.result in
+    let full = match mode with Distribution.ProbeFull _ -> true | _ -> false in
+    Some { Relmetrics.key = c.copy.chunk.key; sink = c.copy.sink;
+           result = Probeio.result_name remembered; mode = Probeio.mode_name mode; checked = now;
+           sampled = if mode = Distribution.ProbeExists then before (fun m -> m.sampled) else now;
+           full_checked = if full then now else before (fun m -> m.full_checked);
+           verified_full = if full && Distribution.is_healthy c.result then now else before (fun m -> m.verified_full) }
+
+let median = function
+  | [] -> 0
+  | l -> List.nth (List.sort compare l) (List.length l / 2)
+
+let report_sink checked sink =
+  match List.filter (fun c -> c.copy.sink = sink) checked with
+  | [] -> ()
+  | cs ->
+    let count name = List.length (List.filter (fun c -> Probeio.result_name c.result = name) cs) in
+    let latencies = List.filter_map (fun c -> Option.map (fun (r : Probeio.response) -> r.lat_us) c.response) cs in
+    Printf.printf "sink %s: %d copies: %d ok, %d missing, %d wrong-size, %d corrupt, %d unreachable; median latency %d us\n"
+      sink (List.length cs) (count "ok") (count "missing") (count "wrong-size") (count "corrupt") (count "unreachable")
+      (median latencies)
+
+(* true if every chunk of the assembly has a healthy copy *)
+let report_assembly checked (aid, (chunks : Relchunks.chunk list), _) =
+  let mine = List.filter (fun c -> c.copy.aid = aid) checked in
+  let results = List.map (fun (chunk : Relchunks.chunk) ->
+      (chunk.key, List.filter_map (fun c -> if c.copy.chunk.key = chunk.key then Some c.result else None) mine))
+      chunks in
+  let at_risk = Distribution.at_risk results in
+  Printf.printf "assembly %s: %d chunks, %d of %d copies healthy" (Assembly.short_aid aid) (List.length chunks)
+    (List.length (List.filter (fun c -> Distribution.is_healthy c.result) mine)) (List.length mine);
+  if at_risk = [] then print_newline ()
+  else Printf.printf ", AT RISK: %d chunk%s without a healthy copy\n" (List.length at_risk)
+      (if List.length at_risk = 1 then "" else "s");
+  if !arg_verbose then List.iter (Printf.printf "  no healthy copy: %s\n") at_risk;
+  at_risk = []
+
+(* storage of all recorded copies per month, and the requests and downloads of this run *)
+let report_costs costs currency checked =
+  let gb bytes = float_of_int bytes /. 1e9 in
+  let storage, audit = List.fold_left (fun (storage, audit) c ->
+      match List.assoc_opt c.copy.sink costs with
+      | None -> (storage, audit)
+      | Some (p : Sinkconfig.cost) ->
+        let spent = match c.response with
+          | None -> 0.
+          | Some r ->
+            let requests = if r.bytes > 0 then 2 else 1 in
+            float_of_int requests *. p.get_per_1000 /. 1000. +. gb r.bytes *. p.egress_gb in
+        (storage +. gb (Conversion.n2i Distribution.chunk_size) *. p.storage_gb_month, audit +. spent))
+      (0., 0.) checked in
+  if costs <> [] then begin
+    Printf.printf "monthly storage cost: %.6f %s\n" storage currency;
+    Printf.printf "cost of this audit: %.6f %s\n" audit currency
+  end
+
+let main () = Arg.parse argspec anon_args_fun usage_msg;
+  Cli.require argspec usage_msg [("-d", !arg_dbpath); ("-m", !arg_metricspath); ("-c", !arg_configpath)];
+  let ppm name p =
+    if not (p >= 0. && p <= 1.) then Cli.usage_error argspec usage_msg (name ^ " must be between 0 and 1");
+    (* a fraction above 0 must not round to 0 *)
+    Conversion.i2n (int_of_float (Float.ceil (p *. 1e6))) in
+  let full_ppm = ppm "--full" !arg_full and sample_ppm = ppm "--sample" !arg_sample in
+  (* the database paths are built from characters 5 and 6 of the identifier *)
+  arg_aid := Cli.read_aid argspec usage_msg !arg_aid;
+  if !arg_aid <> "" && String.length !arg_aid < 6 then Cli.usage_error argspec usage_msg "-a: not an assembly id";
+  Cli.warn_default_myid !arg_myid;
+  Cli.require_db !arg_dbpath;
+  let conf : configuration = {
+                  config_nchunks = Nchunks.from_int Cli.min_nchunks;
+                  path_chunks = "";
+                  path_db     = !arg_dbpath;
+                  my_id       = !arg_myid;
+                  trace       = if !arg_verbose then Tracer.stdoutTracerDebug else Tracer.stdoutTracerWarning } in
+  let mconf = { conf with path_db = !arg_metricspath } in
+  let jconf, sinks = match Sinkconfig.load ~insecure:!arg_insecure conf !arg_configpath with
+    | Ok r -> r
+    | Error msg -> failure 2 msg in
+  let costs = match Sinkconfig.costs jconf with
+    | Ok c -> c
+    | Error msg -> failure 2 msg in
+  let names = List.map Distribution.sink_name sinks in
+  let records, readable = Lwt_main.run (read_records conf mconf) in
+  if records = [] then
+    failure 1 (Printf.sprintf "nothing to check: no distribution is recorded for '%s' in '%s' (check -i and -a)" !arg_myid !arg_dbpath);
+  let copies = Array.of_list (List.concat_map copies_of records) in
+  let configured c = List.mem c.sink names in
+  Array.to_list copies |> List.filter_map (fun c -> if configured c then None else Some c.sink)
+  |> List.sort_uniq compare |> List.iter (Printf.eprintf "sink '%s' holds copies but is not configured\n");
+  Random.self_init ();
+  let candidates = List.filter_map Fun.id
+      (List.mapi (fun i c -> if configured c then Some (candidate i c) else None) (Array.to_list copies)) in
+  let modes = Hashtbl.create (Array.length copies) in
+  List.iter (fun ((cand : Distribution.candidate), depth) ->
+      let i = Conversion.n2i cand.c_id in
+      Hashtbl.replace modes i (mode_of copies.(i) cand depth))
+    (Distribution.select full_ppm sample_ppm candidates);
+  let requests = Hashtbl.fold (fun i mode acc ->
+      { Probeio.sink = copies.(i).sink; key = copies.(i).chunk.key; mode } :: acc) modes [] in
+  let answers = probe_all names requests in
+  let checked = List.mapi (fun i copy ->
+      let mode = Hashtbl.find_opt modes i in
+      let response = Hashtbl.find_opt answers (copy.sink, copy.chunk.key) in
+      (* a request without a result line counts as unreachable *)
+      let result = match response with
+        | Some r -> r.result
+        | None -> Distribution.NoAnswer Distribution.no_result in
+      { copy; mode; response; result })
+      (Array.to_list copies) in
+  let now = Relchunks.utc_now () in
+  let saved = match Lwt_main.run (save_checks mconf (List.map (fun (aid, _, _) ->
+      (aid, List.filter_map (fun c -> if c.copy.aid = aid then to_check now c else None) checked)) records)) with
+    | Ok () -> true
+    | Error msg -> Printf.eprintf "%s\n" msg; false in
+  List.iter (fun c ->
+      if not (Distribution.is_healthy c.result) then
+        Printf.printf "%s %s %s: %s\n" (Assembly.short_aid c.copy.aid) c.copy.sink c.copy.chunk.key (Probeio.result_name c.result))
+    checked;
+  List.iter (report_sink checked) (List.sort_uniq compare (List.map (fun c -> c.copy.sink) checked));
+  let safe = List.map (report_assembly checked) records |> List.for_all Fun.id in
+  report_costs costs (Sinkconfig.currency jconf) checked;
+  if saved && readable && safe && List.for_all (fun c -> Distribution.is_healthy c.result) checked then 0 else 1
+
+let () = exit (main ())

@@ -19,7 +19,7 @@ type chunk = {
   copies : copy list
 }
 
-let segment_size = 16384
+let segment_size = Conversion.n2i Distribution.segment_size
 
 let my_id = ref "unset"
 let my_log = ref "unset (0.0.1)"
@@ -106,11 +106,11 @@ let record2json chunks : Git_store.contents =
 let msg_info msg = Git_info.v ~author:!my_log "%s" msg
 
 let add aid chunks db =
-  let msg = Fmt.str "distribution of assembly %s" aid in
+  let msg = Fmt.str "distribution of assembly %s" (Assembly.short_aid aid) in
   try%lwt
     let%lwt () = Git_store.set_exn ~info:(msg_info msg) db (repo_path aid) (record2json chunks) in
     Lwt.return (Ok db)
-  with e -> Lwt.return (Error (Printf.sprintf "cannot store the record of assembly %s: %s" aid (Printexc.to_string e)))
+  with e -> Lwt.return (Error (Printf.sprintf "cannot store the record of assembly %s: %s" (Assembly.short_aid aid) (Printexc.to_string e)))
 
 let assoc = function
   | `O l -> l
@@ -141,6 +141,12 @@ let find aid db =
   | Some j ->
     Lwt.return (try Ok (Some (json2record j))
                 with Failure _ | Not_found ->
-                  Error (Printf.sprintf "the record of assembly %s is damaged" aid))
+                  Error (Printf.sprintf "the record of assembly %s is damaged" (Assembly.short_aid aid)))
+
+let aids db =
+  let names path = Lwt.map (List.map fst) (Git_store.list db path) in
+  let* d1s = names [!my_id;"relchunks"] in
+  let* ls = Lwt_list.map_s (fun d1 -> names [!my_id;"relchunks";d1]) d1s in
+  Lwt.return (List.sort compare (List.concat ls))
 
 let close_map db = Git_store.Repo.close (Git_store.repo db)

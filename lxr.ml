@@ -107,6 +107,13 @@ module type EqLtLe =
   type t
  end
 
+module type TotalLeBool' =
+ sig
+  type t
+
+  val leb : t -> t -> bool
+ end
+
 module MakeOrderTac =
  functor (O:EqLtLe) ->
  functor (P:sig
@@ -641,6 +648,24 @@ let rec nth n0 l default =
   | S m -> (match l with
             | [] -> default
             | _ :: l' -> nth m l' default)
+
+(** val firstn : nat -> 'a1 list -> 'a1 list **)
+
+let rec firstn n0 l =
+  match n0 with
+  | O -> []
+  | S n1 -> (match l with
+             | [] -> []
+             | a :: l0 -> a :: (firstn n1 l0))
+
+(** val skipn : nat -> 'a1 list -> 'a1 list **)
+
+let rec skipn n0 l =
+  match n0 with
+  | O -> l
+  | S n1 -> (match l with
+             | [] -> []
+             | _ :: l0 -> skipn n1 l0)
 
 (** val removelast : 'a1 list -> 'a1 list **)
 
@@ -1670,6 +1695,11 @@ module Assembly =
   let mkaid c =
     Utilities.rnd256 c.Configuration.my_id
 
+  (** val short_aid : aid_t -> string **)
+
+  let short_aid a =
+    substring O (S (S (S (S (S (S (S (S O)))))))) a
+
   type snapshot_t = positive
 
   type assemblyinformation = { nchunks : Nchunks.t; aid : aid_t; apos : n }
@@ -2394,7 +2424,7 @@ module Environment =
       Tracer.conditionalTrace e0.econfig.Configuration.trace (N.ltb N0 apos0)
         Tracer.Coq_info (Some
         ((^) "finalising assembly "
-          ((^) a0.Assembly.aid
+          ((^) (Assembly.short_aid a0.Assembly.aid)
             ((^) " with apos = " (Conversion.i2s (Conversion.n2i apos0))))))
         (fun _ ->
         let (a, b) = Assembly.finish a0 e0.cur_buffer in
@@ -2404,9 +2434,11 @@ module Environment =
         in
         Tracer.optionalTrace e0.econfig.Configuration.trace
           (Assembly.encrypt a b ki) Tracer.Coq_warning (Some
-          ((^) "failed to encrypt assembly: " a.Assembly.aid)) (fun _ ->
-          None) Tracer.Coq_info (Some
-          ((^) "encrypted assembly: " a.Assembly.aid)) (fun pat ->
+          ((^) "failed to encrypt assembly: "
+            (Assembly.short_aid a.Assembly.aid)))
+          (fun _ -> None) Tracer.Coq_info (Some
+          ((^) "encrypted assembly: " (Assembly.short_aid a.Assembly.aid)))
+          (fun pat ->
           let (a', b') = pat in
           let n0 = Assembly.extract e0.econfig a' b' in
           Tracer.conditionalTrace e0.econfig.Configuration.trace
@@ -2414,13 +2446,13 @@ module Environment =
             Tracer.Coq_info None (fun _ -> Some (a.Assembly.aid, ki))
             Tracer.Coq_warning (Some
             ((^) "failed to write all chunks of assembly "
-              ((^) a.Assembly.aid
+              ((^) (Assembly.short_aid a.Assembly.aid)
                 ((^) ": "
                   ((^) (Conversion.i2s (Conversion.n2i n0)) " bytes written")))))
             (fun _ -> None)))
         Tracer.Coq_info (Some
         ((^) "not finalising empty assembly "
-          ((^) a0.Assembly.aid
+          ((^) (Assembly.short_aid a0.Assembly.aid)
             ((^) " with apos = " (Conversion.i2s (Conversion.n2i apos0))))))
         (fun _ -> None)
 
@@ -2642,8 +2674,8 @@ module AssemblyCache =
   (** val prepare_assemblycache :
       Configuration.configuration -> positive -> assemblycache **)
 
-  let prepare_assemblycache c size =
-    { acenvs = []; acsize = (Coq_Pos.to_nat size); acwriteenv =
+  let prepare_assemblycache c size0 =
+    { acenvs = []; acsize = (Coq_Pos.to_nat size0); acwriteenv =
       (Environment.EnvironmentWritable.initial_environment c); acconfig = c;
       acwriteq = []; acreadq = []; acfbstore =
       (Store.FBlockListStore.init c); ackstore = (Store.KeyListStore.init c);
@@ -3256,6 +3288,63 @@ module Make =
     Raw.equal
  end
 
+module Sort =
+ functor (X:TotalLeBool') ->
+ struct
+  (** val merge : X.t list -> X.t list -> X.t list **)
+
+  let rec merge l1 l2 =
+    let rec merge_aux l3 =
+      match l1 with
+      | [] -> l3
+      | a1 :: l1' ->
+        (match l3 with
+         | [] -> l1
+         | a2 :: l2' ->
+           if X.leb a1 a2 then a1 :: (merge l1' l3) else a2 :: (merge_aux l2'))
+    in merge_aux l2
+
+  (** val merge_list_to_stack :
+      X.t list option list -> X.t list -> X.t list option list **)
+
+  let rec merge_list_to_stack stack l =
+    match stack with
+    | [] -> (Some l) :: []
+    | y :: stack' ->
+      (match y with
+       | Some l' -> None :: (merge_list_to_stack stack' (merge l' l))
+       | None -> (Some l) :: stack')
+
+  (** val merge_stack : X.t list option list -> X.t list **)
+
+  let rec merge_stack = function
+  | [] -> []
+  | y :: stack' ->
+    (match y with
+     | Some l -> merge l (merge_stack stack')
+     | None -> merge_stack stack')
+
+  (** val iter_merge : X.t list option list -> X.t list -> X.t list **)
+
+  let rec iter_merge stack = function
+  | [] -> merge_stack stack
+  | a :: l' -> iter_merge (merge_list_to_stack stack (a :: [])) l'
+
+  (** val sort : X.t list -> X.t list **)
+
+  let sort =
+    iter_merge []
+
+  (** val flatten_stack : X.t list option list -> X.t list **)
+
+  let rec flatten_stack = function
+  | [] -> []
+  | o :: stack' ->
+    (match o with
+     | Some l -> app l (flatten_stack stack')
+     | None -> flatten_stack stack')
+ end
+
 module Distribution =
  struct
   module SMap = Make(String_as_OT)
@@ -3290,6 +3379,27 @@ module Distribution =
   | Copied -> true
   | Present -> true
   | _ -> false
+
+  type 'a lookup =
+  | Found of 'a
+  | Missing
+  | Unreachable of z
+
+  (** val lookup_rect :
+      ('a1 -> 'a2) -> 'a2 -> (z -> 'a2) -> 'a1 lookup -> 'a2 **)
+
+  let lookup_rect f f0 f1 = function
+  | Found a -> f a
+  | Missing -> f0
+  | Unreachable code -> f1 code
+
+  (** val lookup_rec :
+      ('a1 -> 'a2) -> 'a2 -> (z -> 'a2) -> 'a1 lookup -> 'a2 **)
+
+  let lookup_rec f f0 f1 = function
+  | Found a -> f a
+  | Missing -> f0
+  | Unreachable code -> f1 code
 
   type direction =
   | PUT
@@ -3381,6 +3491,10 @@ module Distribution =
     val get : coq_K -> coq_Sink -> coq_Sink * copy_result
 
     val list_n : n -> coq_Sink -> coq_Sink * coq_K list
+
+    val size : coq_K -> coq_Sink -> coq_Sink * n lookup
+
+    val hash_range : coq_K -> n -> n -> coq_Sink -> coq_Sink * string lookup
    end
 
   (** val no_sink_dir : z **)
@@ -3413,6 +3527,16 @@ module Distribution =
   let remove_failed =
     Zneg (XO (XI (XI (XI (XO (XI (XI (XI (XI XH)))))))))
 
+  (** val read_failed : z **)
+
+  let read_failed =
+    Zneg (XO (XO (XO (XO (XI (XI (XI (XI (XI XH)))))))))
+
+  (** val no_result : z **)
+
+  let no_result =
+    Zneg (XI (XO (XO (XO (XI (XI (XI (XI (XI XH)))))))))
+
   (** val local_path : ('a1, 'a2) sink -> string -> string **)
 
   let local_path s k =
@@ -3435,6 +3559,33 @@ module Distribution =
     let dir = Filesystem.Path.parent p in
     (||) (Filesystem.Path.is_directory dir)
       (Filesystem.create_directories dir)
+
+  (** val close_with : Cstdio.fptr -> string lookup -> string lookup **)
+
+  let close_with f r =
+    match Cstdio.fclose f with
+    | Some _ -> r
+    | None -> Unreachable read_failed
+
+  (** val hash_file_range : string -> n -> n -> string lookup **)
+
+  let hash_file_range p offset len =
+    match Cstdio.fopen p Cstdio.read_mode with
+    | Some f ->
+      (match Cstdio.fseek f offset with
+       | Some f' ->
+         (match Cstdio.fread f' len with
+          | Some p0 ->
+            let (n0, b) = p0 in
+            close_with f
+              (if N.eqb n0 len
+               then Found
+                      (Cstdio.BufferEncrypted.calc_checksum
+                        (Cstdio.BufferEncrypted.from_buffer b))
+               else Unreachable read_failed)
+          | None -> close_with f (Unreachable read_failed))
+       | None -> close_with f (Unreachable read_failed))
+    | None -> Unreachable read_failed
 
   (** val sample : (n -> n) -> nat -> 'a1 list -> 'a1 list **)
 
@@ -3582,6 +3733,31 @@ module Distribution =
 
     let list_n n0 s =
       (s, (sample Utilities.rnd (N.to_nat n0) (list_keys s)))
+
+    (** val size : coq_K -> coq_Sink -> coq_Sink * n lookup **)
+
+    let size k s =
+      let base = Filesystem.Path.from_string s.connection in
+      let p = Filesystem.Path.from_string (sink_path s k) in
+      (s,
+      (if negb (Filesystem.Path.is_directory base)
+       then Unreachable no_sink_dir
+       else if Filesystem.Path.is_regular_file p
+            then Found (Filesystem.Path.file_size p)
+            else Missing))
+
+    (** val hash_range :
+        coq_K -> n -> n -> coq_Sink -> coq_Sink * string lookup **)
+
+    let hash_range k offset len s =
+      let base = Filesystem.Path.from_string s.connection in
+      let p = Filesystem.Path.from_string (sink_path s k) in
+      (s,
+      (if negb (Filesystem.Path.is_directory base)
+       then Unreachable no_sink_dir
+       else if Filesystem.Path.is_regular_file p
+            then hash_file_range (sink_path s k) offset len
+            else Missing))
    end
 
   type s3sink = { s3protocol : string; s3host : string; s3port : string;
@@ -3643,6 +3819,22 @@ module Distribution =
    Elykseer_base.S3access.list_objects ~protocol:c.s3protocol ~host:c.s3host ~port:c.s3port
      ~user:cr.s3user ~password:cr.s3password ~prefix
 
+  (** val s3_head_object : s3sink -> s3credentials -> string -> z * n **)
+
+  let s3_head_object = fun c cr res ->
+   let code, n = Elykseer_base.S3access.head_object ~protocol:c.s3protocol ~host:c.s3host ~port:c.s3port
+     ~user:cr.s3user ~password:cr.s3password ~resource:res in
+   (Conversion.i2z code, Conversion.i2n n)
+
+  (** val s3_get_range :
+      s3sink -> s3credentials -> string -> n -> n -> z * (n * string) **)
+
+  let s3_get_range = fun c cr res offset len ->
+   let code, n, h = Elykseer_base.S3access.get_range ~protocol:c.s3protocol ~host:c.s3host ~port:c.s3port
+     ~user:cr.s3user ~password:cr.s3password ~resource:res
+     ~offset:(Conversion.n2i offset) ~length:(Conversion.n2i len) in
+   (Conversion.i2z code, (Conversion.i2n n, h))
+
   (** val s3_result : z -> copy_result **)
 
   let s3_result code =
@@ -3658,6 +3850,16 @@ module Distribution =
               (Z.eqb code (Zpos (XO (XO (XO (XI (XI (XO (XO (XI XH))))))))))
          then Retry code
          else Failed code
+
+  (** val s3_lookup : z -> 'a1 -> 'a1 lookup **)
+
+  let s3_lookup code a =
+    if (&&) (Z.leb (Zpos (XO (XO (XO (XI (XO (XO (XI XH)))))))) code)
+         (Z.ltb code (Zpos (XO (XO (XI (XI (XO (XI (XO (XO XH))))))))))
+    then Found a
+    else if Z.eqb code (Zpos (XO (XO (XI (XO (XI (XO (XO (XI XH)))))))))
+         then Missing
+         else Unreachable code
 
   (** val s3_default_retry : retrypolicy **)
 
@@ -3755,6 +3957,26 @@ module Distribution =
       (s,
         (sample Utilities.rnd (N.to_nat n0)
           (s3_list_objects s.connection s.creds s.connection.s3prefix)))
+
+    (** val size : coq_K -> coq_Sink -> coq_Sink * n lookup **)
+
+    let size k s =
+      let (code, n0) = s3_head_object s.connection s.creds (resource s k) in
+      (s, (s3_lookup code n0))
+
+    (** val hash_range :
+        coq_K -> n -> n -> coq_Sink -> coq_Sink * string lookup **)
+
+    let hash_range k offset len s =
+      let (code, p) =
+        s3_get_range s.connection s.creds (resource s k) offset len
+      in
+      let (n0, h) = p in
+      (s,
+      (match s3_lookup code h with
+       | Found h' ->
+         if N.eqb n0 len then Found h' else Unreachable read_failed
+       | x -> x))
    end
 
   type sink_type =
@@ -3846,6 +4068,40 @@ module Distribution =
     map fst
       (filter (fun e -> negb (existsb (fun s -> held_by (sname s) e) sinks))
         hs)
+
+  (** val is_chunk_answer : n lookup -> bool **)
+
+  let is_chunk_answer = function
+  | Found n0 -> N.eqb n0 chunk_size
+  | _ -> false
+
+  (** val answered : n lookup -> bool **)
+
+  let answered = function
+  | Unreachable _ -> false
+  | _ -> true
+
+  (** val ask :
+      ('a1 -> string -> n lookup) -> 'a1 list -> string list ->
+      (string * ('a1 * n lookup) list) list **)
+
+  let ask size0 sinks ks =
+    map (fun k -> (k, (map (fun s -> (s, (size0 s k))) sinks))) ks
+
+  (** val holders :
+      ('a1 -> string) -> (string * ('a1 * n lookup) list) list ->
+      (string * string list) list **)
+
+  let holders sname a =
+    map (fun e -> ((fst e),
+      (map (fun sa -> sname (fst sa))
+        (filter (fun sa -> is_chunk_answer (snd sa)) (snd e)))))
+      a
+
+  (** val all_answered : (string * ('a1 * n lookup) list) list -> bool **)
+
+  let all_answered a =
+    forallb (fun e -> forallb (fun sa -> answered (snd sa)) (snd e)) a
 
   (** val delay : retrypolicy -> nat -> n **)
 
@@ -4099,6 +4355,20 @@ module Distribution =
           (fun _ -> ((), (Utilities.now_ms ()))) (fun _ due -> ((),
           (Utilities.sleep_until due))) () p))
 
+  (** val sink_size : sink_type -> string -> n lookup **)
+
+  let sink_size s k =
+    match s with
+    | S3 x -> snd (S3Sink.size k x)
+    | FS x -> snd (FSSink.size k x)
+
+  (** val sink_hash_range : sink_type -> string -> n -> n -> string lookup **)
+
+  let sink_hash_range s k offset len =
+    match s with
+    | S3 x -> snd (S3Sink.hash_range k offset len x)
+    | FS x -> snd (FSSink.hash_range k offset len x)
+
   (** val restore_ok : string list -> ('a1, string) final list -> bool **)
 
   let restore_ok ks fs =
@@ -4112,6 +4382,248 @@ module Distribution =
     match d with
     | PUT -> distribution_ok fs
     | GET -> restore_ok ks fs
+
+  (** val segment_size : n **)
+
+  let segment_size =
+    Npos (XO (XO (XO (XO (XO (XO (XO (XO (XO (XO (XO (XO (XO (XO
+      XH))))))))))))))
+
+  (** val segments : n **)
+
+  let segments =
+    Npos (XO (XO (XO (XO XH))))
+
+  type probe_mode =
+  | ProbeExists
+  | ProbeRange of n * string
+  | ProbeFull of string
+
+  (** val probe_mode_rect :
+      'a1 -> (n -> string -> 'a1) -> (string -> 'a1) -> probe_mode -> 'a1 **)
+
+  let probe_mode_rect f f0 f1 = function
+  | ProbeExists -> f
+  | ProbeRange (segment, sha3) -> f0 segment sha3
+  | ProbeFull sha3 -> f1 sha3
+
+  (** val probe_mode_rec :
+      'a1 -> (n -> string -> 'a1) -> (string -> 'a1) -> probe_mode -> 'a1 **)
+
+  let probe_mode_rec f f0 f1 = function
+  | ProbeExists -> f
+  | ProbeRange (segment, sha3) -> f0 segment sha3
+  | ProbeFull sha3 -> f1 sha3
+
+  type probe_result =
+  | Healthy
+  | Lost
+  | WrongSize
+  | Damaged
+  | NoAnswer of z
+
+  (** val probe_result_rect :
+      'a1 -> 'a1 -> 'a1 -> 'a1 -> (z -> 'a1) -> probe_result -> 'a1 **)
+
+  let probe_result_rect f f0 f1 f2 f3 = function
+  | Healthy -> f
+  | Lost -> f0
+  | WrongSize -> f1
+  | Damaged -> f2
+  | NoAnswer code -> f3 code
+
+  (** val probe_result_rec :
+      'a1 -> 'a1 -> 'a1 -> 'a1 -> (z -> 'a1) -> probe_result -> 'a1 **)
+
+  let probe_result_rec f f0 f1 f2 f3 = function
+  | Healthy -> f
+  | Lost -> f0
+  | WrongSize -> f1
+  | Damaged -> f2
+  | NoAnswer code -> f3 code
+
+  (** val probe_data : probe_mode -> ((n * n) * string) option **)
+
+  let probe_data = function
+  | ProbeExists -> None
+  | ProbeRange (i, h) -> Some (((N.mul i segment_size), segment_size), h)
+  | ProbeFull h -> Some ((N0, chunk_size), h)
+
+  (** val probe :
+      n lookup -> (n -> n -> string lookup) -> probe_mode -> probe_result **)
+
+  let probe size0 hash m =
+    match size0 with
+    | Found n0 ->
+      if negb (N.eqb n0 chunk_size)
+      then WrongSize
+      else (match probe_data m with
+            | Some p ->
+              let (p0, expected) = p in
+              let (offset, len) = p0 in
+              (match hash offset len with
+               | Found h -> if (=) h expected then Healthy else Damaged
+               | Missing -> Lost
+               | Unreachable c -> NoAnswer c)
+            | None -> Healthy)
+    | Missing -> Lost
+    | Unreachable c -> NoAnswer c
+
+  (** val probe_bytes : probe_mode -> probe_result -> n **)
+
+  let probe_bytes m = function
+  | Healthy ->
+    (match probe_data m with
+     | Some p -> let (p0, _) = p in let (_, len) = p0 in len
+     | None -> N0)
+  | Damaged ->
+    (match probe_data m with
+     | Some p -> let (p0, _) = p in let (_, len) = p0 in len
+     | None -> N0)
+  | _ -> N0
+
+  (** val remember : probe_result -> probe_result -> probe_result **)
+
+  let remember old new0 =
+    match old with
+    | Damaged -> (match new0 with
+                  | NoAnswer _ -> Damaged
+                  | _ -> new0)
+    | _ -> new0
+
+  (** val is_healthy : probe_result -> bool **)
+
+  let is_healthy = function
+  | Healthy -> true
+  | _ -> false
+
+  (** val at_risk : (string * probe_result list) list -> string list **)
+
+  let at_risk cs =
+    map fst (filter (fun e -> negb (existsb is_healthy (snd e))) cs)
+
+  type candidate = { c_id : n; c_hashed : bool; c_damaged : bool;
+                     c_sampled : n; c_full : n; c_lot : n }
+
+  (** val c_id : candidate -> n **)
+
+  let c_id c =
+    c.c_id
+
+  (** val c_hashed : candidate -> bool **)
+
+  let c_hashed c =
+    c.c_hashed
+
+  (** val c_damaged : candidate -> bool **)
+
+  let c_damaged c =
+    c.c_damaged
+
+  (** val c_sampled : candidate -> n **)
+
+  let c_sampled c =
+    c.c_sampled
+
+  (** val c_full : candidate -> n **)
+
+  let c_full c =
+    c.c_full
+
+  (** val c_lot : candidate -> n **)
+
+  let c_lot c =
+    c.c_lot
+
+  type depth =
+  | ByExists
+  | ByRange
+  | ByFull
+
+  (** val depth_rect : 'a1 -> 'a1 -> 'a1 -> depth -> 'a1 **)
+
+  let depth_rect f f0 f1 = function
+  | ByExists -> f
+  | ByRange -> f0
+  | ByFull -> f1
+
+  (** val depth_rec : 'a1 -> 'a1 -> 'a1 -> depth -> 'a1 **)
+
+  let depth_rec f f0 f1 = function
+  | ByExists -> f
+  | ByRange -> f0
+  | ByFull -> f1
+
+  module KeyOrder =
+   struct
+    type t = n * candidate
+
+    (** val leb : t -> t -> bool **)
+
+    let leb x y =
+      N.leb (fst x) (fst y)
+   end
+
+  module KeySort = Sort(KeyOrder)
+
+  (** val by_key : (candidate -> n) -> candidate list -> candidate list **)
+
+  let by_key key0 cs =
+    map snd (KeySort.sort (map (fun c -> ((key0 c), c)) cs))
+
+  (** val quota : n -> n -> nat **)
+
+  let quota ppm n0 =
+    N.to_nat
+      (N.min n0
+        (N.div
+          (N.add (N.mul ppm n0) (Npos (XI (XI (XI (XI (XI (XI (XO (XO (XO (XI
+            (XO (XO (XO (XO (XI (XO (XI (XI (XI XH)))))))))))))))))))))
+          (Npos (XO (XO (XO (XO (XO (XO (XI (XO (XO (XI (XO (XO (XO (XO (XI
+          (XO (XI (XI (XI XH))))))))))))))))))))))
+
+  (** val first_by :
+      (candidate -> n) -> nat -> candidate list -> candidate list * candidate
+      list **)
+
+  let first_by key0 k cs =
+    let s = by_key key0 cs in ((firstn k s), (skipn k s))
+
+  (** val pick_some :
+      (candidate -> n) -> nat -> candidate list -> candidate list * candidate
+      list **)
+
+  let pick_some age k cs =
+    let (old, r) = first_by age k cs in
+    let (drawn, others) =
+      first_by (fun c -> c.c_lot)
+        (quota (Npos (XO (XO (XO (XO (XO (XI (XO (XI (XO (XI (XI (XO (XO (XO
+          (XO (XI XH))))))))))))))))) (N.of_nat k))
+        r
+    in
+    ((app old drawn), others)
+
+  (** val select : n -> n -> candidate list -> (candidate * depth) list **)
+
+  let select full_ppm range_ppm cs =
+    let hashed = filter (fun c -> c.c_hashed) cs in
+    let n0 = N.of_nat (length hashed) in
+    let (f, r) =
+      pick_some (fun c -> c.c_full) (quota full_ppm n0)
+        (filter (fun c -> negb c.c_damaged) hashed)
+    in
+    let (g, s) = pick_some (fun c -> c.c_sampled) (quota range_ppm n0) r in
+    app
+      (map (fun c -> (c, ByFull))
+        (app (filter (fun c -> c.c_damaged) hashed) f))
+      (app (map (fun c -> (c, ByRange)) g)
+        (map (fun c -> (c, ByExists))
+          (app s (filter (fun c -> negb c.c_hashed) cs))))
+
+  (** val segment_of : candidate -> n **)
+
+  let segment_of c =
+    N.modulo c.c_lot segments
  end
 
 module Processor =
