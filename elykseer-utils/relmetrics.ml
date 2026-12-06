@@ -110,13 +110,20 @@ let measured2json (m : measured) : Git_store.contents =
      ; "ok", n s.st_ok
      ; "failed", n s.st_failed
      ; "consecutive_failures", n s.st_consec
+     ; "recent_us", `A (List.map n s.st_recent)
      ; "updated_s", `String (string_of_int m.updated_s) ]
 
 let json2measured = function
   | `O o ->
     let n k = Conversion.i2n (max 0 (Relutils.get_int k o)) in
+    (* entries written before hedging have none *)
+    let recent = if not (List.mem_assoc "recent_us" o) then [] else
+        List.map (function
+            | `String v -> Conversion.i2n (max 0 (int_of_string v))
+            | _ -> failwith "not a number")
+          (Relutils.get_arr "recent_us" o) in
     { stats = { Distribution.st_lat_us = n "lat_us"; st_bw = n "bw_bytes_s"; st_samples = n "samples";
-                st_ok = n "ok"; st_failed = n "failed"; st_consec = n "consecutive_failures" }
+                st_ok = n "ok"; st_failed = n "failed"; st_consec = n "consecutive_failures"; st_recent = recent }
     ; updated_s = Relutils.get_int "updated_s" o }
   | _ -> failwith "not an object"
 

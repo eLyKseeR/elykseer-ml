@@ -32,7 +32,7 @@ let argspec =
     ("-d", Arg.Set_string arg_dbpath, "sets database path");
     ("-n", Arg.Int (fun _ -> prerr_endline "lxr_restore: parameter -n is obsolete and ignored, the number of chunks is read from the key information"), "obsolete, ignored");
     ("-i", Arg.Set_string arg_myid, "sets own identifier");
-    ("--sources", Arg.Set_string arg_sources, "sets path of a sink configuration: missing chunks are first fetched from the sinks into the chunk directory");
+    ("--sources", Arg.Set_string arg_sources, "sets path of a sink configuration: the missing chunks of an assembly are fetched from the sinks into the chunk directory when it is read");
     ("-m", Arg.Set_string arg_metricspath, "sets path of the repository for transfer measurements (with --sources)");
     ("--insecure", Arg.Set arg_insecure, "with --sources: allows http to non-local hosts and a sink configuration with inline secrets that is readable by group or others");
     ("--no-seal", Arg.Set arg_noseal, "keep decrypted assemblies in memory unsealed (also: LXR_SEAL=0); for debugging and measurements");
@@ -116,35 +116,47 @@ let ensure_keys_available (ac0 : AssemblyCache.assemblycache) relk rels =
                     in
   Lwt.return { ac0 with ackstore = kstore' }
 
-(* brings the chunks of one assembly into the chunk directory. A problem is only
-   reported here: the restore decides for each file whether its data is there *)
-let fetch_assembly (src : Sourcing.t) relk aid =
-  match%lwt Relkeys.find aid relk with
-  | None -> Lwt.return ()      (* the restore reports the missing key *)
-  | Some (ki : Assembly.keyinformation) ->
-    let nchunks = Nchunks.from_int (Conversion.p2i ki.localnchunks) in
-    let keys = Distribution.enumerate_chunk_keys src.conf aid nchunks in
-    let short = Assembly.short_aid aid in
-    let fetch chunks held =
-      let r = Sourcing.fetch src ~expected:(Sourcing.expected chunks) held in
-      if r.missing <> [] then
-        Printf.eprintf "assembly %s: %d chunks could not be fetched\n%!" short (List.length r.missing)
-      else if !arg_verbose && r.results <> [] then
-        Printf.eprintf "assembly %s: chunks fetched from the sinks\n%!" short;
-      Lwt.return () in
-    let local k =
-      Distribution.is_chunk_file (Filesystem.Path.from_string (Filename.concat src.conf.path_chunks k)) in
-    match%lwt Sourcing.find_record src.conf aid with
-    | Error msg -> Printf.eprintf "%s\n%!" msg; Lwt.return ()
-    | Ok (Some chunks) -> fetch chunks (List.map (fun k -> (k, Relchunks.sinks_of k chunks)) keys)
-    (* nothing is recorded: the sinks are only asked if chunks are missing *)
-    | Ok None when List.for_all local keys -> Lwt.return ()
-    | Ok None ->
-      (* a restore does not write the database: local chunks that may be damaged
-         must not become the recorded ones *)
-      match%lwt Sourcing.discover ~record:false src aid keys with
-      | Error msg -> Printf.eprintf "%s\n%!" msg; Lwt.return ()
-      | Ok (held, _) -> fetch [] held
+(* brings the chunks of one assembly into the chunk directory, given its number of
+   chunks and its record. A problem is only reported here: the restore decides for
+   each file whether its data is there *)
+let fetch_assembly (src : Sourcing.t) aid (nchunks, record) =
+  let keys = Distribution.enumerate_chunk_keys src.conf aid nchunks in
+  let short = Assembly.short_aid aid in
+  let fetch chunks held =
+    let r = Sourcing.fetch src ~expected:(Sourcing.expected chunks) held in
+    if r.missing <> [] then
+      Printf.eprintf "assembly %s: %d chunks could not be fetched\n%!" short (List.length r.missing)
+    else if !arg_verbose && r.results <> [] then
+      Printf.eprintf "assembly %s: chunks fetched from the sinks\n%!" short in
+  let local k =
+    Distribution.is_chunk_file (Filesystem.Path.from_string (Filename.concat src.conf.path_chunks k)) in
+  match record with
+  | Error msg -> Printf.eprintf "%s\n%!" msg
+  | Ok (Some chunks) -> fetch chunks (List.map (fun k -> (k, Relchunks.sinks_of k chunks)) keys)
+  (* nothing is recorded: the sinks are only asked if chunks are missing *)
+  | Ok None when List.for_all local keys -> ()
+  | Ok None ->
+    (* a restore does not write the database: local chunks that may be damaged
+       must not become the recorded ones *)
+    match Sourcing.ask src aid keys with
+    | Error msg -> Printf.eprintf "%s\n%!" msg
+    | Ok found -> fetch [] found.held
+
+(* lets the assembly cache fetch the chunks of an assembly when it needs them
+   (Assembly.recall). The database is read before: recall cannot wait for it *)
+let source_on_demand (src : Sourcing.t) relk aids =
+  let%lwt known = Lwt_list.filter_map_s (fun aid ->
+      match%lwt Relkeys.find aid relk with
+      | None -> Lwt.return None      (* the restore reports the missing key *)
+      | Some (ki : Assembly.keyinformation) ->
+        let nchunks = Nchunks.from_int (Conversion.p2i ki.localnchunks) in
+        let%lwt record = Sourcing.find_record src.conf aid in
+        Lwt.return (Some (aid, (nchunks, record)))) aids in
+  let waiting = Hashtbl.of_seq (List.to_seq known) in
+  (* each assembly once: the cache may ask again for one it could not read *)
+  Elykseer_base.Source_hook.hook := (fun aid ->
+      Option.iter (fun a -> Hashtbl.remove waiting aid; fetch_assembly src aid a) (Hashtbl.find_opt waiting aid));
+  Lwt.return ()
 
 (* returns the number of files that failed to restore *)
 let restore_files (proc0 : Processor.processor) src relf relk basep fns =
@@ -156,11 +168,7 @@ let restore_files (proc0 : Processor.processor) src relf relk basep fns =
                              Lwt.return (fn, ofbs)) fns in
             let%lwt () = match src with
               | None -> Lwt.return ()
-              | Some src ->
-                let%lwt () = Lwt_list.iter_s (fetch_assembly src relk) (assembly_ids rels) in
-                match%lwt Sourcing.save src with
-                | Ok () -> Lwt.return ()
-                | Error msg -> Lwt_io.eprintl msg in
+              | Some src -> source_on_demand src relk (assembly_ids rels) in
             let%lwt ac' = ensure_keys_available proc0.cache relk rels in
             let proc1 = { proc0 with cache = ac'} in
               let nf = List.length fns in
@@ -168,6 +176,12 @@ let restore_files (proc0 : Processor.processor) src relf relk basep fns =
                                        let%lwt (c',ok,proc') = restore_file proc basep fn in
                                        Lwt.return(c + c', (if ok then k + 1 else k), proc')
                                      ) (0,0,proc1) rels in
+              let%lwt () = match src with
+                | None -> Lwt.return ()
+                | Some src ->
+                  match%lwt Sourcing.save src with
+                  | Ok () -> Lwt.return ()
+                  | Error msg -> Lwt_io.eprintl msg in
               let nfailed = nf - nok in
               let%lwt () = if !arg_verbose || nfailed > 0 then
                 Lwt_io.printlf "  %s %d of %d files with %d bytes in total" (if !arg_verify then "verified" else "restored") nok nf cnt

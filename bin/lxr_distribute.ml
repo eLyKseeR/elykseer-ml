@@ -49,14 +49,13 @@ let anon_args_fun fn =
   | Some w when w >= 0 -> arg_weights := w :: !arg_weights
   | _ -> raise (Arg.Bad (Printf.sprintf "weight must be a non-negative integer: '%s'" fn))
 
-let sink_label = function
-  | Distribution.FS s -> "FS " ^ s.name
-  | Distribution.S3 s -> "S3 " ^ s.name
+let sink_label s = Sinkconfig.kind s ^ " " ^ Distribution.sink_name s
 
 let result_label = function
   | Distribution.Copied -> "copied"
   | Distribution.Present -> "present"
   | Distribution.Retry c -> Printf.sprintf "retry %d" (Conversion.z2i c)
+  | Distribution.Failed c when c = Distribution.hedged_out -> "given up, another sink was faster"
   | Distribution.Failed c -> Printf.sprintf "failed %d" (Conversion.z2i c)
 
 (* the number of chunks of the assembly, from its key in the database *)
@@ -77,14 +76,15 @@ let print_plan plan =
 let print_results results =
   List.iter (fun (f : _ Distribution.final) ->
       let ok = Distribution.is_ok f.f_result in
-      if !arg_verbose || not ok then
+      if !arg_verbose || not (ok || f.f_result = Distribution.Failed Distribution.hedged_out) then
         Printf.printf "%s %s: %s after %d attempt%s\n" (sink_label f.f_sink) f.f_key
           (result_label f.f_result) (Sinkconfig.int_of_nat f.f_attempts) (if Sinkconfig.int_of_nat f.f_attempts = 1 then "" else "s"))
     results
 
 (* 1 if the chunks did not all arrive *)
 let incomplete results =
-  let nfailed = List.length (List.filter (fun (f : _ Distribution.final) -> not (Distribution.is_ok f.f_result)) results) in
+  let nfailed = List.length (List.filter (fun (f : _ Distribution.final) ->
+      not (Distribution.is_ok f.f_result || f.f_result = Distribution.Failed Distribution.hedged_out)) results) in
   if nfailed = 0 then Printf.eprintf "distribution incomplete: chunks are missing\n"
   else Printf.eprintf "distribution incomplete: %d cop%s failed\n" nfailed (if nfailed = 1 then "y" else "ies");
   1
@@ -230,7 +230,7 @@ let main () = Arg.parse argspec anon_args_fun usage_msg;
       | None when !arg_dryrun ->
         failure 1 (Printf.sprintf "no distribution of assembly '%s' is recorded: a dry run does not ask the sinks" (Assembly.short_aid !arg_aid))
       | None ->
-        match Lwt_main.run (Sourcing.discover ~record:true src !arg_aid keys) with
+        match Lwt_main.run (Sourcing.discover src !arg_aid keys) with
         | Error msg -> failure 1 msg
         | Ok (held, recorded) ->
           let chunks = Option.value (record ()) ~default:[] in

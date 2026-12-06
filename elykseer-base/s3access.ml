@@ -2,12 +2,20 @@
    Every function makes one synchronous request and returns the HTTP status code,
    or a negated curl error code; the decisions are made in Coq. *)
 
+(* "eu-west-3", "us-west-004": two letters, words, a number *)
+let is_region label =
+  match String.split_on_char '-' label with
+  | cc :: (_ :: _ :: _ as rest) ->
+    String.length cc = 2 && String.for_all (function 'a'..'z' -> true | _ -> false) cc
+    && (let digits = List.nth rest (List.length rest - 1) in
+        digits <> "" && String.for_all (function '0'..'9' -> true | _ -> false) digits)
+    && List.for_all (fun w -> w <> "") rest
+  | _ -> false
+
+(* the region that signs a request: the label of the host that names one
+   (s3.eu-west-3.amazonaws.com), else the default of S3 servers *)
 let extract_s3_region host =
-  let ls = String.split_on_char '.' host in
-  if List.length ls > 2 then
-    List.rev ls |> List.to_seq |> Seq.drop 2 |> List.of_seq |> List.hd
-  else
-    "us-east-1"
+  Option.value (List.find_opt is_region (String.split_on_char '.' host)) ~default:"us-east-1"
 
 (* requests are signed with AWS SigV4 by curl, using the access and secret key
    that are set as username and password on each request; one client per region
@@ -17,15 +25,6 @@ let extract_s3_region host =
 let client_table : (string * Ezcurl.meth * bool, Ezcurl.t) Hashtbl.t Domain.DLS.key =
   Domain.DLS.new_key (fun () -> Hashtbl.create 2)
 
-(* the time to the first byte of the last request of this domain, in microseconds *)
-let latency_us : int ref Domain.DLS.key = Domain.DLS.new_key (fun () -> ref 0)
-
-(* reads and resets it: 0 if there was no request since the last call *)
-let take_latency () =
-  let l = Domain.DLS.get latency_us in
-  let v = !l in
-  l := 0; v
-
 let client_for ~meth ~ranged host =
   let clients = Domain.DLS.get client_table in
   let region = extract_s3_region host in
@@ -34,11 +33,7 @@ let client_for ~meth ~ranged host =
   | None ->
     let c = Ezcurl.make ~set_opts:(fun c ->
         Curl.set_aws_sigv4 c (Printf.sprintf "aws:amz:%s:s3" region);
-        (* a hung connection must end, so that the retry scheduler gets its turn:
-           30 s to connect, and give up below 1 byte/s for 60 s *)
-        Curl.set_connecttimeout c 30;
-        Curl.set_lowspeedlimit c 1;
-        Curl.set_lowspeedtime c 60;
+        Curlio.limits c;
         (* otherwise curl waits for the body that a HEAD announces *)
         if meth = Ezcurl.HEAD then Curl.set_nobody c true) () in
     Hashtbl.add clients (region, meth, ranged) c; c
@@ -53,9 +48,7 @@ let request ~protocol ~host ~port ~user ~password ~meth ?content ?range path =
   let client = client_for ~meth ~ranged:(range <> None) host in
   match Ezcurl.http ~config ~client ~headers:[] ~url ~meth ?content ?range () with
   | Ok resp ->
-    (* the answer to an upload only comes after it: count the time until it starts *)
-    let first = if meth = Ezcurl.PUT then Curl.get_pretransfertime client else Curl.get_starttransfertime client in
-    Domain.DLS.get latency_us := int_of_float (first *. 1e6);
+    Curlio.note_latency ~upload:(meth = Ezcurl.PUT) client;
     Ok resp
   | Error (code, msg) ->
     Printf.eprintf "error %d : %s\n" (Curl.int_of_curlCode code) msg;
@@ -63,13 +56,11 @@ let request ~protocol ~host ~port ~user ~password ~meth ?content ?range path =
 
 let is_2xx code = code >= 200 && code < 300
 
-(* below the negated curl error codes; next to the local codes in theories/Distribution.v *)
-let local_io_error = -1007
 
 let put_object ~protocol ~host ~port ~user ~password ~resource ~file =
-  match In_channel.with_open_bin file In_channel.input_all with
-  | exception Sys_error msg -> Printf.eprintf "error reading chunk: %s\n" msg; local_io_error
-  | data ->
+  match Curlio.read_file file with
+  | None -> Curlio.local_io_error
+  | Some data ->
     match request ~protocol ~host ~port ~user ~password ~meth:Ezcurl.PUT ~content:(`String data) resource with
     | Ok resp ->
       if not (is_2xx resp.code) then Printf.eprintf "error HTTP %d for %s\n" resp.code resource;
@@ -83,18 +74,12 @@ let get_object ~protocol ~host ~port ~user ~password ~resource ~file =
   | Ok resp when not (is_2xx resp.code) ->
     Printf.eprintf "error HTTP %d for %s\n" resp.code resource;
     resp.code
-  | Ok resp ->
-    let open Mlcpp_filesystem.Filesystem in
-    let _ = create_directories (Path.parent (Path.from_string file)) in
-    let existed = Sys.file_exists file in
-    match Out_channel.with_open_gen [Open_wronly; Open_creat; Open_excl; Open_binary] 0o666 file
-            (fun oc -> Out_channel.output_string oc resp.body) with
-    | () -> resp.code
-    | exception Sys_error msg ->
-      Printf.eprintf "error writing chunk: %s\n" msg;
-      (* only remove what this call created *)
-      if not existed then (try Sys.remove file with Sys_error _ -> ());
-      local_io_error
+  | Ok resp -> if Curlio.write_new file resp.body then resp.code else Curlio.local_io_error
+
+let delete_object ~protocol ~host ~port ~user ~password ~resource =
+  match request ~protocol ~host ~port ~user ~password ~meth:Ezcurl.DELETE resource with
+  | Ok resp -> resp.code
+  | Error code -> code
 
 (* the status and the size of the object; a missing one is an answer, not an error *)
 let head_object ~protocol ~host ~port ~user ~password ~resource =
@@ -105,7 +90,7 @@ let head_object ~protocol ~host ~port ~user ~password ~resource =
     match List.find_map (fun (k, v) ->
         if String.lowercase_ascii k = "content-length" then int_of_string_opt v else None) resp.headers with
     | Some n -> resp.code, n
-    | None -> Printf.eprintf "no size in the answer for %s\n" resource; local_io_error, 0
+    | None -> Printf.eprintf "no size in the answer for %s\n" resource; Curlio.local_io_error, 0
 
 (* the status, the number of bytes received and their SHA3; nothing is written *)
 let get_range ~protocol ~host ~port ~user ~password ~resource ~offset ~length =

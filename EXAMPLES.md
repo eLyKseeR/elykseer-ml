@@ -180,19 +180,42 @@ lxr_distribute -d GET -D ${ELYKSEER_db} -x ${PWD}/chunks.record -i $MYID -a $AID
 
 A repeated `PUT` adds copies to the record. The record refers to sinks by their name: do not rename them. For an assembly without a record, `GET` asks the sinks which chunks they hold, and records them without hashes.
 
-`GET` fetches every chunk from one sink, the one expected to be fastest and cheapest, checks it against the recorded hash and takes it from another sink if that fails. With `-m`, the transfers are measured and remembered in a repository of their own (created if missing), and later runs prefer the sinks that did well. `--dry-run` shows what would go where and what it costs, without transferring anything:
+`GET` fetches every chunk from one sink, the one expected to be fastest and cheapest, checks it against the recorded hash and takes it from another sink if that fails. With `-m` a chunk that takes longer than twice the 95th percentile of its sink is also asked of the next best sink. With `-m`, the transfers are measured and remembered in a repository of their own (created if missing), and later runs prefer the sinks that did well. `--dry-run` shows what would go where and what it costs, without transferring anything:
 
 ```sh
 lxr_distribute -d PUT -D ${ELYKSEER_db} -x ${ELYKSEER_chunks} -i $MYID -a $AID -c sinks-fs.json --dry-run 16 16
 lxr_distribute -d GET -D ${ELYKSEER_db} -x ${PWD}/chunks.best -i $MYID -a $AID -c sinks-fs.json -m ${PWD}/metrics
 ```
 
-`lxr_restore --sources` does the fetching itself, for the assemblies of the files to be restored:
+`lxr_restore --sources` does the fetching itself, when it reads an assembly of the files to be restored:
 
 ```sh
 mkdir -p restored.sinks
 lxr_restore -x ${PWD}/chunks.sinks -d ${ELYKSEER_db} -o restored.sinks -i $MYID --sources sinks-fs.json -m ${PWD}/metrics test1M
 ```
+
+Other kinds of sinks, with the same `roles`, `hints`, `cost` and `retry` (secrets as `...-env` too):
+
+```json
+{ "sinks": [
+    { "type": "WebDAV", "name": "nextcloud",
+      "credentials": { "user": "lxr", "password-env": "DAV_PASSWORD" },
+      "access": { "protocol": "https", "host": "cloud.example.com", "port": "443", "basepath": "/remote.php/dav/files/lxr/chunks" } },
+    { "type": "SFTP", "name": "box",
+      "credentials": { "user": "lxr", "identity-file": "/home/lxr/.ssh/id_ed25519", "passphrase-env": "SSH_PASSPHRASE" },
+      "access": { "host": "box.example.com", "port": "22", "basepath": "/srv/lxr", "known-hosts": "/home/lxr/.ssh/known_hosts" } },
+    { "type": "rclone", "name": "drive",
+      "access": { "remote": "gdrive", "path": "lxr", "config": "/home/lxr/.config/rclone/rclone.conf" } },
+    { "type": "IMAP", "name": "mail",
+      "credentials": { "user": "lxr@example.com", "password-env": "IMAP_PASSWORD" },
+      "access": { "protocol": "imaps", "host": "imap.example.com", "port": "993", "mailbox": "lxr", "prefix": "lxr" } } ] }
+```
+
+- WebDAV: collections are created as needed; Apache `mod_dav`, Nextcloud and ownCloud work. Basic authentication, so only `https` (`http` for loopback, or `--insecure`)
+- SFTP: through libcurl, which must have been built with libssh2. The host key is checked against `known-hosts` (default `~/.ssh/known_hosts`); without `--insecure` there is no way around it. A key (`identity-file`), a `password`, or what ssh offers
+- rclone: any remote that `rclone` is configured for, with its own credentials; `rclone` must be installed. One process per transfer: slow, but 70 kinds of storage
+- IMAP: one message per chunk in an existing `mailbox`, with the chunk base64 encoded (about 350 KiB). Slow; use a mailbox of its own. Needs UIDPLUS (`UID EXPUNGE`)
+- SMB and NFS are not sinks: mount the share and use an FS sink
 
 Optional settings in the sink configuration; prices are per sink, all in one currency:
 
@@ -222,7 +245,7 @@ lxr_audit -d ${ELYKSEER_db} -m ${PWD}/metrics -c sinks-fs.json -i $MYID -a $AID
 lxr_audit -d ${ELYKSEER_db} -m ${PWD}/metrics -c sinks-fs.json -i $MYID --full 1
 ```
 
-Without `-a` all recorded assemblies are checked. It exits with code 1 if a copy is missing, damaged or unreachable. `lxr_audit` starts `lxr_probe`, which reads requests as JSON lines and can also be used on its own:
+Without `-a` all recorded assemblies are checked. `--repair` writes lost and damaged copies again from a healthy copy, which has to have its hash in the record. It exits with code 1 if a copy is missing, damaged or unreachable (after the repair, if asked for). `lxr_audit` starts `lxr_probe`, which reads requests as JSON lines and can also be used on its own:
 
 ```sh
 # a chunk key "ab/cd/<cident>.lxr" of the first sink

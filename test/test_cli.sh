@@ -7,6 +7,8 @@
 set -u
 
 BIN="$(cd "${1:-_build/default/bin}" && pwd)"
+HERE="$(cd "$(dirname "$0")" && pwd)"
+SINKCTL="${BIN}/../test/sinkctl.exe"
 WORK="$(mktemp -d)"
 trap '[ -n "${SRV:-}" ] && kill "${SRV}"; rm -rf "${WORK}"' EXIT
 cd "${WORK}"
@@ -281,40 +283,7 @@ fi
 # the S3 requests of a probe (HEAD, GET with a range), against a server that serves sink1
 if command -v python3 > /dev/null; then
   mkdir -p s3root && cp -R sink1 s3root/lxr
-  cat > s3server.py <<'EOF'
-import http.server, os, sys
-class H(http.server.BaseHTTPRequestHandler):
-    protocol_version = "HTTP/1.1"
-    def answer(self, code, body=b""):
-        self.send_response(code)
-        self.send_header("Content-Length", str(len(body)))
-        self.end_headers()
-        if self.command != "HEAD":
-            self.wfile.write(body)
-    def do_GET(self):
-        try:
-            data = open(sys.argv[1] + self.path, "rb").read()
-        except OSError:
-            return self.answer(404)
-        r = self.headers.get("Range")
-        if r and self.command == "GET":
-            a, b = map(int, r.split("=")[1].split("-"))
-            return self.answer(206, data[a:b + 1])
-        self.answer(200, data)
-    do_HEAD = do_GET
-    def do_PUT(self):
-        data = self.rfile.read(int(self.headers["Content-Length"]))
-        path = sys.argv[1] + self.path
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-        open(path, "wb").write(data)
-        self.answer(200)
-    def log_message(self, *args):
-        pass
-server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
-print(server.server_address[1], flush=True)
-server.serve_forever()
-EOF
-  python3 -I s3server.py s3root > s3port 2> s3server.log &
+  python3 -I "${HERE}/servers/s3.py" s3root > s3port 2> s3server.log &
   SRV=$!
   for _ in $(seq 100); do [ -s s3port ] && break; perl -e 'select(undef,undef,undef,0.1)'; done
   cat > s3.json <<EOF
@@ -428,11 +397,13 @@ check "all from the other" grep -q "FS s2, 16 chunks" out.log
 sed 's/"name": "s1",/"name": "s1", "roles": ["read"],/' sinks.json > badrole.json
 expect 2 "an unknown role is a configuration error" from g9 badrole.json
 expect 2 "an unknown type is a configuration error" distribute -d PUT -x chunks -c bad.json 16
-check "the known types are named" grep -q "unknown type 'FTP' (known: FS, S3)" out.log
+check "the known types are named" grep -q "unknown type 'FTP' (known: FS, S3, WebDAV, SFTP, rclone, IMAP)" out.log
 # lxr_restore fetches what it needs
 mkdir -p os1 os2
 expect 0 "restore from an empty chunk directory with --sources" "${BIN}/lxr_restore.exe" -x rs -d db -i "${MYID}" -o os1 --sources sinks.json -m transfers c.bin
 check "restored file is identical" cmp -s c.bin os1/c.bin
+expect 1 "restore of an existing file, with --sources" "${BIN}/lxr_restore.exe" -x rs.idle -d db -i "${MYID}" -o os1 --sources sinks.json c.bin
+check "chunks are only fetched when an assembly is read" test "$(find rs.idle -name '*.lxr' 2> /dev/null | wc -l | tr -d ' ')" -eq 0
 K=$(cd rs && find . -name '*.lxr' | sed 's|^./||' | sort | sed -n 1p)
 printf 'damaged damaged!' | dd of="rs/${K}" bs=1 seek=5000 conv=notrunc 2> /dev/null
 expect 0 "restore over a damaged local chunk" "${BIN}/lxr_restore.exe" -x rs -d db -i "${MYID}" -o os2 --sources sinks.json c.bin
@@ -452,7 +423,7 @@ expect 2 "an unreadable sink configuration" "${BIN}/lxr_restore.exe" -x rs3 -d d
 # two S3 sinks, transferring in parallel
 if command -v python3 > /dev/null; then
   mkdir -p s3two
-  python3 -I s3server.py s3two > s3port2 2> s3server2.log &
+  python3 -I "${HERE}/servers/s3.py" s3two > s3port2 2> s3server2.log &
   SRV=$!
   for _ in $(seq 100); do [ -s s3port2 ] && break; perl -e 'select(undef,undef,undef,0.1)'; done
   s3() { echo '{ "type": "S3", "name": "'"$1"'", "credentials": { "access-key": "x", "secret-key": "y" }, "access": { "bucket": "b", "prefix": "'"$1"'", "host": "127.0.0.1", "port": "'"$(cat s3port2)"'", "protocol": "http" } }'; }
@@ -466,6 +437,26 @@ if command -v python3 > /dev/null; then
     check "time to the first byte is measured" \
       grep -qE '"get":\{"lat_us":"[1-9]' <(git --git-dir=transfers.s3/.git show "main:${MYID}/relmetrics/transfer/$(hostname)/t1")
   fi
+  kill "${SRV}"; wait "${SRV}" 2> /dev/null; SRV=
+  # a sink that turns slow: after twice its usual time the other one is asked too
+  mkdir -p s3hedge
+  start_s3() { rm -f s3port2; python3 -I "${HERE}/servers/s3.py" "$@" > s3port2 2> s3server3.log &
+    SRV=$!
+    for _ in $(seq 100); do [ -s s3port2 ] && break; perl -e 'select(undef,undef,undef,0.1)'; done; }
+  start_s3 s3hedge
+  echo '{ "sinks": [ '"$(s3 h1)"', { "type": "FS", "name": "h2", "credentials": { "user": "*" }, "access": { "basepath": "'"${WORK}"'/sink1" }, "cost": { "egress-gb": 1000 } } ] }' > hedge.json
+  chmod 600 hedge.json
+  mkdir -p sink1
+  expect 0 "PUT to both" distribute -d PUT -D db -x chunks -c hedge.json 16 16
+  rm -rf gh && expect 0 "GET measures them" distribute -d GET -x gh -c hedge.json -m transfers.hedge 16 16
+  kill "${SRV}"; wait "${SRV}" 2> /dev/null
+  start_s3 s3hedge 30
+  sed "s/\"port\": \"[0-9]*\"/\"port\": \"$(cat s3port2)\"/" hedge.json > hedge2.json && chmod 600 hedge2.json
+  rm -rf gh && START=$(date +%s)
+  expect 0 "GET with a sink that turned slow" distribute -d GET -x gh -c hedge2.json -m transfers.hedge -v 16 16
+  check "does not wait for it" test $(($(date +%s) - START)) -lt 25
+  check "16 chunks fetched" test "$(find gh -name '*.lxr' | wc -l | tr -d ' ')" -eq 16
+  check "the slow transfers are given up" grep -q "S3 h1 .*: given up, another sink was faster" out.log
   kill "${SRV}"; wait "${SRV}" 2> /dev/null; SRV=
 else
   echo "  skip  S3 sinks (no python3)"
@@ -484,6 +475,9 @@ printf 'damaged damaged!' | dd of="t1/${K}" bs=1 seek=5000 conv=notrunc 2> /dev/
 expect 0 "GET records what it finds, over a damaged local chunk" tget -d GET -D db.t -x t1
 expect 0 "the good copies are not rejected later" tget -d GET -D db.t -x t2
 check "and are the original ones" cmp -s "chunks.t/${K}" "t2/${K}"
+
+echo "sinks"
+bash "${HERE}/servers/run_standins.sh" "${BIN}" "${SINKCTL}"; check "sink conformance against local stand-ins" test $? -eq 0
 
 echo "audit regressions"
 # chunks that cannot all be written must fail the backup (half of the chunk subdirectories are read-only)

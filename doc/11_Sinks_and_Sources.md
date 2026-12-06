@@ -2,10 +2,10 @@
 
 # Sinks and sources — plan
 
-Status: **phases 1 to 3 (§12) are implemented**, the rest is a proposal. This document plans (1) a record of which sink holds which chunk, (2) checking
+Status: **phases 1 to 4 (§12) are implemented**, the rest is a proposal. This document plans (1) a record of which sink holds which chunk, (2) checking
 that the sinks still hold what they should, and (3) **sourcing** chunks from several places, with
 access latency, transfer speed and cost, so that faster and cheaper sources get priority. It also
-lists further sinks (WebDAV, SFTP, IMAP, NFS, SMB, …).
+lists further sinks (WebDAV, SFTP, rclone, IMAP; SMB and NFS through a mount).
 
 ---
 
@@ -127,7 +127,17 @@ and no local file is written.
 | sink | `size` | `hash_range` |
 |---|---|---|
 | FS | `is_regular_file`, `file_size`; a missing sink directory is `Unreachable` | `fopen`, `fseek`, `fread` (`theories/Cstdio.v`) |
-| S3 | `HEAD`; 404 is `Missing` | `GET` with a `Range` header; an answer of another length is `Unreachable` |
+| S3, WebDAV | `HEAD`; 404 is `Missing` | `GET` with a `Range` header; an answer of another length is `Unreachable` |
+| SFTP | the size of the remote file (curl, `NOBODY`); error 78 is `Missing` | `CURLOPT_RANGE` |
+| rclone | `rclone lsjson --stat`; exit status 3 and 4 are `Missing` | `rclone cat --offset --count` |
+| IMAP | `UID SEARCH` by subject, then the size of the body from `BODYSTRUCTURE`; no message is `Missing` | the message is fetched whole and cut (`shortcut`) |
+
+Added in phase 4, for repair: `remove : K -> Sink -> Sink * copy_result`. It asks for the size first (an
+absent object is `Present`: removing is idempotent) and then deletes. `S3`, `WebDAV`, `SFTP`, `rclone` and
+`IMAP` are instances of one functor, `ObjectSink`, over a `TRANSPORT` of seven low-level operations (`put`,
+`get`, `head`, `range`, `delete`, `list`, and how to classify a status code); `put`, `get`, `size`,
+`hash_range` and `remove` and their theorems (`put_copied_is_chunk`, `get_copied_size`, `remove_ok`) are
+proved once. A transport says whether a `put` may add a second object (`skip_present`: IMAP).
 
 Limit of the FS sink: a chunk below a directory that cannot be read counts as `Missing`.
 
@@ -161,12 +171,12 @@ FTP(S). Most new sinks can therefore reuse one transport.
 |---|---|---|---|---|
 | **FS** | local file API | `<basepath>/<key>` | exists; also covers *mounted* NFS/SMB/USB | – |
 | **S3** | curl + SigV4 | `/<prefix>/<key>` | exists; also Backblaze B2, Wasabi, GCS interop, MinIO | – |
-| **WebDAV** | curl: `PUT`, `GET`, `HEAD`, `MKCOL`, `PROPFIND` | `<url>/<key>` | Nextcloud/ownCloud, Apache mod_dav; create collections on demand | 4 |
-| **SFTP** | curl `sftp://` (libssh2) | `<path>/<key>` | key-based auth; `known_hosts` required unless `--insecure`; rename for atomicity | 4 |
-| **rclone** | subprocess `rclone rcat` / `rclone cat` / `rclone lsf` | `<remote>:<path>/<key>` | covers ~70 providers (Azure, Drive, Dropbox, …); one process per transfer | 4 |
-| **IMAP** | curl `imaps://`: `APPEND`, `UID SEARCH SUBJECT`, `UID FETCH` | one message per chunk, subject = key, chunk as base64 attachment (≈ 350 KiB) | slow, but replicated by mail providers; mailbox quotas | 4 |
-| **SMB** | mount + FS; libsmb2 only dynamically linked | `\\share\path\key` | curl's SMB is SMBv1 only; libsmb2 is LGPL-2.1, so dynamic linking only ([13](13_License_Audit.md#5-consequences-for-the-plans-in-docs-1012)) | 4 |
-| **NFS** | mount + FS; libnfs only dynamically linked | `<export>/<key>` | the mount route needs no code; libnfs is LGPL-2.1 | 4 |
+| **WebDAV** (done) | curl: `PUT` to `<name>.part` then `MOVE`, `GET`, `HEAD`, `DELETE`, `MKCOL`, `PROPFIND` | `<basepath>/<key>` | Nextcloud/ownCloud, Apache mod_dav; collections are created on demand; basic authentication | 4 |
+| **SFTP** (done) | curl `sftp://` (libssh2): upload to `<name>.part`, then `rename` | `<basepath>/<key>` | key or password; the host key is always checked against `known-hosts`, unless `--insecure` and none is named; needs a libcurl with libssh2 | 4 |
+| **rclone** (done) | the `rclone` program: `copyto` + `moveto`, `lsjson --stat`, `cat --offset --count`, `deletefile` | `<remote>:<path>/<key>` | covers ~70 providers (Azure, Drive, Dropbox, …) with the credentials of rclone's configuration; one process per transfer | 4 |
+| **IMAP** (done) | curl `imaps://`: `APPEND`, `UID SEARCH`, `UID FETCH`, `UID STORE` + `UID EXPUNGE` | one message per chunk, subject = `[prefix/key]`, chunk as base64 body (≈ 350 KiB) | slow, but replicated by mail providers; mailbox quotas; the mailbox must exist; needs UIDPLUS | 4 |
+| **SMB** (not done) | mount + FS; libsmb2 only dynamically linked | `\\share\path\key` | curl's SMB is SMBv1 only; libsmb2 is LGPL-2.1, so dynamic linking only ([13](13_License_Audit.md#5-consequences-for-the-plans-in-docs-1012)); use a mount | – |
+| **NFS** (not done) | mount + FS; libnfs only dynamically linked | `<export>/<key>` | the mount route needs no code; libnfs is LGPL-2.1 | – |
 
 ---
 
@@ -191,9 +201,9 @@ premise is that the `n` chunk keys are distinct, which rests on SHA3 collision r
 Limits:
 
 * Different sink entries need not be different storage.
-* `FSSink.put` reports `Present` when a file of the right size exists, and `S3Sink.put` always
-  overwrites. A corrupt FS copy of the right size (`lxr_audit`, §7) must be deleted before it can
-  be replaced.
+* `FSSink.put` reports `Present` when a file of the right size exists, `ImapSink.put` too (an `APPEND`
+  would add a second message), and the others overwrite. A corrupt copy of the right size (`lxr_audit`,
+  §7) must be removed before it can be replaced: `lxr_audit --repair` does it.
 
 ### 5.2 The manifest: relation `relchunks`
 
@@ -313,7 +323,8 @@ becomes `_` in the path.
 | success and failure counts, consecutive failures | counters, per attempt | penalty, circuit breaker |
 | sample count, time of the last transfer | counters | confidence, decay |
 
-A p95 of the total time is not kept yet: only hedging (phase 4) would use it.
+`recent_us` (optional, older entries have none) holds the durations of the last 20 transfers, newest
+first; their 95th percentile (`p95`, needs 5) is what hedging uses (§6.3).
 
 * **Priors:** `hints` from the configuration, or defaults per sink kind (FS 0.1 ms / 1000 MB/s,
   S3 50 ms / 50 MB/s). A prior counts as 3 pseudo-samples, so measurements take over quickly.
@@ -356,13 +367,25 @@ Algorithm for one assembly (all `n` chunks needed):
    failure of that source, and is reported with sink name and key.
 6. **Circuit breaker** (`breaker`): after 3 consecutive failures a source is skipped for 300 s, then
    tried with one chunk.
-7. **Hedging** (phase 4): if a transfer runs longer than `2 · p95(s)`, start the same chunk on the
-   next source; the first verified result wins. This needs cancellable transfers.
+7. **Hedging** (`hedges`, `backup_of`, `race`): if the transfer of a chunk runs longer than
+   `2 · p95(s)`, the same chunk is also asked of the next best candidate whose breaker is not open; the
+   first verified result wins and the other transfer is cancelled. Without measurements (`-m`) there is
+   no p95, so no hedging. The primary runs in its own domain, which keeps its connections; a timer
+   starts a domain for the other one only if the time runs out. The result of the second sink is one
+   more `final` and measurement. A primary that was given up ends as `Failed hedged_out`: it is not
+   retried, and `observe` takes it as a slow sample (it can only lower the speed and adds its time to
+   `recent`), not as a failure. A second sink that was given up is not measured. Curl and rclone transfers
+   are cancelled (the progress callback of curl runs about once a second on a silent connection; rclone is
+   killed); `shortcut:` a copy between file systems cannot be, it runs to its end. A hedge costs an
+   extra request and download; the score does not count it.
 
 Theorems: `assign_each_once`, `assign_only_holders` (a chunk only goes to a known source that holds
 it), `assign_covers` (only a chunk without such a source is left out), `assign_breaker`,
 `get_chunks_complete` (every chunk is fetched, or failed on every source that holds it),
-`get_chunks_verified` (a fetched chunk had the recorded hash before it was moved to its place).
+`get_chunks_verified` (a fetched chunk had the recorded hash before it was moved to its place); with
+hedging: `run_all_covers` (every planned copy has a result), `run_all_ok_was_copied` (also for the result
+of a second sink), `backup_other` (the second source is another holder), `p95_measured`,
+`observe_recent_bounded`.
 
 ### 6.4 Integration with restore
 
@@ -371,9 +394,13 @@ it), `assign_covers` (only a chunk without such a source is left out), `assign_b
   does not write the database, so it records nothing it discovers. No change to the verified restore
   code. A chunk that cannot be fetched is reported; the restore then decides
   for each file.
-* Later: hook into `Assembly.recall`, so the `AssemblyCache` pulls on demand — together with the
-  tiers proposed in [10_GPU_AssemblyCache §3.5](10_GPU_AssemblyCache.md#35-tiers) (T2 local, T3
-  remote sinks).
+* `Assembly.recall` calls `source_chunks` (an axiom, which returns its argument) before it reads the
+  chunks, and `lxr_restore --sources` sets the hook of `elykseer-base/source_hook.ml`: the missing
+  chunks of an assembly are fetched when the `AssemblyCache` reads it, once per assembly and run. A file
+  that is not restored fetches nothing. The records and keys are read before: `recall` cannot wait for
+  the database. `shortcut:` one hook per process. Together with the tiers proposed in
+  [10_GPU_AssemblyCache §3.5](10_GPU_AssemblyCache.md#35-tiers) (T2 local, T3 remote sinks) this would
+  fetch ahead.
 
 ---
 
@@ -453,7 +480,21 @@ What sampling gives:
   `range` probe with probability 1/16.
 * This detects loss and corruption. It is not a proof of storage against a malicious provider.
 
-`--repair` (later) copies a chunk again from a healthy source, deleting a corrupt copy first (§5.1).
+`--repair` (phase 4): for every copy that is `missing`, `wrong-size` or `corrupt` (not `unreachable`:
+nothing is known about it), on a sink with the role `put`, of a chunk with a recorded hash:
+
+1. the chunk is fetched into a temporary directory from a sink where the probe found it healthy, and
+   verified against the record (`get_chunks`, so the sinks are chosen as for a `GET`);
+2. `repair_copy` runs for every target, on all sinks in parallel and with their retry policy: it
+   refuses unless the local chunk has the recorded hash; it asks the sink again, in full (`probe_full`)
+   — a copy that is healthy now is left alone —; an object of the wrong size or content is removed, and
+   the chunk is written again and read back. Success means the sink answered with the recorded chunk;
+3. the results of the repaired copies go to `relmetrics` as healthy, mode `full`, and the report lists
+   what was repaired and why something was not (no hash, role, no healthy copy). The exit code is that
+   of the state after the repair.
+
+Theorems: `repair_needs_local` (without a good local chunk the sink is not accessed), `repair_ok`.
+The repair does not change `relchunks`: the copies were recorded already.
 
 ### 7.3 Tags on the sinks (phase 5, proposed)
 
@@ -508,6 +549,11 @@ Changes to `theories/Distribution.v`:
 * Done in phase 3: statistics, breaker, selection, rounds and verification of §6, the parallel run of
   §5.3 (new axioms `parallel_map` and `timed`, with their specifications), atomic `FSSink.put`.
   `plan_get` is replaced by `assign`.
+* Done in phase 4: `remove`, the functor `ObjectSink` and its four new instances (axioms `dav_*`,
+  `sftp_*`, `imap_*`, `rclone_*`, `s3_delete_object`), `needs_repair`, `repair_copy`, `recent` and `p95`,
+  `hedges`, `backup_of`, the axiom `race` with its specification, `source_chunks` in `Assembly.v`.
+  `run_all` takes the second sinks (`hedge_for`) and keeps `run_all_covers`; `fetch` takes a `round` that
+  gets the hedges of the round.
 * Update `Assumptions.expected`. After extraction, check that `lxr.ml` still contains the new I/O
   calls: extraction can drop a call whose result is not used.
 
@@ -552,9 +598,27 @@ Changes to `theories/Distribution.v`:
 * `roles` lets a sink be source-only (e.g. a read-only mirror: give it the weight 0 for `PUT`) or
   sink-only (never fetched from; discovery and audits still ask it).
 * An unknown `type` gets an error that names the known kinds.
-* For further sinks, `Sinkcheck.resolve_secret` applies to every credential field (`<field>-env`)
+* For the other sinks, `Sinkcheck.resolve_secret` applies to every credential field (`<field>-env`)
   and `check_protocol` is per scheme (`https`, `sftp`, `imaps`; plain variants only for local hosts
   or with `--insecure`).
+* The sinks of phase 4:
+
+```json
+{ "type": "WebDAV", "name": "cloud", "credentials": { "user": "lxr", "password-env": "DAV_PASSWORD" },
+  "access": { "protocol": "https", "host": "cloud.example.com", "port": "443", "basepath": "/dav/lxr" } }
+{ "type": "SFTP", "name": "box", "credentials": { "user": "lxr", "identity-file": "/home/lxr/.ssh/id_ed25519", "passphrase-env": "SSH_PASSPHRASE" },
+  "access": { "host": "box.example.com", "port": "22", "basepath": "/srv/lxr", "known-hosts": "/home/lxr/.ssh/known_hosts" } }
+{ "type": "rclone", "name": "drive", "access": { "remote": "gdrive", "path": "lxr", "config": "" } }
+{ "type": "IMAP", "name": "mail", "credentials": { "user": "lxr@example.com", "password-env": "IMAP_PASSWORD" },
+  "access": { "protocol": "imaps", "host": "imap.example.com", "port": "993", "mailbox": "lxr", "prefix": "lxr" } }
+```
+
+  Defaults: WebDAV port 443 (`http`: 80), no base path; SFTP port 22, host key file `$HOME/.ssh/known_hosts`
+  (`""` only with `--insecure`), a password or a key or what ssh offers; rclone `path` `""` and the
+  default configuration file; IMAP `imaps`, port 993 (`imap`: 143), mailbox `INBOX`, prefix `lxr`.
+  Values that reach a command are checked at load time: no control characters, quotes or backslashes in
+  paths, mailboxes, remotes; no leading `-` in a host or a remote (it would be an option); an IMAP prefix has
+  only ASCII and no brackets. Retry defaults: as S3 (IMAP: 4 attempts, 1 s, a longer deadline).
 
 ---
 
@@ -565,6 +629,7 @@ Changes to `theories/Distribution.v`:
   manifest. Note that `-d` is already the direction here, so the database gets another letter than in
   the other tools.
 * **`lxr_restore`** — `--sources sinks.json`, `-m <metrics>`, `--insecure` (§6.4).
+* **`lxr_audit`** — also `--repair` (§7.2).
 * **`lxr_distribute`**, **`lxr_audit`**, **`lxr_chunks`** — `-a -` reads the assembly id from stdin.
 * **`lxr_audit`** and **`lxr_probe`** — §7. Exit codes and the audit as a regular task:
   [09_Operations](09_Operations.md).
@@ -586,9 +651,20 @@ Changes to `theories/Distribution.v`:
   `wrong-size`, `corrupt` (with `--full 1`); `lxr_probe` rejects a key with `..`; the same audit
   against a minimal S3 server (Python, skipped without it) for `HEAD` and ranged `GET`. It checks no
   signatures: that needs the conformance tests below.
-* **Sink conformance**, against every sink: put/get roundtrip, second put, missing object, size,
-  range, no partial object after a killed transfer. FS in a temp directory always; S3 against MinIO,
-  later WebDAV, SFTP and IMAP against containers (`docker/`), in a separate CI job.
+* **Sink conformance** (`test/test_sinks.sh`, one script for every sink): put/get roundtrip, second put,
+  every copy healthy in full and by segment, a range that differs from its hash, removing (twice),
+  a missing, a truncated and a corrupt object found by the audit, `GET` with damaged copies, repair from a
+  second sink, no partial object after a transfer killed at three moments (with its process group).
+  The sink is damaged behind the back of the tools by `test/sinkctl.ml`. Two runs:
+  * `dune test` (`test/servers/run_standins.sh`): FS; S3, WebDAV and IMAP against small Python servers
+    (`test/servers/`); SFTP against a user mode `sshd` (also: an unknown host key is refused); rclone with
+    its local backend. A sink whose program is missing is skipped with a message.
+  * `docker/sinks/run.sh`: the real servers (Apache `mod_dav`, OpenSSH, Dovecot, the Versity S3 gateway
+    which checks signatures; rclone through the gateway) from `docker/sinks/compose.yaml`; the CI job
+    `Sinks` (`.github/workflows/sinks.yaml`, mirrored in `.forgejo`). It found that the signing region of
+    S3 requests was taken from the host name (fixed).
+* **Hedging** (`test/test_cli.sh`): a sink that turns slow after it was measured; the GET does not wait
+  for it and says which transfers were given up. `race` in `test/testUtils.ml`.
 
 ---
 
@@ -599,7 +675,7 @@ Changes to `theories/Distribution.v`:
 | **1 manifest** (done) | `relchunks`, unique sink names, `GET` without weights | restore of chunks with only database, identifier and `sinks.json` |
 | **2 check** (done) | `size` / `hash_range`, discovery, `lxr_probe`, `lxr_audit`, check results in `relmetrics` | a lost or damaged copy is reported |
 | **3 sourcing** (done) | transfer measurements, cost in the score, selection in Coq, `lxr_restore --sources`, parallel transfers | faster and cheaper sources measurably preferred |
-| **4 more** | WebDAV, SFTP, rclone, IMAP, SMB, NFS; `lxr_audit --repair`; p95 and hedging; sourcing inside `Assembly.recall` | each sink passes the conformance tests |
+| **4 more** (done) | WebDAV, SFTP, rclone, IMAP (SMB and NFS: not done, use a mount); `lxr_audit --repair`; p95 and hedging; sourcing inside `Assembly.recall` | each sink passes the conformance tests |
 | **5 tags** | HMAC-SHA3-256, tags next to the chunks (§7.3) | a damaged copy is found without a record |
 | **6 challenges** | remote program, expected answers in `relchunks` (§7.4) | a copy is checked without downloading it |
 
@@ -613,6 +689,9 @@ Changes to `theories/Distribution.v`:
 | manifest | relation `relchunks` in the meta data database (§5.2) |
 | measurements | relation `relmetrics` in its own repository (§6.2); latency and bandwidth, p95 only with hedging |
 | parallel transfers | one OCaml domain per sink (§5.3) |
+| SFTP | libcurl with libssh2, not the `sftp` program: ranged reads, one transport with IMAP |
+| SMB, NFS | not implemented: a mount and the FS sink (licences: [13](13_License_Audit.md)) |
+| repair | replaces in place: the bad object is removed, then written again; only with a verified local chunk |
 | costs | per sink in `sinks.json`, part of the score of a source (§6.3, §9) |
 | checking the sinks | `lxr_audit`, which uses `lxr_probe` (§7) |
 | authenticated checks | HMAC-SHA3-256 with keys derived from the `aid`, per chunk (§7.3, §7.4) |

@@ -92,6 +92,12 @@ let save t =
         if Result.is_ok r then t.changed <- [];
         Lwt.return (Result.map ignore r))
 
+type found = {
+  held : (string * string list) list;
+  copied : (string * string) list;
+  complete : bool
+}
+
 let find_record conf aid =
   let%lwt db = Relchunks.new_map conf in
   let%lwt r = Relchunks.find aid db in
@@ -120,26 +126,29 @@ let record_copies ?(hashes = true) conf aid keys copied =
       List.iter (Printf.eprintf "%s: differs from the recorded chunk, its new copies are not recorded\n") conflicts;
       Lwt.return (conflicts = [])
 
-let discover ~record t aid keys =
+let ask t aid keys =
   let answers = Distribution.ask Distribution.sink_size t.sinks keys in
   let held = Distribution.holders Distribution.sink_name answers in
   let copied = List.concat_map (fun (k, names) -> List.map (fun n -> (n, k)) names) held in
   if copied = [] then
-    Lwt.return (Error (Printf.sprintf "no distribution of assembly '%s' is recorded in '%s', and no sink answered with one of its chunks"
-                         (Assembly.short_aid aid) t.conf.path_db))
+    Error (Printf.sprintf "no distribution of assembly '%s' is recorded in '%s', and no sink answered with one of its chunks"
+             (Assembly.short_aid aid) t.conf.path_db)
   else begin
     Printf.eprintf "no record of assembly '%s': found %d copies on the sinks\n%!" (Assembly.short_aid aid) (List.length copied);
-    if not record then Lwt.return (Ok (held, true))
-    else if Distribution.all_answered answers then
-      (* without hashes: a local chunk may be damaged, and must not become the
-         recorded one. A PUT with the chunks adds them *)
-      let%lwt recorded = record_copies ~hashes:false t.conf aid keys copied in
-      Lwt.return (Ok (held, recorded))
-    else begin
-      Printf.eprintf "not recorded: a sink did not answer\n";
-      Lwt.return (Ok (held, true))
-    end
+    Ok { held; copied; complete = Distribution.all_answered answers }
   end
+
+let discover t aid keys =
+  match ask t aid keys with
+  | Error msg -> Lwt.return (Error msg)
+  | Ok found when found.complete ->
+    (* without hashes: a local chunk may be damaged, and must not become the
+       recorded one. A PUT with the chunks adds them *)
+    let%lwt recorded = record_copies ~hashes:false t.conf aid keys found.copied in
+    Lwt.return (Ok (found.held, recorded))
+  | Ok found ->
+    Printf.eprintf "not recorded: a sink did not answer\n";
+    Lwt.return (Ok (found.held, true))
 
 let expected chunks key =
   match List.find_opt (fun (c : Relchunks.chunk) -> c.key = key) chunks with

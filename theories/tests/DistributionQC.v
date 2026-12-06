@@ -104,7 +104,7 @@ Definition genSource : G (nat * nat * nat * nat) :=
 Definition mk_source (nm : String.string) (x : nat * nat * nat * nat) : source :=
     let '(n, c, a, b) := x in
     mksource nm 100%N 1000000%N 0%N 0%N
-             (mkstats 100%N (N.of_nat b * 1000000)%N (N.of_nat n) 0%N 0%N (N.of_nat c)) (N.of_nat a).
+             (mkstats 100%N (N.of_nat b * 1000000)%N (N.of_nat n) 0%N 0%N (N.of_nat c) []) (N.of_nat a).
 
 Definition with_sources (f : list source -> list (String.string * list String.string) -> bool) :=
     forAll genSource (fun x => forAll genSource (fun y => forAll genChunks (fun cs =>
@@ -144,23 +144,44 @@ Definition works (script : list bool) (s k : String.string) : bool :=
     let i := match index 0 k "k1k2k3k4k5k6" with Some p => p | None => 0 end in
     nth (i + (if String.eqb s "a" then 0 else 1)) script false.
 
-Definition script_round (script : list bool) (p : list (String.string * list String.string)) :=
-    let fs := flat_map (fun sg => List.map (fun k =>
-                  mkfinal _ _ (fst sg) k 1 (if works script (fst sg) k then Copied else Failed 1%Z)) (snd sg)) p in
+(* some runs ask a second sink as well: its results are added to those of the plan *)
+Definition script_round (script : list bool) (second : bool) (_ : list hedge)
+    (p : list (String.string * list String.string)) :=
+    let result s k := mkfinal _ _ s k 1 (if works script s k then Copied else Failed 1%Z) in
+    let planned := flat_map (fun sg => List.map (fun k => result (fst sg) k) (snd sg)) p in
+    let extra := if second
+                 then List.map (fun f => result (if String.eqb f.(f_sink) "a" then "b" else "a")%string f.(f_key)) planned
+                 else [] in
+    let fs := (planned ++ extra)%list in
     (fs, List.map (fun f => mkmeasurement f.(f_sink) f.(f_result) 1000%N 0%N) fs).
 
 Definition prop_fetch :=
+    forAll (elems_ false [false; true]) (fun second =>
     forAll (vectorOf 12 (elems_ false [false; true])) (fun script =>
         with_sources (fun srcs cs =>
-            let fs := fst (fetch _ (fun s => s) (script_round script) ["a"; "b"]%string 3600%N false
+            let fs := fst (fetch _ (fun s => s) (script_round script second) ["a"; "b"]%string 3600%N false
                                  (fun _ => 0%N) (S (weight cs)) srcs cs [] []) in
             forallb (fun c =>
                 fetched _ fs (fst c)
                 || forallb (fun n => negb (known n)
                        || existsb (fun f => String.eqb f.(f_key) (fst c) && String.eqb f.(f_sink) n
                                             && negb (is_ok f.(f_result))) fs) (snd c)) cs
-            && forallb (fun f => negb (is_ok f.(f_result)) || works script f.(f_sink) f.(f_key)) fs)).
+            && forallb (fun f => negb (is_ok f.(f_result)) || works script f.(f_sink) f.(f_key)) fs))).
 QuickChick prop_fetch.
+
+(* backup_other: the second source is another holder of the chunk *)
+Definition prop_backup :=
+    with_sources (fun srcs cs =>
+        let a := assign 3600%N false (fun _ => 0%N) srcs cs in
+        forallb (fun e => match snd e with
+            | None => true
+            | Some n => match backup_of 3600%N srcs a (fst e) n with
+                        | None => true
+                        | Some m => negb (String.eqb m n) && existsb (String.eqb m) (snd (fst e)) && known m
+                        end
+            end) a).
+QuickChick prop_backup.
+
 
 (* a plan exists exactly for the weights the CLI accepts: one per sink, summing up to the chunks *)
 Definition prop_valid_weights :=
@@ -168,6 +189,16 @@ Definition prop_valid_weights :=
         Bool.eqb (match plan (seq 0 nsinks) (Ns ws) ks with Some _ => true | None => false end)
                  ((length ws =? nsinks) && (length ks <=? sum ws))))).
 QuickChick prop_valid_weights.
+
+(* p95_measured, and: at least 95 % of the recent durations are not longer *)
+Definition prop_p95 :=
+    forAll (bindGen (choose (0, 20)) (fun n => vectorOf n (genSmallNat 9))) (fun ds =>
+        match p95 (mkstats 0%N 0%N 0%N 0%N 0%N 0%N (Ns ds)) with
+        | None => length ds <? 5
+        | Some v => existsb (N.eqb v) (Ns ds)
+                    && (95 * length ds <=? 100 * length (filter (fun d => (d <=? v)%N) (Ns ds)))
+        end).
+QuickChick prop_p95.
 
 (** * Probe: answers and modes are generated as numbers *)
 

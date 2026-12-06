@@ -289,8 +289,15 @@ Axiom id_enc_from_buffer_t : BufferEncrypted.buffer_t -> AssemblyEncrypted.B.
 Axiom id_enc_from_buffer_spec : forall (b : BufferEncrypted.buffer_t),
   AssemblyEncrypted.buffer_len (id_enc_from_buffer_t b) = BufferEncrypted.buffer_len b.
 
+(** The chunks of an assembly may first have to be brought to the chunk path
+    (elykseer-base/source_hook.ml, which [lxr_restore --sources] sets to fetch them
+    from the sinks). [recall] reads the chunks this returns, so that the extracted code
+    cannot drop the call. *)
+Axiom source_chunks : configuration -> aid_t -> list positive -> list positive.
+Axiom source_chunks_spec : forall c a l, source_chunks c a l = l.
+
 Program Definition recall (c : configuration) (a : assemblyinformation) : option (assemblyinformation * AssemblyEncrypted.B) :=
-    let cidlist := Utilities.make_list (nchunks a) in
+    let cidlist := source_chunks c (aid a) (Utilities.make_list (nchunks a)) in
     let b := BufferEncrypted.buffer_create (Conversion.pos2N (nchunks a) * chunksize_N) in
     let aid := aid a in
     let blen := BufferEncrypted.buffer_len b in

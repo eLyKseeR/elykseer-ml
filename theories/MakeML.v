@@ -333,8 +333,76 @@ Extract Constant s3_get_range => "fun c cr res offset len ->
      ~offset:(Conversion.n2i offset) ~length:(Conversion.n2i len) in
    (Conversion.i2z code, (Conversion.i2n n, h))".
 
+Extract Constant s3_delete_object => "fun c cr res ->
+   Elykseer_base.S3access.delete_object ~protocol:c.s3protocol ~host:c.s3host ~port:c.s3port
+     ~user:cr.s3user ~password:cr.s3password ~resource:res |> Conversion.i2z".
+Extract Constant dav_put => "fun c cr res part lp ->
+   Elykseer_base.Davaccess.put { Elykseer_base.Davaccess.protocol = c.davprotocol; host = c.davhost; port = c.davport; user = cr.davuser; password = cr.davpassword } ~resource:res ~part ~file:lp |> Conversion.i2z".
+Extract Constant dav_get => "fun c cr res lp ->
+   Elykseer_base.Davaccess.get { Elykseer_base.Davaccess.protocol = c.davprotocol; host = c.davhost; port = c.davport; user = cr.davuser; password = cr.davpassword } ~resource:res ~file:lp |> Conversion.i2z".
+Extract Constant dav_head => "fun c cr res ->
+   let code, n = Elykseer_base.Davaccess.head { Elykseer_base.Davaccess.protocol = c.davprotocol; host = c.davhost; port = c.davport; user = cr.davuser; password = cr.davpassword } ~resource:res in
+   (Conversion.i2z code, Conversion.i2n n)".
+Extract Constant dav_range => "fun c cr res offset len ->
+   let code, n, h = Elykseer_base.Davaccess.range { Elykseer_base.Davaccess.protocol = c.davprotocol; host = c.davhost; port = c.davport; user = cr.davuser; password = cr.davpassword } ~resource:res
+     ~offset:(Conversion.n2i offset) ~length:(Conversion.n2i len) in
+   (Conversion.i2z code, (Conversion.i2n n, h))".
+Extract Constant dav_delete => "fun c cr res ->
+   Elykseer_base.Davaccess.delete { Elykseer_base.Davaccess.protocol = c.davprotocol; host = c.davhost; port = c.davport; user = cr.davuser; password = cr.davpassword } ~resource:res |> Conversion.i2z".
+Extract Constant dav_list => "fun c cr ->
+   Elykseer_base.Davaccess.list { Elykseer_base.Davaccess.protocol = c.davprotocol; host = c.davhost; port = c.davport; user = cr.davuser; password = cr.davpassword } ~base:c.davbase".
+Extract Constant sftp_put => "fun c cr res part lp ->
+   Elykseer_base.Sftpaccess.put { Elykseer_base.Sftpaccess.host = c.sftphost; port = c.sftpport; known_hosts = c.sftpknownhosts; user = cr.sftpuser; keyfile = cr.sftpkeyfile; passphrase = cr.sftppassphrase; password = cr.sftppassword } ~resource:res ~part ~file:lp |> Conversion.i2z".
+Extract Constant sftp_get => "fun c cr res lp ->
+   Elykseer_base.Sftpaccess.get { Elykseer_base.Sftpaccess.host = c.sftphost; port = c.sftpport; known_hosts = c.sftpknownhosts; user = cr.sftpuser; keyfile = cr.sftpkeyfile; passphrase = cr.sftppassphrase; password = cr.sftppassword } ~resource:res ~file:lp |> Conversion.i2z".
+Extract Constant sftp_head => "fun c cr res ->
+   let code, n = Elykseer_base.Sftpaccess.head { Elykseer_base.Sftpaccess.host = c.sftphost; port = c.sftpport; known_hosts = c.sftpknownhosts; user = cr.sftpuser; keyfile = cr.sftpkeyfile; passphrase = cr.sftppassphrase; password = cr.sftppassword } ~resource:res in
+   (Conversion.i2z code, Conversion.i2n n)".
+Extract Constant sftp_range => "fun c cr res offset len ->
+   let code, n, h = Elykseer_base.Sftpaccess.range { Elykseer_base.Sftpaccess.host = c.sftphost; port = c.sftpport; known_hosts = c.sftpknownhosts; user = cr.sftpuser; keyfile = cr.sftpkeyfile; passphrase = cr.sftppassphrase; password = cr.sftppassword } ~resource:res
+     ~offset:(Conversion.n2i offset) ~length:(Conversion.n2i len) in
+   (Conversion.i2z code, (Conversion.i2n n, h))".
+Extract Constant sftp_delete => "fun c cr res ->
+   Elykseer_base.Sftpaccess.delete { Elykseer_base.Sftpaccess.host = c.sftphost; port = c.sftpport; known_hosts = c.sftpknownhosts; user = cr.sftpuser; keyfile = cr.sftpkeyfile; passphrase = cr.sftppassphrase; password = cr.sftppassword } ~resource:res |> Conversion.i2z".
+Extract Constant sftp_list => "fun c cr ->
+   Elykseer_base.Sftpaccess.list { Elykseer_base.Sftpaccess.host = c.sftphost; port = c.sftpport; known_hosts = c.sftpknownhosts; user = cr.sftpuser; keyfile = cr.sftpkeyfile; passphrase = cr.sftppassphrase; password = cr.sftppassword } ~base:c.sftpbase".
+Extract Constant rclone_put => "fun c _ res part lp ->
+   Elykseer_base.Rcloneaccess.put { Elykseer_base.Rcloneaccess.config = c.rcconfig } ~resource:res ~part ~file:lp |> Conversion.i2z".
+Extract Constant rclone_get => "fun c _ res lp ->
+   Elykseer_base.Rcloneaccess.get { Elykseer_base.Rcloneaccess.config = c.rcconfig } ~resource:res ~file:lp |> Conversion.i2z".
+Extract Constant rclone_head => "fun c _ res ->
+   let code, n = Elykseer_base.Rcloneaccess.head { Elykseer_base.Rcloneaccess.config = c.rcconfig } ~resource:res in
+   (Conversion.i2z code, Conversion.i2n n)".
+Extract Constant rclone_range => "fun c _ res offset len ->
+   let code, n, h = Elykseer_base.Rcloneaccess.range { Elykseer_base.Rcloneaccess.config = c.rcconfig } ~resource:res
+     ~offset:(Conversion.n2i offset) ~length:(Conversion.n2i len) in
+   (Conversion.i2z code, (Conversion.i2n n, h))".
+Extract Constant rclone_delete => "fun c _ res ->
+   Elykseer_base.Rcloneaccess.delete { Elykseer_base.Rcloneaccess.config = c.rcconfig } ~resource:res |> Conversion.i2z".
+Extract Constant rclone_list => "fun c _ ->
+   Elykseer_base.Rcloneaccess.list { Elykseer_base.Rcloneaccess.config = c.rcconfig } ~base:(c.rcremote ^ "":"" ^ c.rcpath)".
+Extract Constant imap_put => "fun c cr res lp ->
+   Elykseer_base.Imapaccess.put { Elykseer_base.Imapaccess.protocol = c.imapprotocol; host = c.imaphost; port = c.imapport; mailbox = c.imapmailbox; user = cr.imapuser; password = cr.imappassword } ~subject:res ~file:lp |> Conversion.i2z".
+Extract Constant imap_get => "fun c cr res lp ->
+   Elykseer_base.Imapaccess.get { Elykseer_base.Imapaccess.protocol = c.imapprotocol; host = c.imaphost; port = c.imapport; mailbox = c.imapmailbox; user = cr.imapuser; password = cr.imappassword } ~subject:res ~file:lp |> Conversion.i2z".
+Extract Constant imap_head => "fun c cr res ->
+   let code, n = Elykseer_base.Imapaccess.head { Elykseer_base.Imapaccess.protocol = c.imapprotocol; host = c.imaphost; port = c.imapport; mailbox = c.imapmailbox; user = cr.imapuser; password = cr.imappassword } ~subject:res in
+   (Conversion.i2z code, Conversion.i2n n)".
+Extract Constant imap_range => "fun c cr res offset len ->
+   let code, n, h = Elykseer_base.Imapaccess.range { Elykseer_base.Imapaccess.protocol = c.imapprotocol; host = c.imaphost; port = c.imapport; mailbox = c.imapmailbox; user = cr.imapuser; password = cr.imappassword } ~subject:res
+     ~offset:(Conversion.n2i offset) ~length:(Conversion.n2i len) in
+   (Conversion.i2z code, (Conversion.i2n n, h))".
+Extract Constant imap_delete => "fun c cr res ->
+   Elykseer_base.Imapaccess.delete { Elykseer_base.Imapaccess.protocol = c.imapprotocol; host = c.imaphost; port = c.imapport; mailbox = c.imapmailbox; user = cr.imapuser; password = cr.imappassword } ~subject:res |> Conversion.i2z".
+Extract Constant imap_list => "fun c cr ->
+   Elykseer_base.Imapaccess.list { Elykseer_base.Imapaccess.protocol = c.imapprotocol; host = c.imaphost; port = c.imapport; mailbox = c.imapmailbox; user = cr.imapuser; password = cr.imappassword } ~prefix:c.imapprefix".
+
+Extract Constant source_chunks => "fun _ aid chunks -> Elykseer_base.Source_hook.source aid chunks".
+
 Extract Constant timed => "fun f -> Elykseer_base.Parallel.timed Conversion.i2n f".
 Extract Constant parallel_map => "fun f l -> Elykseer_base.Parallel.map f l".
+Extract Constant race => "fun after ok cancelled f g ->
+   Elykseer_base.Parallel.race (Conversion.n2i after) ok (fun us -> cancelled (Conversion.i2n us)) f g".
 
 Extract Constant now_ms => "fun () -> Conversion.i2n (Elykseer_base.Clock.now_ms ())".
 Extract Constant sleep_until => "fun due -> Conversion.i2n (Elykseer_base.Clock.sleep_until (Conversion.n2i due))".

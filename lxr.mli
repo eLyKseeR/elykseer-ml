@@ -29,6 +29,8 @@ type 'a sig0 = 'a
 
 val add : nat -> nat -> nat
 
+val mul : nat -> nat -> nat
+
 val sub : nat -> nat -> nat
 
 val eqb : nat -> nat -> bool
@@ -79,6 +81,10 @@ module Nat :
   val max : nat -> nat -> nat
 
   val min : nat -> nat -> nat
+
+  val divmod : nat -> nat -> nat -> nat -> nat * nat
+
+  val div : nat -> nat -> nat
  end
 
 module Pos :
@@ -736,6 +742,9 @@ module Assembly :
 
   val id_enc_from_buffer_t :
     Cstdio.BufferEncrypted.buffer_t -> AssemblyEncrypted.coq_B
+
+  val source_chunks :
+    Configuration.configuration -> aid_t -> positive list -> positive list
 
   val recall :
     Configuration.configuration -> assemblyinformation ->
@@ -1620,6 +1629,8 @@ module Distribution :
     val size : coq_K -> coq_Sink -> coq_Sink * n lookup
 
     val hash_range : coq_K -> n -> n -> coq_Sink -> coq_Sink * string lookup
+
+    val remove : coq_K -> coq_Sink -> coq_Sink * copy_result
    end
 
   val no_sink_dir : z
@@ -1639,6 +1650,8 @@ module Distribution :
   val no_result : z
 
   val bad_hash : z
+
+  val hedged_out : z
 
   val local_path : ('a1, 'a2) sink -> string -> string
 
@@ -1695,6 +1708,102 @@ module Distribution :
     val size : coq_K -> coq_Sink -> coq_Sink * n lookup
 
     val hash_range : coq_K -> n -> n -> coq_Sink -> coq_Sink * string lookup
+
+    val remove : coq_K -> coq_Sink -> coq_Sink * copy_result
+   end
+
+  val is_2xx : z -> bool
+
+  val s3_result : z -> copy_result
+
+  val http_absent : z -> bool
+
+  val curl_permanent : z list
+
+  val curl_result : z -> copy_result
+
+  val curl_absent : z -> bool
+
+  val rclone_permanent : z list
+
+  val rclone_result : z -> copy_result
+
+  val rclone_absent : z -> bool
+
+  val object_lookup :
+    (z -> copy_result) -> (z -> bool) -> z -> 'a1 -> 'a1 lookup
+
+  val s3_lookup : z -> 'a1 -> 'a1 lookup
+
+  val s3_default_retry : retrypolicy
+
+  module type TRANSPORT =
+   sig
+    type coq_CONN
+
+    type coq_CREDS
+
+    val init :
+      Configuration.configuration -> string SMap.t -> (coq_CONN, coq_CREDS)
+      sink option
+
+    val resource : coq_CONN -> string -> string
+
+    val put : coq_CONN -> coq_CREDS -> string -> string -> string -> z
+
+    val get : coq_CONN -> coq_CREDS -> string -> string -> z
+
+    val head : coq_CONN -> coq_CREDS -> string -> z * n
+
+    val range : coq_CONN -> coq_CREDS -> string -> n -> n -> z * (n * string)
+
+    val delete : coq_CONN -> coq_CREDS -> string -> z
+
+    val list : coq_CONN -> coq_CREDS -> string list
+
+    val result : z -> copy_result
+
+    val absent : z -> bool
+
+    val skip_present : bool
+   end
+
+  module ObjectSink :
+   functor (T:TRANSPORT) ->
+   sig
+    type coq_K = string
+
+    type coq_CONN = T.coq_CONN
+
+    type coq_CREDS = T.coq_CREDS
+
+    type coq_Sink = (coq_CONN, coq_CREDS) sink
+
+    val init :
+      Configuration.configuration -> string SMap.t -> (T.coq_CONN,
+      T.coq_CREDS) sink option
+
+    val resource : coq_Sink -> coq_K -> string
+
+    val part_resource : coq_Sink -> coq_K -> string
+
+    val size : coq_K -> coq_Sink -> coq_Sink * n lookup
+
+    val held : coq_K -> coq_Sink -> bool
+
+    val upload : coq_K -> coq_Sink -> copy_result
+
+    val put : coq_K -> coq_Sink -> coq_Sink * copy_result
+
+    val get : coq_K -> string -> coq_Sink -> coq_Sink * copy_result
+
+    val list_n : n -> coq_Sink -> coq_Sink * coq_K list
+
+    val hash_range : coq_K -> n -> n -> coq_Sink -> coq_Sink * string lookup
+
+    val delete_result : z -> copy_result
+
+    val remove : coq_K -> coq_Sink -> coq_Sink * copy_result
    end
 
   type s3sink = { s3protocol : string; s3host : string; s3port : string;
@@ -1727,25 +1836,69 @@ module Distribution :
   val s3_get_range :
     s3sink -> s3credentials -> string -> n -> n -> z * (n * string)
 
-  val s3_result : z -> copy_result
+  val s3_delete_object : s3sink -> s3credentials -> string -> z
 
-  val s3_lookup : z -> 'a1 -> 'a1 lookup
+  val make_sink :
+    Configuration.configuration -> string SMap.t -> retrypolicy -> 'a1 option
+    -> 'a2 option -> ('a1, 'a2) sink option
 
-  val s3_default_retry : retrypolicy
+  val field : string SMap.t -> string -> (string -> 'a1 option) -> 'a1 option
+
+  module S3Transport :
+   sig
+    type coq_CONN = s3sink
+
+    type coq_CREDS = s3credentials
+
+    val init :
+      Configuration.configuration -> string SMap.t -> (coq_CONN, coq_CREDS)
+      sink option
+
+    val resource : coq_CONN -> string -> string
+
+    val put : coq_CONN -> coq_CREDS -> string -> string -> string -> z
+
+    val get : s3sink -> s3credentials -> string -> string -> z
+
+    val head : s3sink -> s3credentials -> string -> z * n
+
+    val range :
+      s3sink -> s3credentials -> string -> n -> n -> z * (n * string)
+
+    val delete : s3sink -> s3credentials -> string -> z
+
+    val list : coq_CONN -> coq_CREDS -> string list
+
+    val result : z -> copy_result
+
+    val absent : z -> bool
+
+    val skip_present : bool
+   end
 
   module S3Sink :
    sig
     type coq_K = string
 
-    type coq_CONN = s3sink
+    type coq_CONN = S3Transport.coq_CONN
 
-    type coq_CREDS = s3credentials
+    type coq_CREDS = S3Transport.coq_CREDS
 
     type coq_Sink = (coq_CONN, coq_CREDS) sink
 
-    val init : Configuration.configuration -> string SMap.t -> coq_Sink option
+    val init :
+      Configuration.configuration -> string SMap.t -> (S3Transport.coq_CONN,
+      S3Transport.coq_CREDS) sink option
 
     val resource : coq_Sink -> coq_K -> string
+
+    val part_resource : coq_Sink -> coq_K -> string
+
+    val size : coq_K -> coq_Sink -> coq_Sink * n lookup
+
+    val held : coq_K -> coq_Sink -> bool
+
+    val upload : coq_K -> coq_Sink -> copy_result
 
     val put : coq_K -> coq_Sink -> coq_Sink * copy_result
 
@@ -1753,20 +1906,425 @@ module Distribution :
 
     val list_n : n -> coq_Sink -> coq_Sink * coq_K list
 
+    val hash_range : coq_K -> n -> n -> coq_Sink -> coq_Sink * string lookup
+
+    val delete_result : z -> copy_result
+
+    val remove : coq_K -> coq_Sink -> coq_Sink * copy_result
+   end
+
+  type davsink = { davprotocol : string; davhost : string; davport : 
+                   string; davbase : string }
+
+  val davprotocol : davsink -> string
+
+  val davhost : davsink -> string
+
+  val davport : davsink -> string
+
+  val davbase : davsink -> string
+
+  type davcredentials = { davuser : string; davpassword : string }
+
+  val davuser : davcredentials -> string
+
+  val davpassword : davcredentials -> string
+
+  val dav_put : davsink -> davcredentials -> string -> string -> string -> z
+
+  val dav_get : davsink -> davcredentials -> string -> string -> z
+
+  val dav_head : davsink -> davcredentials -> string -> z * n
+
+  val dav_range :
+    davsink -> davcredentials -> string -> n -> n -> z * (n * string)
+
+  val dav_delete : davsink -> davcredentials -> string -> z
+
+  val dav_list : davsink -> davcredentials -> string list
+
+  module DavTransport :
+   sig
+    type coq_CONN = davsink
+
+    type coq_CREDS = davcredentials
+
+    val init :
+      Configuration.configuration -> string SMap.t -> (coq_CONN, coq_CREDS)
+      sink option
+
+    val resource : coq_CONN -> string -> string
+
+    val put : davsink -> davcredentials -> string -> string -> string -> z
+
+    val get : davsink -> davcredentials -> string -> string -> z
+
+    val head : davsink -> davcredentials -> string -> z * n
+
+    val range :
+      davsink -> davcredentials -> string -> n -> n -> z * (n * string)
+
+    val delete : davsink -> davcredentials -> string -> z
+
+    val list : davsink -> davcredentials -> string list
+
+    val result : z -> copy_result
+
+    val absent : z -> bool
+
+    val skip_present : bool
+   end
+
+  module DavSink :
+   sig
+    type coq_K = string
+
+    type coq_CONN = DavTransport.coq_CONN
+
+    type coq_CREDS = DavTransport.coq_CREDS
+
+    type coq_Sink = (coq_CONN, coq_CREDS) sink
+
+    val init :
+      Configuration.configuration -> string SMap.t -> (DavTransport.coq_CONN,
+      DavTransport.coq_CREDS) sink option
+
+    val resource : coq_Sink -> coq_K -> string
+
+    val part_resource : coq_Sink -> coq_K -> string
+
     val size : coq_K -> coq_Sink -> coq_Sink * n lookup
 
+    val held : coq_K -> coq_Sink -> bool
+
+    val upload : coq_K -> coq_Sink -> copy_result
+
+    val put : coq_K -> coq_Sink -> coq_Sink * copy_result
+
+    val get : coq_K -> string -> coq_Sink -> coq_Sink * copy_result
+
+    val list_n : n -> coq_Sink -> coq_Sink * coq_K list
+
     val hash_range : coq_K -> n -> n -> coq_Sink -> coq_Sink * string lookup
+
+    val delete_result : z -> copy_result
+
+    val remove : coq_K -> coq_Sink -> coq_Sink * copy_result
+   end
+
+  type sftpsink = { sftphost : string; sftpport : string; sftpbase : 
+                    string; sftpknownhosts : string }
+
+  val sftphost : sftpsink -> string
+
+  val sftpport : sftpsink -> string
+
+  val sftpbase : sftpsink -> string
+
+  val sftpknownhosts : sftpsink -> string
+
+  type sftpcredentials = { sftpuser : string; sftpkeyfile : string;
+                           sftppassphrase : string; sftppassword : string }
+
+  val sftpuser : sftpcredentials -> string
+
+  val sftpkeyfile : sftpcredentials -> string
+
+  val sftppassphrase : sftpcredentials -> string
+
+  val sftppassword : sftpcredentials -> string
+
+  val sftp_put :
+    sftpsink -> sftpcredentials -> string -> string -> string -> z
+
+  val sftp_get : sftpsink -> sftpcredentials -> string -> string -> z
+
+  val sftp_head : sftpsink -> sftpcredentials -> string -> z * n
+
+  val sftp_range :
+    sftpsink -> sftpcredentials -> string -> n -> n -> z * (n * string)
+
+  val sftp_delete : sftpsink -> sftpcredentials -> string -> z
+
+  val sftp_list : sftpsink -> sftpcredentials -> string list
+
+  module SftpTransport :
+   sig
+    type coq_CONN = sftpsink
+
+    type coq_CREDS = sftpcredentials
+
+    val init :
+      Configuration.configuration -> string SMap.t -> (coq_CONN, coq_CREDS)
+      sink option
+
+    val resource : coq_CONN -> string -> string
+
+    val put : sftpsink -> sftpcredentials -> string -> string -> string -> z
+
+    val get : sftpsink -> sftpcredentials -> string -> string -> z
+
+    val head : sftpsink -> sftpcredentials -> string -> z * n
+
+    val range :
+      sftpsink -> sftpcredentials -> string -> n -> n -> z * (n * string)
+
+    val delete : sftpsink -> sftpcredentials -> string -> z
+
+    val list : sftpsink -> sftpcredentials -> string list
+
+    val result : z -> copy_result
+
+    val absent : z -> bool
+
+    val skip_present : bool
+   end
+
+  module SftpSink :
+   sig
+    type coq_K = string
+
+    type coq_CONN = SftpTransport.coq_CONN
+
+    type coq_CREDS = SftpTransport.coq_CREDS
+
+    type coq_Sink = (coq_CONN, coq_CREDS) sink
+
+    val init :
+      Configuration.configuration -> string SMap.t ->
+      (SftpTransport.coq_CONN, SftpTransport.coq_CREDS) sink option
+
+    val resource : coq_Sink -> coq_K -> string
+
+    val part_resource : coq_Sink -> coq_K -> string
+
+    val size : coq_K -> coq_Sink -> coq_Sink * n lookup
+
+    val held : coq_K -> coq_Sink -> bool
+
+    val upload : coq_K -> coq_Sink -> copy_result
+
+    val put : coq_K -> coq_Sink -> coq_Sink * copy_result
+
+    val get : coq_K -> string -> coq_Sink -> coq_Sink * copy_result
+
+    val list_n : n -> coq_Sink -> coq_Sink * coq_K list
+
+    val hash_range : coq_K -> n -> n -> coq_Sink -> coq_Sink * string lookup
+
+    val delete_result : z -> copy_result
+
+    val remove : coq_K -> coq_Sink -> coq_Sink * copy_result
+   end
+
+  type rclonesink = { rcremote : string; rcpath : string; rcconfig : string }
+
+  val rcremote : rclonesink -> string
+
+  val rcpath : rclonesink -> string
+
+  val rcconfig : rclonesink -> string
+
+  val rclone_put : rclonesink -> unit -> string -> string -> string -> z
+
+  val rclone_get : rclonesink -> unit -> string -> string -> z
+
+  val rclone_head : rclonesink -> unit -> string -> z * n
+
+  val rclone_range :
+    rclonesink -> unit -> string -> n -> n -> z * (n * string)
+
+  val rclone_delete : rclonesink -> unit -> string -> z
+
+  val rclone_list : rclonesink -> unit -> string list
+
+  module RcloneTransport :
+   sig
+    type coq_CONN = rclonesink
+
+    type coq_CREDS = unit
+
+    val init :
+      Configuration.configuration -> string SMap.t -> (coq_CONN, coq_CREDS)
+      sink option
+
+    val resource : coq_CONN -> string -> string
+
+    val put : rclonesink -> unit -> string -> string -> string -> z
+
+    val get : rclonesink -> unit -> string -> string -> z
+
+    val head : rclonesink -> unit -> string -> z * n
+
+    val range : rclonesink -> unit -> string -> n -> n -> z * (n * string)
+
+    val delete : rclonesink -> unit -> string -> z
+
+    val list : rclonesink -> unit -> string list
+
+    val result : z -> copy_result
+
+    val absent : z -> bool
+
+    val skip_present : bool
+   end
+
+  module RcloneSink :
+   sig
+    type coq_K = string
+
+    type coq_CONN = RcloneTransport.coq_CONN
+
+    type coq_CREDS = RcloneTransport.coq_CREDS
+
+    type coq_Sink = (coq_CONN, coq_CREDS) sink
+
+    val init :
+      Configuration.configuration -> string SMap.t ->
+      (RcloneTransport.coq_CONN, RcloneTransport.coq_CREDS) sink option
+
+    val resource : coq_Sink -> coq_K -> string
+
+    val part_resource : coq_Sink -> coq_K -> string
+
+    val size : coq_K -> coq_Sink -> coq_Sink * n lookup
+
+    val held : coq_K -> coq_Sink -> bool
+
+    val upload : coq_K -> coq_Sink -> copy_result
+
+    val put : coq_K -> coq_Sink -> coq_Sink * copy_result
+
+    val get : coq_K -> string -> coq_Sink -> coq_Sink * copy_result
+
+    val list_n : n -> coq_Sink -> coq_Sink * coq_K list
+
+    val hash_range : coq_K -> n -> n -> coq_Sink -> coq_Sink * string lookup
+
+    val delete_result : z -> copy_result
+
+    val remove : coq_K -> coq_Sink -> coq_Sink * copy_result
+   end
+
+  type imapsink = { imapprotocol : string; imaphost : string;
+                    imapport : string; imapmailbox : string;
+                    imapprefix : string }
+
+  val imapprotocol : imapsink -> string
+
+  val imaphost : imapsink -> string
+
+  val imapport : imapsink -> string
+
+  val imapmailbox : imapsink -> string
+
+  val imapprefix : imapsink -> string
+
+  type imapcredentials = { imapuser : string; imappassword : string }
+
+  val imapuser : imapcredentials -> string
+
+  val imappassword : imapcredentials -> string
+
+  val imap_put : imapsink -> imapcredentials -> string -> string -> z
+
+  val imap_get : imapsink -> imapcredentials -> string -> string -> z
+
+  val imap_head : imapsink -> imapcredentials -> string -> z * n
+
+  val imap_range :
+    imapsink -> imapcredentials -> string -> n -> n -> z * (n * string)
+
+  val imap_delete : imapsink -> imapcredentials -> string -> z
+
+  val imap_list : imapsink -> imapcredentials -> string list
+
+  module ImapTransport :
+   sig
+    type coq_CONN = imapsink
+
+    type coq_CREDS = imapcredentials
+
+    val init :
+      Configuration.configuration -> string SMap.t -> (coq_CONN, coq_CREDS)
+      sink option
+
+    val resource : coq_CONN -> string -> string
+
+    val put : coq_CONN -> coq_CREDS -> string -> string -> string -> z
+
+    val get : imapsink -> imapcredentials -> string -> string -> z
+
+    val head : imapsink -> imapcredentials -> string -> z * n
+
+    val range :
+      imapsink -> imapcredentials -> string -> n -> n -> z * (n * string)
+
+    val delete : imapsink -> imapcredentials -> string -> z
+
+    val list : imapsink -> imapcredentials -> string list
+
+    val result : z -> copy_result
+
+    val absent : z -> bool
+
+    val skip_present : bool
+   end
+
+  module ImapSink :
+   sig
+    type coq_K = string
+
+    type coq_CONN = ImapTransport.coq_CONN
+
+    type coq_CREDS = ImapTransport.coq_CREDS
+
+    type coq_Sink = (coq_CONN, coq_CREDS) sink
+
+    val init :
+      Configuration.configuration -> string SMap.t ->
+      (ImapTransport.coq_CONN, ImapTransport.coq_CREDS) sink option
+
+    val resource : coq_Sink -> coq_K -> string
+
+    val part_resource : coq_Sink -> coq_K -> string
+
+    val size : coq_K -> coq_Sink -> coq_Sink * n lookup
+
+    val held : coq_K -> coq_Sink -> bool
+
+    val upload : coq_K -> coq_Sink -> copy_result
+
+    val put : coq_K -> coq_Sink -> coq_Sink * copy_result
+
+    val get : coq_K -> string -> coq_Sink -> coq_Sink * copy_result
+
+    val list_n : n -> coq_Sink -> coq_Sink * coq_K list
+
+    val hash_range : coq_K -> n -> n -> coq_Sink -> coq_Sink * string lookup
+
+    val delete_result : z -> copy_result
+
+    val remove : coq_K -> coq_Sink -> coq_Sink * copy_result
    end
 
   type sink_type =
   | S3 of S3Sink.coq_Sink
   | FS of FSSink.coq_Sink
+  | DAV of DavSink.coq_Sink
+  | SFTP of SftpSink.coq_Sink
+  | RCLONE of RcloneSink.coq_Sink
+  | IMAP of ImapSink.coq_Sink
 
   val sink_type_rect :
-    (S3Sink.coq_Sink -> 'a1) -> (FSSink.coq_Sink -> 'a1) -> sink_type -> 'a1
+    (S3Sink.coq_Sink -> 'a1) -> (FSSink.coq_Sink -> 'a1) -> (DavSink.coq_Sink
+    -> 'a1) -> (SftpSink.coq_Sink -> 'a1) -> (RcloneSink.coq_Sink -> 'a1) ->
+    (ImapSink.coq_Sink -> 'a1) -> sink_type -> 'a1
 
   val sink_type_rec :
-    (S3Sink.coq_Sink -> 'a1) -> (FSSink.coq_Sink -> 'a1) -> sink_type -> 'a1
+    (S3Sink.coq_Sink -> 'a1) -> (FSSink.coq_Sink -> 'a1) -> (DavSink.coq_Sink
+    -> 'a1) -> (SftpSink.coq_Sink -> 'a1) -> (RcloneSink.coq_Sink -> 'a1) ->
+    (ImapSink.coq_Sink -> 'a1) -> sink_type -> 'a1
 
   val sink_name : sink_type -> string
 
@@ -1907,21 +2465,46 @@ module Distribution :
 
   val parallel_map : ('a1 -> 'a2) -> 'a1 list -> 'a2 list
 
+  val race :
+    n -> ('a1 -> bool) -> (n -> 'a1) -> (unit -> 'a1) -> (unit -> 'a1) ->
+    'a1 * 'a1 option
+
+  val is_hedged_out : copy_result -> bool
+
+  val settled : copy_result -> copy_result
+
+  type world = measurement list * (sink_type, string) final list
+
+  val attempt :
+    (sink_type -> string -> copy_result) -> sink_type -> string -> unit ->
+    copy_result * (n * n)
+
+  val given_up : n -> copy_result * (n * n)
+
+  val note :
+    sink_type -> (copy_result * (n * n)) -> measurement list -> measurement
+    list
+
   val measured :
-    (sink_type -> string -> copy_result) -> measurement list -> sink_type ->
-    string -> measurement list * copy_result
+    (sink_type -> string -> copy_result) -> (sink_type -> string ->
+    (n * sink_type) option) -> world -> sink_type -> string ->
+    world * copy_result
 
   val run_group :
-    (sink_type -> string -> copy_result) -> (sink_type * string list) ->
-    (sink_type, string) final list * measurement list
+    (sink_type -> string -> copy_result) -> (sink_type -> string ->
+    (n * sink_type) option) -> (sink_type * string list) -> (sink_type,
+    string) final list * measurement list
 
   val has_work : (sink_type * string list) -> bool
 
   val run_all :
-    (sink_type -> string -> copy_result) -> (sink_type * string list) list ->
-    (sink_type, string) final list * measurement list
+    (sink_type -> string -> copy_result) -> (sink_type -> string ->
+    (n * sink_type) option) -> (sink_type * string list) list -> (sink_type,
+    string) final list * measurement list
 
   val planned : (sink_type * string list) list -> (sink_type * string) list
+
+  val no_hedge : sink_type -> string -> (n * sink_type) option
 
   val run :
     (sink_type * string list) list -> (sink_type, string) final
@@ -1930,6 +2513,8 @@ module Distribution :
   val sink_size : sink_type -> string -> n lookup
 
   val sink_hash_range : sink_type -> string -> n -> n -> string lookup
+
+  val sink_remove : sink_type -> string -> copy_result
 
   val restore_ok : string list -> ('a1, string) final list -> bool
 
@@ -2069,8 +2654,43 @@ module Distribution :
   val get_verified :
     string -> (string -> string) -> sink_type -> string -> copy_result
 
+  val needs_repair : probe_result -> bool
+
+  val probe_full : sink_type -> string -> string -> probe_result
+
+  val rewrite : sink_type -> string -> string -> copy_result
+
+  val repair_copy : (string -> string) -> sink_type -> string -> copy_result
+
+  val repair :
+    (string -> string) -> (sink_type * string list) list -> (sink_type,
+    string) final list * measurement list
+
+  module DurationOrder :
+   sig
+    type t = n
+
+    val leb : t -> t -> bool
+   end
+
+  module DurationSort :
+   sig
+    val merge : n list -> n list -> n list
+
+    val merge_list_to_stack :
+      n list option list -> n list -> n list option list
+
+    val merge_stack : n list option list -> n list
+
+    val iter_merge : n list option list -> n list -> n list
+
+    val sort : n list -> n list
+
+    val flatten_stack : n list option list -> n list
+   end
+
   type stats = { st_lat_us : n; st_bw : n; st_samples : n; st_ok : n;
-                 st_failed : n; st_consec : n }
+                 st_failed : n; st_consec : n; st_recent : n list }
 
   val st_lat_us : stats -> n
 
@@ -2084,17 +2704,31 @@ module Distribution :
 
   val st_consec : stats -> n
 
+  val st_recent : stats -> n list
+
   val no_stats : stats
 
   val ewma : n -> n -> n
 
   val bandwidth : n -> n -> n
 
+  val recent_max : nat
+
+  val recent : n -> n list -> n list
+
+  val failure : stats -> stats
+
+  val observe_abandoned : stats -> n -> stats
+
   val observe : stats -> measurement -> stats
 
   val half_life_s : n
 
   val aged : n -> stats -> stats
+
+  val p95_min : nat
+
+  val p95 : stats -> n option
 
   val prior_weight : n
 
@@ -2177,6 +2811,17 @@ module Distribution :
       (nat * (string * string list)) list
    end
 
+  type hedge = { h_key : string; h_sink : string; h_after_us : n;
+                 h_backup : string }
+
+  val h_key : hedge -> string
+
+  val h_sink : hedge -> string
+
+  val h_after_us : hedge -> n
+
+  val h_backup : hedge -> string
+
   val candidates_of : source list -> (string * string list) -> source list
 
   val load : ((string * string list) * string option) list -> string -> n
@@ -2212,6 +2857,16 @@ module Distribution :
     n -> bool -> (string -> n) -> source list -> (string * string list) list
     -> ((string * string list) * string option) list
 
+  val backup_of :
+    n -> source list -> ((string * string list) * string option) list ->
+    (string * string list) -> string -> string option
+
+  val hedge_after : source -> n option
+
+  val hedges :
+    n -> source list -> ((string * string list) * string option) list ->
+    hedge list
+
   val grouped :
     ('a1 -> string) -> 'a1 list -> ((string * string list) * string option)
     list -> ('a1 * string list) list
@@ -2223,12 +2878,17 @@ module Distribution :
     -> (string * string list) list
 
   val fetch :
-    ('a1 -> string) -> (('a1 * string list) list -> ('a1, string) final
-    list * measurement list) -> 'a1 list -> n -> bool -> (string -> n) -> nat
-    -> source list -> (string * string list) list -> ('a1, string) final list
-    -> measurement list -> ('a1, string) final list * measurement list
+    ('a1 -> string) -> (hedge list -> ('a1 * string list) list -> ('a1,
+    string) final list * measurement list) -> 'a1 list -> n -> bool ->
+    (string -> n) -> nat -> source list -> (string * string list) list ->
+    ('a1, string) final list -> measurement list -> ('a1, string) final
+    list * measurement list
 
   val weight : (string * string list) list -> nat
+
+  val hedge_lookup :
+    sink_type list -> hedge list -> sink_type -> string -> (n * sink_type)
+    option
 
   val get_chunks :
     string -> n -> bool -> (string -> n) -> (string -> string) -> sink_type

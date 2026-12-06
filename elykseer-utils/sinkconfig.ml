@@ -47,6 +47,95 @@ let from_json_s3_sink ~insecure c nm cs ac =
                   let smap = List.fold_left (fun acc (k,v) -> Distribution.SMap.add k v acc ) Distribution.SMap.empty  [("name", name); ("access", user); ("secret", password); ("bucket", bucket); ("prefix", prefix); ("protocol", protocol); ("host", host); ("port", port)] in
                   Distribution.S3Sink.init c smap
 
+(** the sinks added in 1.1: each has a name, fields that are checked, and secrets *)
+
+let ( let* ) = Result.bind
+
+let member_opt j k = match j with `Assoc _ -> Yojson.Basic.Util.member k j | _ -> `Null
+
+(* a field of an object; [Error] names what is wrong with it *)
+let checked ?default j key valid =
+  match member_opt j key, default with
+  | `String v, _ when valid v -> Ok v
+  | `Null, Some d -> Ok d
+  | `Null, None -> Error ("missing " ^ key)
+  | _ -> Error ("invalid " ^ key)
+
+(* "" if not configured; a variable that is named must be set *)
+let secret cs key =
+  match Sinkcheck.resolve_secret cs key with
+  | Some v -> Ok v
+  | None when member_opt cs (key ^ "-env") = `Null -> Ok ""
+  | None -> Error (Printf.sprintf "the environment variable of %s-env is not set" key)
+
+let required key = function
+  | Ok "" -> Error (Printf.sprintf "missing %s (or %s-env)" key key)
+  | r -> r
+
+let smap_of kvs = List.fold_left (fun acc (k,v) -> Distribution.SMap.add k v acc) Distribution.SMap.empty kvs
+
+(* no trailing '/' *)
+let rec trim_slash p =
+  if String.ends_with ~suffix:"/" p then trim_slash (String.sub p 0 (String.length p - 1)) else p
+
+let non_empty v = v <> "" && Sinkcheck.valid_path v
+
+let dav_fields ~insecure cs ac =
+  let* user = checked cs "user" non_empty in
+  let* password = required "password" (secret cs "password") in
+  let* host = checked ac "host" Sinkcheck.valid_host in
+  let* protocol = checked ~default:"https" ac "protocol" non_empty in
+  let* () = Sinkcheck.check_protocol ~insecure ~host protocol in
+  let* port = checked ~default:(if protocol = "http" then "80" else "443") ac "port" Sinkcheck.valid_port in
+  let* base = checked ~default:"" ac "basepath" Sinkcheck.valid_path in
+  let base = trim_slash base in
+  let base = if base = "" || base.[0] = '/' then base else "/" ^ base in
+  Ok [ "user", user; "password", password; "protocol", protocol; "host", host; "port", port; "basepath", base ]
+
+let sftp_fields ~insecure cs ac =
+  let* user = checked cs "user" non_empty in
+  let* identity = checked ~default:"" cs "identity-file" Sinkcheck.valid_path in
+  let* passphrase = secret cs "passphrase" in
+  let* password = secret cs "password" in
+  let* _ = checked ~default:"sftp" ac "protocol" (( = ) "sftp") in
+  let* host = checked ac "host" Sinkcheck.valid_host in
+  let* port = checked ~default:"22" ac "port" Sinkcheck.valid_port in
+  let* base = checked ac "basepath" (fun p -> non_empty p && p.[0] = '/') in
+  (* the host key is checked, unless --insecure and no file is named *)
+  let default_hosts =
+    if insecure then "" else Filename.concat (Option.value (Sys.getenv_opt "HOME") ~default:"") ".ssh/known_hosts" in
+  let* known_hosts = checked ~default:default_hosts ac "known-hosts" non_empty in
+  Ok [ "user", user; "identity-file", identity; "passphrase", passphrase; "password", password;
+       "host", host; "port", port; "basepath", trim_slash base; "known-hosts", known_hosts ]
+
+(* the credentials are in the configuration of rclone *)
+let rclone_fields ac =
+  let* remote = checked ac "remote" Sinkcheck.valid_remote in
+  let* path = checked ~default:"" ac "path" Sinkcheck.valid_path in
+  let* config = checked ~default:"" ac "config" Sinkcheck.valid_path in
+  let path = if path = "/" then path else trim_slash path in
+  Ok [ "remote", remote; "path", path; "config", config ]
+
+let imap_fields ~insecure cs ac =
+  let* user = checked cs "user" non_empty in
+  let* password = required "password" (secret cs "password") in
+  let* host = checked ac "host" Sinkcheck.valid_host in
+  let* protocol = checked ~default:"imaps" ac "protocol" non_empty in
+  let* () = Sinkcheck.check_protocol ~secure:"imaps" ~plain:"imap" ~insecure ~host protocol in
+  let* port = checked ~default:(if protocol = "imap" then "143" else "993") ac "port" Sinkcheck.valid_port in
+  let* mailbox = checked ~default:"INBOX" ac "mailbox" (fun m -> non_empty m && Sinkcheck.valid_prefix m) in
+  let* prefix = checked ~default:"lxr" ac "prefix" Sinkcheck.valid_prefix in
+  Ok [ "user", user; "password", password; "protocol", protocol; "host", host; "port", port;
+       "mailbox", mailbox; "prefix", prefix ]
+
+let from_fields c nm fields init wrap =
+  match nm with
+  | None -> Printf.eprintf "a sink without a name\n"; None
+  | Some name ->
+    match fields with
+    | Error msg -> Printf.eprintf "sink '%s': %s\n" name msg; None
+    | Ok kvs -> Option.map wrap (init c (smap_of (("name", name) :: kvs)))
+
 let rec nat_of_int n = if n <= 0 then O else S (nat_of_int (n - 1))
 let rec int_of_nat = function O -> 0 | S n -> 1 + int_of_nat n
 
@@ -75,12 +164,24 @@ let with_retry name s (p : Distribution.retrypolicy) : Distribution.retrypolicy 
     end
   | _ -> Printf.eprintf "sink '%s': retry must be an object\n" name; None
 
-let set_retry s = function
-  | Some (Distribution.FS x) ->
-    Option.map (fun r -> Distribution.FS { x with retry = r }) (with_retry x.name s x.retry)
-  | Some (Distribution.S3 x) ->
-    Option.map (fun r -> Distribution.S3 { x with retry = r }) (with_retry x.name s x.retry)
+let set_retry s sink =
+  let set name policy wrap = Option.map wrap (with_retry name s policy) in
+  match sink with
   | None -> None
+  | Some (Distribution.FS x) -> set x.name x.retry (fun r -> Distribution.FS { x with retry = r })
+  | Some (Distribution.S3 x) -> set x.name x.retry (fun r -> Distribution.S3 { x with retry = r })
+  | Some (Distribution.DAV x) -> set x.name x.retry (fun r -> Distribution.DAV { x with retry = r })
+  | Some (Distribution.SFTP x) -> set x.name x.retry (fun r -> Distribution.SFTP { x with retry = r })
+  | Some (Distribution.RCLONE x) -> set x.name x.retry (fun r -> Distribution.RCLONE { x with retry = r })
+  | Some (Distribution.IMAP x) -> set x.name x.retry (fun r -> Distribution.IMAP { x with retry = r })
+
+let kind = function
+  | Distribution.FS _ -> "FS"
+  | Distribution.S3 _ -> "S3"
+  | Distribution.DAV _ -> "WebDAV"
+  | Distribution.SFTP _ -> "SFTP"
+  | Distribution.RCLONE _ -> "rclone"
+  | Distribution.IMAP _ -> "IMAP"
 
 let from_json_sink ~insecure c s =
   let ty = Yojson.Basic.Util.member "type" s |> Yojson.Basic.Util.to_string_option
@@ -91,8 +192,16 @@ let from_json_sink ~insecure c s =
   set_retry s @@ match ty with
   | Some "FS" -> from_json_fs_sink c nm cs ac
   | Some "S3" -> Option.map (fun s -> Distribution.S3 s) (from_json_s3_sink ~insecure c nm cs ac)
+  | Some "WebDAV" ->
+    from_fields c nm (dav_fields ~insecure cs ac) Distribution.DavSink.init (fun s -> Distribution.DAV s)
+  | Some "SFTP" ->
+    from_fields c nm (sftp_fields ~insecure cs ac) Distribution.SftpSink.init (fun s -> Distribution.SFTP s)
+  | Some "rclone" ->
+    from_fields c nm (rclone_fields ac) Distribution.RcloneSink.init (fun s -> Distribution.RCLONE s)
+  | Some "IMAP" ->
+    from_fields c nm (imap_fields ~insecure cs ac) Distribution.ImapSink.init (fun s -> Distribution.IMAP s)
   | other ->
-    Printf.eprintf "sink '%s': unknown type '%s' (known: FS, S3)\n"
+    Printf.eprintf "sink '%s': unknown type '%s' (known: FS, S3, WebDAV, SFTP, rclone, IMAP)\n"
       (Option.value nm ~default:"?") (Option.value other ~default:"");
     None
 
@@ -117,7 +226,7 @@ let has_inline_secrets j =
   match Yojson.Basic.Util.member "sinks" j with
   | `List ss -> List.exists (fun s ->
                   let cs = Yojson.Basic.Util.member "credentials" s in
-                  Sinkcheck.has_inline_secret cs "access-key" || Sinkcheck.has_inline_secret cs "secret-key") ss
+                  List.exists (Sinkcheck.has_inline_secret cs) ["access-key"; "secret-key"; "password"; "passphrase"]) ss
   | _ -> false
 
 let load ~insecure c path =
@@ -186,6 +295,11 @@ type sourcing = { may_put : bool; may_get : bool; prior_lat_us : int; prior_bw :
 let default_sourcing = function
   | Distribution.FS _ -> { may_put = true; may_get = true; prior_lat_us = 100; prior_bw = 1_000_000_000 }
   | Distribution.S3 _ -> { may_put = true; may_get = true; prior_lat_us = 50_000; prior_bw = 50_000_000 }
+  | Distribution.DAV _ -> { may_put = true; may_get = true; prior_lat_us = 80_000; prior_bw = 20_000_000 }
+  | Distribution.SFTP _ -> { may_put = true; may_get = true; prior_lat_us = 100_000; prior_bw = 20_000_000 }
+  (* a process per transfer *)
+  | Distribution.RCLONE _ -> { may_put = true; may_get = true; prior_lat_us = 500_000; prior_bw = 10_000_000 }
+  | Distribution.IMAP _ -> { may_put = true; may_get = true; prior_lat_us = 1_000_000; prior_bw = 1_000_000 }
 
 let sourcing_of_json name j (d : sourcing) =
   let open Yojson.Basic.Util in

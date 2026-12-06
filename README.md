@@ -58,6 +58,26 @@ applications). It is the same for all eLyKseeR repositories. See [CONTRIBUTING.m
 
 see [docker/Dockerfile.base](docker/Dockerfile.base) and [docker/Dockerfile](docker/Dockerfile) which other packages are installed.
 
+### libcurl with SFTP (macOS)
+
+The SFTP sink needs a libcurl that was built with libssh2 (and IMAP for the IMAP sink). The one in macOS has
+neither SFTP nor a recent SMB. Build ocurl and ezcurl against Homebrew's curl:
+
+```sh
+brew install curl
+PKG_CONFIG_PATH=/opt/homebrew/opt/curl/lib/pkgconfig opam reinstall curl
+# ezcurl is installed with dune: rebuild it after the reinstall
+```
+
+Debian's `libcurl4-gnutls-dev` (the base image) has SFTP. The `rclone` sink runs the `rclone` program, which
+has to be installed.
+
+### Tests of the sinks
+
+`dune test` runs the conformance tests (`test/test_sinks.sh`) of every sink against local stand-ins
+(Python servers, a user mode `sshd`, rclone's local backend; skipped if the program is missing).
+`docker/sinks/run.sh` runs them against the real servers (Apache, OpenSSH, Dovecot, an S3 gateway) as containers.
+
 ## Code generation
 
 0. create _Coq_'s Makefile
@@ -347,7 +367,7 @@ lxr_restore -x chunkpath -d dbpath [-o outpath] [-v] [-i myid] [--sources sinks.
   -n sets number of chunks (16-256) per assembly
   -i sets own identifier
   --verify restores into a temporary directory, compares each file with its checksum from the meta data, and removes it; without file names: all files of the identifier
-  --sources sets path of a sink configuration: missing chunks are first fetched from the sinks into the chunk directory
+  --sources sets path of a sink configuration: the missing chunks of an assembly are fetched from the sinks into the chunk directory when it is read
   -m sets path of the repository for transfer measurements (with --sources)
   --insecure with --sources: allows http to non-local hosts and a sink configuration with inline secrets that is readable by group or others
   -help  Display this list of options

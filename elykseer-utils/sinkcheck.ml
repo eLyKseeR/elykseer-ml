@@ -3,12 +3,32 @@ let is_local_host host =
   | "localhost" | "::1" | "[::1]" -> true
   | h -> String.starts_with ~prefix:"127." h
 
-let check_protocol ~insecure ~host protocol =
+let check_protocol ?(secure = "https") ?(plain = "http") ~insecure ~host protocol =
   match String.lowercase_ascii protocol with
-  | "https" -> Ok ()
-  | "http" when insecure || is_local_host host -> Ok ()
-  | "http" -> Error (Printf.sprintf "refusing to send credentials in clear over http to '%s' (use https, or --insecure)" host)
+  | p when p = secure -> Ok ()
+  | p when p = plain && (insecure || is_local_host host) -> Ok ()
+  | p when p = plain ->
+    Error (Printf.sprintf "refusing to send credentials in clear over %s to '%s' (use %s, or --insecure)" plain host secure)
   | p -> Error (Printf.sprintf "unsupported protocol '%s'" p)
+
+(* values that end up in a URL, a command to a server or an argument of a program *)
+
+let printable c = c >= ' ' && c <> '\127'
+
+let valid_host h =
+  h <> "" && h.[0] <> '-'
+  && String.for_all (function 'a'..'z' | 'A'..'Z' | '0'..'9' | '.' | '-' | ':' | '[' | ']' | '_' -> true | _ -> false) h
+
+let valid_port p = p <> "" && String.length p <= 5 && String.for_all (function '0'..'9' -> true | _ -> false) p
+
+(* no control characters (they would end a command), quotes or backslashes *)
+let valid_path p = String.for_all (fun c -> printable c && c <> '"' && c <> '\\') p
+
+let valid_remote r = r <> "" && r.[0] <> '-' && String.for_all printable r
+
+(* a prefix inside "[..]" in a search of a mailbox *)
+let valid_prefix p =
+  valid_path p && String.for_all (fun c -> c < '\128' && c <> '[' && c <> ']') p
 
 let member_string j key =
   match j with

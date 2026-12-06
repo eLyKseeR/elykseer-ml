@@ -3,9 +3,18 @@
 (* true for localhost and loopback addresses *)
 val is_local_host : string -> bool
 
-(* only "https" is accepted, unless the host is local or [insecure] is set;
-   then also "http" *)
-val check_protocol : insecure:bool -> host:string -> string -> (unit, string) result
+(* only [secure] ("https") is accepted, unless the host is local or [insecure] is
+   set; then also [plain] ("http") *)
+val check_protocol : ?secure:string -> ?plain:string -> insecure:bool -> host:string -> string -> (unit, string) result
+
+(* checks of values that end up in a URL, a command to a server or an argument of a
+   program: no control characters; no quotes or backslashes in paths; no leading "-"
+   in a host or a remote; only ASCII without brackets in an IMAP prefix *)
+val valid_host : string -> bool
+val valid_port : string -> bool
+val valid_path : string -> bool
+val valid_remote : string -> bool
+val valid_prefix : string -> bool
 
 (* looks up a credential [key] in a JSON object: "<key>-env" names an
    environment variable that holds the secret and takes precedence over

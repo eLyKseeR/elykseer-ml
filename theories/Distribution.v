@@ -162,6 +162,8 @@ Module Type SINK.
     (* the SHA3 of exactly length bytes of the chunk on the sink, from offset on;
        no local file is written *)
     Parameter hash_range : K -> N (* offset *) -> N (* length *) -> Sink -> (Sink * lookup string).
+    (* removes the chunk from the sink; Present: there was none *)
+    Parameter remove : K -> Sink -> (Sink * copy_result).
 End SINK.
 
 (* local failure codes; below the negated curl error codes (-1 .. -99) that S3 returns *)
@@ -175,6 +177,7 @@ Definition remove_failed : Z := (-1006)%Z.
 Definition read_failed : Z := (-1008)%Z.
 Definition no_result : Z := (-1009)%Z.     (* a probe that did not report *)
 Definition bad_hash : Z := (-1010)%Z.      (* a fetched chunk that differs from the record *)
+Definition hedged_out : Z := (-1011)%Z.    (* a transfer given up: another sink was faster *)
 
 (* note on the theorems per sink: file_exists, file_size, .. are pure functions here, so
    they state which checks guard a result, not how the disk changed between two calls *)
@@ -357,6 +360,14 @@ Module FSSink <: SINK.
             else if Filesystem.Path.is_regular_file p then hash_file_range (sink_path s k) offset len
             else Missing).
 
+    Definition remove (k : K) (s : Sink) : (Sink * copy_result) :=
+        let base := Filesystem.Path.from_string s.(connection).(fsbasepath) in
+        let p := Filesystem.Path.from_string (sink_path s k) in
+        (s, if negb (Filesystem.Path.is_directory base) then Failed no_sink_dir
+            else if negb (Filesystem.Path.file_exists p) then Present
+            else if Filesystem.remove p then Copied
+            else Failed remove_failed).
+
     Theorem put_copied_is_chunk : forall k s,
         snd (put k s) = Copied -> is_chunk_file (Filesystem.Path.from_string (local_path s k)) = true.
     Proof.
@@ -398,6 +409,167 @@ Module FSSink <: SINK.
     Proof. intros n s k; apply sample_in. Qed.
 End FSSink.
 
+(** * Object sinks: a chunk is an object that a low-level transport reaches *)
+
+Definition is_2xx (code : Z) : bool := (200 <=? code)%Z && (code <? 300)%Z.
+
+(* HTTP (S3, WebDAV): curl errors, 5xx, 429 and 408 are transient; other codes
+   outside 2xx are permanent *)
+Definition s3_result (code : Z) : copy_result :=
+    if is_2xx code then Copied
+    else if (code <? 0)%Z || (500 <=? code)%Z || (code =? 429)%Z || (code =? 408)%Z then Retry code
+    else Failed code.
+
+Definition http_absent (code : Z) : bool := (code =? 404)%Z.
+
+(* SFTP and IMAP through curl: 2xx on success (404: the message is not there), else a
+   negated curl error code. A refused login or host key, a refused access, a missing
+   object and an unusable URL do not go away by trying again *)
+Definition curl_permanent : list Z := [(-1)%Z; (-3)%Z; (-9)%Z; (-51)%Z; (-60)%Z; (-67)%Z; (-78)%Z].
+Definition curl_result (code : Z) : copy_result :=
+    if List.existsb (Z.eqb code) curl_permanent then Failed code else s3_result code.
+Definition curl_absent (code : Z) : bool := (code =? 404)%Z || (code =? -78)%Z.
+
+(* the exit status of rclone: 3 and 4 are a missing directory or file; usage errors,
+   fatal errors, exceeded limits and a missing program (127) are permanent *)
+Definition rclone_permanent : list Z := [2%Z; 3%Z; 4%Z; 6%Z; 7%Z; 8%Z; 10%Z; 127%Z].
+Definition rclone_result (code : Z) : copy_result :=
+    if (code =? 0)%Z then Copied
+    else if List.existsb (Z.eqb code) rclone_permanent then Failed code
+    else Retry code.
+Definition rclone_absent (code : Z) : bool := (code =? 3)%Z || (code =? 4)%Z.
+
+(* what an answer says about an object *)
+Definition object_lookup {A : Type} (result : Z -> copy_result) (absent : Z -> bool) (code : Z) (a : A) : lookup A :=
+    if is_ok (result code) then Found a
+    else if absent code then Missing
+    else Unreachable code.
+
+Definition s3_lookup {A : Type} (code : Z) (a : A) : lookup A := object_lookup s3_result http_absent code a.
+
+Definition s3_default_retry : retrypolicy :=
+    {| max_attempts := 5; base_delay_ms := 500; max_delay_ms := 30000; deadline_ms := 600000 |}.
+
+Module Type TRANSPORT.
+    Parameter CONN : Type.
+    Parameter CREDS : Type.
+    Parameter init : configuration -> SMap.t string -> option (sink CONN CREDS).
+    (* the name of the object of a chunk key *)
+    Parameter resource : CONN -> string (* key *) -> string.
+    (* uploads the local file; atomic, through the temporary name where the protocol
+       needs one *)
+    Parameter put : CONN -> CREDS -> string (* resource *) -> string (* temporary *) -> string (* local file *) -> Z.
+    (* writes the local file only on success *)
+    Parameter get : CONN -> CREDS -> string -> string (* local file *) -> Z.
+    (* the status and the size of the object *)
+    Parameter head : CONN -> CREDS -> string -> Z * N.
+    (* the status, the number of bytes received and their SHA3; nothing is written *)
+    Parameter range : CONN -> CREDS -> string -> N (* offset *) -> N (* length *) -> Z * (N * string).
+    Parameter delete : CONN -> CREDS -> string -> Z.
+    (* the chunk keys held *)
+    Parameter list : CONN -> CREDS -> Datatypes.list string.
+    Parameter result : Z -> copy_result.
+    Parameter absent : Z -> bool.
+    (* true: a put would add a second object, so a chunk of the right size stays *)
+    Parameter skip_present : bool.
+End TRANSPORT.
+
+Module ObjectSink (T : TRANSPORT) <: SINK.
+    Definition K := string.
+    Definition CONN := T.CONN.
+    Definition CREDS := T.CREDS.
+    Definition Sink : RecordSink := sink CONN CREDS.
+    Definition init := T.init.
+
+    Definition resource (s : Sink) (k : K) : string := T.resource s.(connection) k.
+    Definition part_resource (s : Sink) (k : K) : string :=
+        resource s k ++ "." ++ Utilities.sha3_256 s.(name) ++ ".part".
+
+    Definition size (k : K) (s : Sink) : (Sink * lookup N) :=
+        let '(code, n) := T.head s.(connection) s.(creds) (resource s k) in
+        (s, object_lookup T.result T.absent code n).
+
+    Definition held (k : K) (s : Sink) : bool :=
+        match snd (size k s) with Found n => N.eqb n chunk_size | _ => false end.
+
+    Definition upload (k : K) (s : Sink) : copy_result :=
+        T.result (T.put s.(connection) s.(creds) (resource s k) (part_resource s k) (local_path s k)).
+
+    (* shortcut: without skip_present there is no check whether the object is already
+       there (needs a request); a put overwrites it with the same content *)
+    Definition put (k : K) (s : Sink) : (Sink * copy_result) :=
+        (s, if negb (is_chunk_file (Filesystem.Path.from_string (local_path s k))) then Failed wrong_size
+            else if T.skip_present then (if held k s then Present else upload k s)
+            else upload k s).
+
+    Definition get (k : K) (file : string) (s : Sink) : (Sink * copy_result) :=
+        let p := Filesystem.Path.from_string file in
+        (s, if is_chunk_file p then Present
+            else if negb (clear_partial p) then Failed remove_failed
+            else match T.result (T.get s.(connection) s.(creds) (resource s k) file) with
+                 | Copied =>
+                     if N.eqb (Filesystem.Path.file_size p) chunk_size then Copied
+                     (* a short download is transient; do not leave it behind *)
+                     else if Filesystem.remove p then Retry copy_failed
+                     else Failed remove_failed
+                 | r => r
+                 end).
+
+    Definition list_n (n : N) (s : Sink) : (Sink * Datatypes.list K) :=
+        (s, sample Utilities.rnd (N.to_nat n) (T.list s.(connection) s.(creds))).
+
+    (* a server that ignores the range, or a short answer, does not give len bytes *)
+    Definition hash_range (k : K) (offset len : N) (s : Sink) : (Sink * lookup string) :=
+        let '(code, (n, h)) := T.range s.(connection) s.(creds) (resource s k) offset len in
+        (s, match object_lookup T.result T.absent code h with
+            | Found h' => if N.eqb n len then Found h' else Unreachable read_failed
+            | r => r
+            end).
+
+    Definition delete_result (code : Z) : copy_result :=
+        if is_ok (T.result code) then Copied
+        else if T.absent code then Present
+        else T.result code.
+
+    (* asks first: protocols do not agree on how removing a missing object fails *)
+    Definition remove (k : K) (s : Sink) : (Sink * copy_result) :=
+        (s, match snd (size k s) with
+            | Missing => Present
+            | Unreachable c => match T.result c with Retry x => Retry x | _ => Failed c end
+            | Found _ => delete_result (T.delete s.(connection) s.(creds) (resource s k))
+            end).
+
+    Theorem put_copied_is_chunk : forall k s,
+        snd (put k s) = Copied -> is_chunk_file (Filesystem.Path.from_string (local_path s k)) = true.
+    Proof.
+        intros k s; unfold put; simpl.
+        destruct (is_chunk_file _); simpl; auto; discriminate.
+    Qed.
+
+    Theorem get_copied_size : forall k file s,
+        snd (get k file s) = Copied ->
+        Filesystem.Path.file_size (Filesystem.Path.from_string file) = chunk_size.
+    Proof.
+        intros k file s; unfold get; simpl.
+        destruct (is_chunk_file _); [discriminate|].
+        destruct (clear_partial _); simpl; [|discriminate].
+        destruct (T.result _); try discriminate; auto.
+        destruct (N.eqb _ _) eqn:E; [intros _; apply N.eqb_eq; assumption|].
+        destruct (Filesystem.remove _); discriminate.
+    Qed.
+
+    (* an object is only reported as gone if the sink had none or took the removal *)
+    Theorem remove_ok : forall k s,
+        is_ok (snd (remove k s)) = true ->
+        snd (size k s) = Missing
+        \/ is_ok (delete_result (T.delete s.(connection) s.(creds) (resource s k))) = true.
+    Proof.
+        intros k s; unfold remove; simpl.
+        destruct (snd (size k s)) as [n| |c]; auto.
+        destruct (T.result c); discriminate.
+    Qed.
+End ObjectSink.
+
 (* S3 Sink *)
 Record s3sink : Type :=
     mks3sink {
@@ -424,124 +596,246 @@ Axiom s3_list_objects : s3sink -> s3credentials -> string (* prefix *) -> list s
 Axiom s3_head_object : s3sink -> s3credentials -> string (* resource *) -> Z * N.
 (* GET with a Range header: the status, the number of bytes received and their SHA3 *)
 Axiom s3_get_range : s3sink -> s3credentials -> string (* resource *) -> N (* offset *) -> N (* length *) -> Z * (N * string).
+Axiom s3_delete_object : s3sink -> s3credentials -> string (* resource *) -> Z.
 
-(* curl errors, 5xx, 429 and 408 are transient; other codes outside 2xx are permanent *)
-Definition s3_result (code : Z) : copy_result :=
-    if (200 <=? code)%Z && (code <? 300)%Z then Copied
-    else if (code <? 0)%Z || (500 <=? code)%Z || (code =? 429)%Z || (code =? 408)%Z then Retry code
-    else Failed code.
+(* the sink of a configuration: "name" and the entries that conn and creds need *)
+Definition make_sink {C D : Type} (c : configuration) (s : SMap.t string) (policy : retrypolicy)
+    (conn : option C) (cred : option D) : option (sink C D) :=
+    match SMap.find "name" s, conn, cred with
+    | Some n, Some x, Some y => Some {| name := n; creds := y; connection := x;
+                                        localchunks := c.(path_chunks); retry := policy |}
+    | _, _, _ => None
+    end.
 
-Definition s3_lookup {A : Type} (code : Z) (a : A) : lookup A :=
-    if (200 <=? code)%Z && (code <? 300)%Z then Found a
-    else if (code =? 404)%Z then Missing
-    else Unreachable code.
+Definition field (s : SMap.t string) (k : string) {A : Type} (f : string -> option A) : option A :=
+    match SMap.find k s with Some v => f v | None => None end.
 
-Definition s3_default_retry : retrypolicy :=
-    {| max_attempts := 5; base_delay_ms := 500; max_delay_ms := 30000; deadline_ms := 600000 |}.
-
-Module S3Sink <: SINK.
-    Definition K := string.
+Module S3Transport <: TRANSPORT.
     Definition CONN := s3sink.
     Definition CREDS := s3credentials.
-    Definition Sink : RecordSink := sink CONN CREDS.
-    Definition init (c : configuration) (s : SMap.t string) : option Sink :=
-        match SMap.find "access" s with
-        | None => None
-        | Some u => match SMap.find "secret" s with
-            | None => None
-            | Some p => let creds := {| s3user := u; s3password := p |} in
-                match SMap.find "bucket" s with
-                | None => None
-                | Some b => match SMap.find "prefix" s with
-                    | None => None
-                    | Some prefix => match SMap.find "host" s with
-                        | None => None
-                        | Some h => match SMap.find "protocol" s with
-                            | None => None
-                            | Some prot => match SMap.find "port" s with
-                                | None => None
-                                | Some p => let s3 := {| s3protocol := prot; s3host := h; s3port := p; s3bucket := b; s3prefix := prefix |} in
-                                    match SMap.find "name" s with
-                                    | None => None
-                                    | Some n => Some {| name := n; creds := creds; connection := s3;
-                                                        localchunks := c.(path_chunks); retry := s3_default_retry |}
-                                    end
-                                end
-                            end
-                        end
-                    end
-                end
-            end
-        end.
+    Definition init (c : configuration) (s : SMap.t string) : option (sink CONN CREDS) :=
+        make_sink c s s3_default_retry
+            (field s "protocol" (fun prot => field s "host" (fun h => field s "port" (fun port =>
+             field s "bucket" (fun b => field s "prefix" (fun prefix =>
+             Some {| s3protocol := prot; s3host := h; s3port := port; s3bucket := b; s3prefix := prefix |}))))))
+            (field s "access" (fun u => field s "secret" (fun p => Some {| s3user := u; s3password := p |}))).
+    Definition resource (c : CONN) (k : string) : string := "/" ++ c.(s3prefix) ++ "/" ++ k.
+    (* an S3 PUT is atomic *)
+    Definition put (c : CONN) (d : CREDS) (r _tmp file : string) : Z := s3_put_object c d r file.
+    Definition get := s3_get_object.
+    Definition head := s3_head_object.
+    Definition range := s3_get_range.
+    Definition delete := s3_delete_object.
+    Definition list (c : CONN) (d : CREDS) := s3_list_objects c d c.(s3prefix).
+    Definition result := s3_result.
+    Definition absent := http_absent.
+    Definition skip_present := false.
+End S3Transport.
+Module S3Sink := ObjectSink S3Transport.
 
-    Definition resource (s : Sink) (k : K) : string :=
-        "/" ++ s.(connection).(s3prefix) ++ "/" ++ k.
+(* WebDAV Sink *)
+Record davsink : Type :=
+    mkdavsink {
+        davprotocol : string;
+        davhost : string;
+        davport : string;
+        davbase : string;       (* the collection of the chunks; "" is the root *)
+    }.
+Record davcredentials : Type :=
+    mkdavcredentials {
+        davuser : string;
+        davpassword : string;
+    }.
 
-    (* shortcut: no check whether the object is already there (needs a HEAD request); a PUT overwrites it with the same content *)
-    Definition put (k : K) (s : Sink) : (Sink * copy_result) :=
-        let lp := local_path s k in
-        (s, if negb (is_chunk_file (Filesystem.Path.from_string lp)) then Failed wrong_size
-            else s3_result (s3_put_object s.(connection) s.(creds) (resource s k) lp)).
+(* low-level WebDAV access (elykseer-base/davaccess.ml); return the HTTP status code,
+   or a negated curl error code. dav_put uploads to the temporary resource, creating
+   collections as needed, and moves it to the resource *)
+Axiom dav_put : davsink -> davcredentials -> string -> string -> string -> Z.
+Axiom dav_get : davsink -> davcredentials -> string -> string -> Z.
+Axiom dav_head : davsink -> davcredentials -> string -> Z * N.
+Axiom dav_range : davsink -> davcredentials -> string -> N -> N -> Z * (N * string).
+Axiom dav_delete : davsink -> davcredentials -> string -> Z.
+Axiom dav_list : davsink -> davcredentials -> list string.
 
-    Definition get (k : K) (file : string) (s : Sink) : (Sink * copy_result) :=
-        let p := Filesystem.Path.from_string file in
-        (s, if is_chunk_file p then Present
-            else if negb (clear_partial p) then Failed remove_failed
-            else match s3_result (s3_get_object s.(connection) s.(creds) (resource s k) file) with
-                 | Copied =>
-                     if N.eqb (Filesystem.Path.file_size p) chunk_size then Copied
-                     (* a short download is transient; do not leave it behind *)
-                     else if Filesystem.remove p then Retry copy_failed
-                     else Failed remove_failed
-                 | r => r
-                 end).
+Module DavTransport <: TRANSPORT.
+    Definition CONN := davsink.
+    Definition CREDS := davcredentials.
+    Definition init (c : configuration) (s : SMap.t string) : option (sink CONN CREDS) :=
+        make_sink c s s3_default_retry
+            (field s "protocol" (fun prot => field s "host" (fun h => field s "port" (fun port =>
+             field s "basepath" (fun b =>
+             Some {| davprotocol := prot; davhost := h; davport := port; davbase := b |})))))
+            (field s "user" (fun u => field s "password" (fun p => Some {| davuser := u; davpassword := p |}))).
+    Definition resource (c : CONN) (k : string) : string := c.(davbase) ++ "/" ++ k.
+    Definition put := dav_put.
+    Definition get := dav_get.
+    Definition head := dav_head.
+    Definition range := dav_range.
+    Definition delete := dav_delete.
+    Definition list := dav_list.
+    Definition result := s3_result.
+    Definition absent := http_absent.
+    Definition skip_present := false.
+End DavTransport.
+Module DavSink := ObjectSink DavTransport.
 
-    Definition list_n (n : N) (s : Sink) : (Sink * list K) :=
-        (s, sample Utilities.rnd (N.to_nat n) (s3_list_objects s.(connection) s.(creds) s.(connection).(s3prefix))).
+(* SFTP Sink *)
+Record sftpsink : Type :=
+    mksftpsink {
+        sftphost : string;
+        sftpport : string;
+        sftpbase : string;      (* absolute path of the chunks on the server *)
+        sftpknownhosts : string; (* "": the host key is not checked (insecure) *)
+    }.
+Record sftpcredentials : Type :=
+    mksftpcredentials {
+        sftpuser : string;
+        sftpkeyfile : string;   (* private key; "": none *)
+        sftppassphrase : string;
+        sftppassword : string;  (* "": none *)
+    }.
 
-    Definition size (k : K) (s : Sink) : (Sink * lookup N) :=
-        let '(code, n) := s3_head_object s.(connection) s.(creds) (resource s k) in
-        (s, s3_lookup code n).
+(* low-level SFTP access (elykseer-base/sftpaccess.ml); 200 on success, or a negated
+   curl error code. sftp_put uploads to the temporary path and renames it *)
+Axiom sftp_put : sftpsink -> sftpcredentials -> string -> string -> string -> Z.
+Axiom sftp_get : sftpsink -> sftpcredentials -> string -> string -> Z.
+Axiom sftp_head : sftpsink -> sftpcredentials -> string -> Z * N.
+Axiom sftp_range : sftpsink -> sftpcredentials -> string -> N -> N -> Z * (N * string).
+Axiom sftp_delete : sftpsink -> sftpcredentials -> string -> Z.
+Axiom sftp_list : sftpsink -> sftpcredentials -> list string.
 
-    (* a server that ignores the range, or a short answer, does not give len bytes *)
-    Definition hash_range (k : K) (offset len : N) (s : Sink) : (Sink * lookup string) :=
-        let '(code, (n, h)) := s3_get_range s.(connection) s.(creds) (resource s k) offset len in
-        (s, match s3_lookup code h with
-            | Found h' => if N.eqb n len then Found h' else Unreachable read_failed
-            | r => r
-            end).
+Module SftpTransport <: TRANSPORT.
+    Definition CONN := sftpsink.
+    Definition CREDS := sftpcredentials.
+    Definition init (c : configuration) (s : SMap.t string) : option (sink CONN CREDS) :=
+        make_sink c s s3_default_retry
+            (field s "host" (fun h => field s "port" (fun port => field s "basepath" (fun b =>
+             field s "known-hosts" (fun kh =>
+             Some {| sftphost := h; sftpport := port; sftpbase := b; sftpknownhosts := kh |})))))
+            (field s "user" (fun u => field s "identity-file" (fun i => field s "passphrase" (fun pp =>
+             field s "password" (fun p =>
+             Some {| sftpuser := u; sftpkeyfile := i; sftppassphrase := pp; sftppassword := p |}))))).
+    Definition resource (c : CONN) (k : string) : string := c.(sftpbase) ++ "/" ++ k.
+    Definition put := sftp_put.
+    Definition get := sftp_get.
+    Definition head := sftp_head.
+    Definition range := sftp_range.
+    Definition delete := sftp_delete.
+    Definition list := sftp_list.
+    Definition result := curl_result.
+    Definition absent := curl_absent.
+    Definition skip_present := false.
+End SftpTransport.
+Module SftpSink := ObjectSink SftpTransport.
 
-    Theorem put_copied_is_chunk : forall k s,
-        snd (put k s) = Copied -> is_chunk_file (Filesystem.Path.from_string (local_path s k)) = true.
-    Proof.
-        intros k s; unfold put; simpl.
-        destruct (is_chunk_file _); simpl; auto; discriminate.
-    Qed.
+(* rclone Sink: any remote that rclone is configured for *)
+Record rclonesink : Type :=
+    mkrclonesink {
+        rcremote : string;      (* name of the remote, as in the configuration of rclone *)
+        rcpath : string;
+        rcconfig : string;      (* configuration file of rclone; "": its default *)
+    }.
 
-    Theorem get_copied_size : forall k file s,
-        snd (get k file s) = Copied ->
-        Filesystem.Path.file_size (Filesystem.Path.from_string file) = chunk_size.
-    Proof.
-        intros k file s; unfold get; simpl.
-        destruct (is_chunk_file _); [discriminate|].
-        destruct (clear_partial _); simpl; [|discriminate].
-        destruct (s3_result _); try discriminate; auto.
-        destruct (N.eqb _ _) eqn:E; [intros _; apply N.eqb_eq; assumption|].
-        destruct (Filesystem.remove _); discriminate.
-    Qed.
-End S3Sink.
+(* rclone runs as a program (elykseer-base/rcloneaccess.ml); its exit status.
+   rclone_put copies to the temporary object and moves it. The credentials are
+   those in the configuration of rclone *)
+Axiom rclone_put : rclonesink -> unit -> string -> string -> string -> Z.
+Axiom rclone_get : rclonesink -> unit -> string -> string -> Z.
+Axiom rclone_head : rclonesink -> unit -> string -> Z * N.
+Axiom rclone_range : rclonesink -> unit -> string -> N -> N -> Z * (N * string).
+Axiom rclone_delete : rclonesink -> unit -> string -> Z.
+Axiom rclone_list : rclonesink -> unit -> list string.
+
+Module RcloneTransport <: TRANSPORT.
+    Definition CONN := rclonesink.
+    Definition CREDS := unit.
+    Definition init (c : configuration) (s : SMap.t string) : option (sink CONN CREDS) :=
+        make_sink c s s3_default_retry
+            (field s "remote" (fun r => field s "path" (fun p => field s "config" (fun f =>
+             Some {| rcremote := r; rcpath := p; rcconfig := f |}))))
+            (Some tt).
+    Definition resource (c : CONN) (k : string) : string :=
+        c.(rcremote) ++ ":" ++ (if String.eqb c.(rcpath) "" then k else c.(rcpath) ++ "/" ++ k).
+    Definition put := rclone_put.
+    Definition get := rclone_get.
+    Definition head := rclone_head.
+    Definition range := rclone_range.
+    Definition delete := rclone_delete.
+    Definition list := rclone_list.
+    Definition result := rclone_result.
+    Definition absent := rclone_absent.
+    Definition skip_present := false.
+End RcloneTransport.
+Module RcloneSink := ObjectSink RcloneTransport.
+
+(* IMAP Sink: one message per chunk in a mailbox, found by its subject *)
+Record imapsink : Type :=
+    mkimapsink {
+        imapprotocol : string;
+        imaphost : string;
+        imapport : string;
+        imapmailbox : string;   (* must exist *)
+        imapprefix : string;
+    }.
+Record imapcredentials : Type :=
+    mkimapcredentials {
+        imapuser : string;
+        imappassword : string;
+    }.
+
+(* low-level IMAP access (elykseer-base/imapaccess.ml); 200 on success, 404 if there is
+   no message with the subject, or a negated curl error code. imap_put appends a
+   message (atomic), imap_delete removes only the messages with that subject *)
+Axiom imap_put : imapsink -> imapcredentials -> string (* subject *) -> string (* local file *) -> Z.
+Axiom imap_get : imapsink -> imapcredentials -> string -> string -> Z.
+Axiom imap_head : imapsink -> imapcredentials -> string -> Z * N.
+Axiom imap_range : imapsink -> imapcredentials -> string -> N -> N -> Z * (N * string).
+Axiom imap_delete : imapsink -> imapcredentials -> string -> Z.
+Axiom imap_list : imapsink -> imapcredentials -> list string.
+
+Module ImapTransport <: TRANSPORT.
+    Definition CONN := imapsink.
+    Definition CREDS := imapcredentials.
+    Definition init (c : configuration) (s : SMap.t string) : option (sink CONN CREDS) :=
+        (* slow: a longer deadline *)
+        make_sink c s {| max_attempts := 4; base_delay_ms := 1000; max_delay_ms := 30000; deadline_ms := 900000 |}
+            (field s "protocol" (fun prot => field s "host" (fun h => field s "port" (fun port =>
+             field s "mailbox" (fun m => field s "prefix" (fun prefix =>
+             Some {| imapprotocol := prot; imaphost := h; imapport := port; imapmailbox := m; imapprefix := prefix |}))))))
+            (field s "user" (fun u => field s "password" (fun p => Some {| imapuser := u; imappassword := p |}))).
+    (* the brackets keep one prefix from matching another *)
+    Definition resource (c : CONN) (k : string) : string := "[" ++ c.(imapprefix) ++ "/" ++ k ++ "]".
+    Definition put (c : CONN) (d : CREDS) (r _tmp file : string) : Z := imap_put c d r file.
+    Definition get := imap_get.
+    Definition head := imap_head.
+    Definition range := imap_range.
+    Definition delete := imap_delete.
+    Definition list := imap_list.
+    Definition result := curl_result.
+    Definition absent := curl_absent.
+    (* an APPEND would add a second message *)
+    Definition skip_present := true.
+End ImapTransport.
+Module ImapSink := ObjectSink ImapTransport.
 
 Section Typing.
 
 Inductive sink_type : Type :=
-    | S3:    S3Sink.Sink -> sink_type
-    | FS:    FSSink.Sink -> sink_type.
+    | S3:     S3Sink.Sink -> sink_type
+    | FS:     FSSink.Sink -> sink_type
+    | DAV:    DavSink.Sink -> sink_type
+    | SFTP:   SftpSink.Sink -> sink_type
+    | RCLONE: RcloneSink.Sink -> sink_type
+    | IMAP:   ImapSink.Sink -> sink_type.
 
 End Typing.
 
 (* the record of a distribution refers to a sink by its name *)
 Definition sink_name (s : sink_type) : string :=
-    match s with S3 x => x.(name) | FS x => x.(name) end.
+    match s with
+    | S3 x => x.(name) | FS x => x.(name) | DAV x => x.(name)
+    | SFTP x => x.(name) | RCLONE x => x.(name) | IMAP x => x.(name)
+    end.
 
 (** * Plan: which chunk goes to which sink *)
 
@@ -1025,6 +1319,35 @@ Proof.
              destruct r; simpl in Hok; try reflexivity; discriminate.
 Qed.
 
+(* what copying, the clock and sleeping preserve of the world, a run preserves *)
+Section Preserved.
+Variable P : T -> Prop.
+Hypothesis copy_keeps : forall st s k, P st -> P (fst (copy st s k)).
+Hypothesis now_keeps : forall st, P st -> P (fst (now st)).
+Hypothesis sleep_keeps : forall st due, P st -> P (fst (sleep_until st due)).
+
+Lemma schedule_state : forall fuel st q fs log,
+    P st -> P (fst (fst (schedule fuel st q fs log))).
+Proof.
+    induction fuel as [|fuel IH]; intros st q fs log HP; simpl; [exact HP|].
+    destruct (pick q) as [[e q']|]; [|exact HP].
+    pose proof (sleep_keeps st e.(e_due) HP) as H1.
+    destruct (sleep_until st e.(e_due)) as [st1 t]; simpl in H1.
+    destruct (N.ltb _ t); [apply IH; exact H1|].
+    pose proof (copy_keeps st1 e.(e_sink) e.(e_key) H1) as H2.
+    destruct (copy st1 e.(e_sink) e.(e_key)) as [st2 r]; simpl in H2.
+    pose proof (now_keeps st2 H2) as H3.
+    destruct (now st2) as [st3 t']; simpl in H3.
+    destruct (decide _ _ _ _); apply IH; exact H3.
+Qed.
+
+Lemma run_plan_state : forall st p st' fs log, run_plan st p = (st', fs, log) -> P st -> P st'.
+Proof.
+    intros st p st' fs log H HP. unfold run_plan in H.
+    change st' with (fst (fst (st', fs, log))). rewrite <- H. apply schedule_state; exact HP.
+Qed.
+End Preserved.
+
 Lemma run_plan_inv : forall st p st' fs log,
     run_plan st p = (st', fs, log) ->
     Permutation (List.map sk_f fs) (List.map sk_e (initial_queue p))
@@ -1112,12 +1435,19 @@ Arguments v_first {Snk}.
 (** * Running a distribution on the real sinks *)
 
 Definition sink_policy (s : sink_type) : retrypolicy :=
-    match s with S3 x => x.(retry) | FS x => x.(retry) end.
+    match s with
+    | S3 x => x.(retry) | FS x => x.(retry) | DAV x => x.(retry)
+    | SFTP x => x.(retry) | RCLONE x => x.(retry) | IMAP x => x.(retry)
+    end.
 
 Definition put_chunk (s : sink_type) (k : string) : copy_result :=
     match s with
     | S3 x => snd (S3Sink.put k x)
     | FS x => snd (FSSink.put k x)
+    | DAV x => snd (DavSink.put k x)
+    | SFTP x => snd (SftpSink.put k x)
+    | RCLONE x => snd (RcloneSink.put k x)
+    | IMAP x => snd (ImapSink.put k x)
     end.
 
 (* the sink writes into the given file; a GET goes through get_chunks, which verifies it *)
@@ -1125,6 +1455,10 @@ Definition get_file (s : sink_type) (k file : string) : copy_result :=
     match s with
     | S3 x => snd (S3Sink.get k file x)
     | FS x => snd (FSSink.get k file x)
+    | DAV x => snd (DavSink.get k file x)
+    | SFTP x => snd (SftpSink.get k file x)
+    | RCLONE x => snd (RcloneSink.get k file x)
+    | IMAP x => snd (ImapSink.get k file x)
     end.
 
 (* one attempt on a sink, as measured *)
@@ -1145,23 +1479,67 @@ Axiom timed_spec : forall (A : Type) (f : unit -> A), fst (timed A f) = f tt.
 Axiom parallel_map : forall A B : Type, (A -> B) -> list A -> list B.
 Axiom parallel_map_spec : forall (A B : Type) (f : A -> B) l, parallel_map A B f l = List.map f l.
 
+(* runs f; if it has not returned after the given time, g starts as well. The first
+   result that is ok cancels the other transfer; cancelled us stands for a transfer
+   given up after us microseconds. The result of f, and that of g if it was started
+   (elykseer-base/parallel.ml) *)
+Axiom race : forall A : Type, N (* us *) -> (A -> bool) -> (N -> A) (* cancelled *)
+    -> (unit -> A) -> (unit -> A) -> A * option A.
+Axiom race_spec : forall (A : Type) after ok cancelled (f g : unit -> A) a b,
+    race A after ok cancelled f g = (a, b) ->
+    (a = f tt \/ (exists us, a = cancelled us) /\ exists y, b = Some y /\ ok y = true)
+    /\ (forall y, b = Some y -> y = g tt \/ (exists us, y = cancelled us) /\ ok a = true).
+
+Definition is_hedged_out (r : copy_result) : bool :=
+    match r with Failed c => Z.eqb c hedged_out | _ => false end.
+
+(* a result that is not tried again *)
+Definition settled (r : copy_result) : copy_result :=
+    match r with Retry c => Failed c | _ => r end.
+
 Section Running.
 Open Scope list_scope.
 Variable copy : sink_type -> string -> copy_result.
+(* another sink that is asked for the same chunk if the first takes too long, and
+   after how many microseconds *)
+Variable hedge_for : sink_type -> string -> option (N * sink_type).
 
-Definition measured (ms : list measurement) (s : sink_type) (k : string) : list measurement * copy_result :=
-    let '(r, (us, lat)) := timed copy_result (fun _ => copy s k) in
-    (mkmeasurement (sink_name s) r us lat :: ms, r).
+(* what the scheduler of a sink collects: the measurements, and the results of the
+   sinks that were asked besides the planned one *)
+Definition world : Type := (list measurement * list (final sink_type string))%type.
 
-(* the plan of one sink through the scheduler; its world collects the measurements.
+(* one attempt: (result, (total, time to first byte)) *)
+Definition attempt (s : sink_type) (k : string) (_ : unit) : copy_result * (N * N) :=
+    timed copy_result (fun _ => copy s k).
+
+Definition given_up (us : N) : copy_result * (N * N) := (Failed hedged_out, (us, 0%N)).
+
+Definition note (s : sink_type) (x : copy_result * (N * N)) (ms : list measurement) : list measurement :=
+    mkmeasurement (sink_name s) (fst x) (fst (snd x)) (snd (snd x)) :: ms.
+
+Definition measured (w : world) (s : sink_type) (k : string) : world * copy_result :=
+    match hedge_for s k with
+    | None => let x := attempt s k tt in ((note s x (fst w), snd w), fst x)
+    | Some (after, b) =>
+        let '(x, other) := race _ after (fun x => is_ok (fst x)) given_up (attempt s k) (attempt b k) in
+        match other with
+        | None => ((note s x (fst w), snd w), fst x)
+        | Some y =>
+            (* a second sink that was given up says nothing about it *)
+            if is_hedged_out (fst y) then ((note s x (fst w), snd w), fst x)
+            else ((note b y (note s x (fst w)), mkfinal _ _ b k 1 (settled (fst y)) :: snd w), fst x)
+        end
+    end.
+
+(* the plan of one sink through the scheduler.
    shortcut: the sinks have no state yet; thread them through the world once they get one *)
 Definition run_group (sg : sink_type * list string)
     : list (final sink_type string) * list measurement :=
-    let '(ms, fs, _) := run_plan sink_type string (list measurement) sink_policy measured
-                            (fun ms => (ms, Utilities.now_ms tt))
-                            (fun ms due => (ms, Utilities.sleep_until due))
-                            [] [sg] in
-    (fs, List.rev ms).
+    let '(w, fs, _) := run_plan sink_type string world sink_policy measured
+                            (fun w => (w, Utilities.now_ms tt))
+                            (fun w due => (w, Utilities.sleep_until due))
+                            ([], []) [sg] in
+    (fs ++ List.rev (snd w), List.rev (fst w)).
 
 Definition has_work (sg : sink_type * list string) : bool :=
     match snd sg with [] => false | _ => true end.
@@ -1175,24 +1553,88 @@ Definition run_all (p : list (sink_type * list string))
 Definition planned (p : list (sink_type * list string)) : list (sink_type * string) :=
     List.flat_map (fun sg => List.map (fun k => (fst sg, k)) (snd sg)) p.
 
-Lemma run_group_result_each : forall sg,
-    Permutation (List.map (sk_f sink_type string) (fst (run_group sg)))
-                (List.map (fun k => (fst sg, k)) (snd sg)).
+(* a success of an attempt is a success of copy *)
+Lemma attempt_ok : forall s k, is_ok (fst (attempt s k tt)) = true -> copy s k = fst (attempt s k tt).
+Proof. intros s k _. unfold attempt. rewrite timed_spec. reflexivity. Qed.
+
+Lemma measured_result : forall w s k,
+    is_ok (snd (measured w s k)) = true -> copy s k = snd (measured w s k).
 Proof.
-    intro sg. unfold run_group.
-    destruct (run_plan _ _ _ _ _ _ _ _ _) as [[ms fs] log] eqn:E; simpl.
-    apply run_one_result_each in E. simpl in E. rewrite app_nil_r in E. exact E.
+    intros w s k. unfold measured. destruct (hedge_for s k) as [[after b]|].
+    2: { simpl. apply attempt_ok. }
+    destruct (race _ _ _ _ _ _) as [x other] eqn:E. apply race_spec in E. destruct E as [Ha _].
+    assert (H : is_ok (fst x) = true -> copy s k = fst x).
+    { destruct Ha as [-> | [[us ->] _]]; [apply attempt_ok | discriminate]. }
+    destruct other as [y|]; [destruct (is_hedged_out (fst y))|]; exact H.
 Qed.
 
-(* exactly one result per planned copy *)
-Theorem run_all_result_each : forall p,
+(* the results of the second sinks are those of copy as well *)
+Definition extras_copied (w : world) : Prop :=
+    forall f, List.In f (snd w) -> is_ok f.(f_result) = true -> copy f.(f_sink) f.(f_key) = f.(f_result).
+
+Lemma measured_extras : forall w s k, extras_copied w -> extras_copied (fst (measured w s k)).
+Proof.
+    intros w s k H. unfold measured. destruct (hedge_for s k) as [[after b]|]; [|exact H].
+    destruct (race _ _ _ _ _ _) as [x other] eqn:E. apply race_spec in E. destruct E as [_ Hb].
+    destruct other as [y|]; [|exact H].
+    destruct (is_hedged_out (fst y)) eqn:Eh; [exact H|].
+    intros f [<-|Hin]; [|apply H; exact Hin]. simpl. intro Hok.
+    destruct (Hb y eq_refl) as [-> | [[us ->] _]]; [|discriminate].
+    assert (Hy : is_ok (fst (attempt b k tt)) = true).
+    { destruct (fst (attempt b k tt)); simpl in Hok |- *; try discriminate; reflexivity. }
+    rewrite (attempt_ok _ _ Hy). destruct (fst (attempt b k tt)); simpl in Hy |- *; try discriminate; reflexivity.
+Qed.
+
+(* the results of a group: one for every planned copy, and those of the second sinks *)
+Lemma run_group_parts : forall sg,
+    exists fs extra, fst (run_group sg) = fs ++ extra
+    /\ Permutation (List.map (sk_f sink_type string) fs) (List.map (fun k => (fst sg, k)) (snd sg))
+    /\ (forall f, List.In f (fs ++ extra) -> is_ok f.(f_result) = true -> copy f.(f_sink) f.(f_key) = f.(f_result))
+    /\ ((forall s k, hedge_for s k = None) -> extra = []).
+Proof.
+    intro sg. unfold run_group.
+    destruct (run_plan _ _ _ _ _ _ _ _ _) as [[w fs] log] eqn:E; simpl.
+    exists fs, (List.rev (snd w)). split; [reflexivity|]. split; [|split].
+    - apply run_one_result_each in E. simpl in E. rewrite app_nil_r in E. exact E.
+    - intros f Hin Hok. apply in_app_or in Hin. destruct Hin as [Hin|Hin].
+      + destruct (ok_was_copied _ _ _ _ _ _ _ _ _ _ _ _ _ E Hin Hok) as [st0 Hc].
+        rewrite <- Hc in Hok |- *. apply measured_result; exact Hok.
+      + assert (Hw : extras_copied w).
+        { eapply (run_plan_state sink_type string world sink_policy measured _ _ extras_copied);
+            [apply measured_extras | | | exact E |]; auto. intros ? []. }
+        apply Hw; [apply in_rev; exact Hin | exact Hok].
+    - intro Hn.
+      assert (Hw : snd w = []).
+      { eapply (run_plan_state sink_type string world sink_policy measured _ _ (fun w => snd w = []));
+          [| | | exact E | reflexivity]; auto.
+        intros w0 s k H0. unfold measured. rewrite Hn. exact H0. }
+      rewrite Hw. reflexivity.
+Qed.
+
+(* every planned copy has a result *)
+Theorem run_all_covers : forall p sk,
+    List.In sk (planned p) -> List.In sk (List.map (sk_f sink_type string) (fst (run_all p))).
+Proof.
+    intros p sk H. unfold planned in H. apply in_flat_map in H. destruct H as [sg [Hsg H]].
+    unfold run_all. simpl. rewrite parallel_map_spec.
+    assert (Hw : has_work sg = true) by (unfold has_work; destruct (snd sg); [contradiction|reflexivity]).
+    destruct (run_group_parts sg) as [fs [extra [Eg [Hp _]]]].
+    apply (Permutation_in _ (Permutation_sym Hp)), in_map_iff in H. destruct H as [f [Ef Hf]].
+    apply in_map_iff. exists f; split; auto. apply in_flat_map. exists (run_group sg). split.
+    - apply in_map, filter_In; auto.
+    - rewrite Eg. apply in_or_app; auto.
+Qed.
+
+(* without a second sink: exactly one result per planned copy *)
+Theorem run_all_result_each : (forall s k, hedge_for s k = None) -> forall p,
     Permutation (List.map (sk_f sink_type string) (fst (run_all p))) (planned p).
 Proof.
-    intro p. unfold run_all, planned. simpl. rewrite parallel_map_spec.
+    intros Hn p. unfold run_all, planned. simpl. rewrite parallel_map_spec.
     induction p as [|sg p IH]; simpl; auto.
     unfold has_work at 1. destruct (snd sg) as [|k ks] eqn:E; simpl; auto.
     rewrite map_app, app_comm_cons. apply Permutation_app; auto.
-    pose proof (run_group_result_each sg) as H. rewrite E in H. exact H.
+    destruct (run_group_parts sg) as [fs [extra [Eg [Hp [_ He]]]]].
+    rewrite Eg, (He Hn), app_nil_r. rewrite E in Hp. exact Hp.
 Qed.
 
 (* a reported success is what copy returned for that sink and chunk *)
@@ -1201,36 +1643,53 @@ Theorem run_all_ok_was_copied : forall p f,
 Proof.
     intros p f H Hok. unfold run_all in H. simpl in H. rewrite parallel_map_spec in H.
     apply in_flat_map in H. destruct H as [r [Hr Hf]]. apply in_map_iff in Hr.
-    destruct Hr as [sg [<- _]]. unfold run_group in Hf.
-    destruct (run_plan _ _ _ _ _ _ _ _ _) as [[ms fs] log] eqn:E; simpl in Hf.
-    destruct (ok_was_copied _ _ _ _ _ _ _ _ _ _ _ _ _ E Hf Hok) as [st0 Hc].
-    revert Hc. unfold measured.
-    pose proof (timed_spec _ (fun _ => copy f.(f_sink) f.(f_key))) as Ht.
-    destruct (timed _ _) as [r [us lat]]. simpl in Ht |- *. subst; auto.
+    destruct Hr as [sg [<- _]].
+    destruct (run_group_parts sg) as [fs [extra [Eg [_ [Hc _]]]]].
+    rewrite Eg in Hf. apply Hc; assumption.
 Qed.
 
 End Running.
 
+Definition no_hedge (_ : sink_type) (_ : string) : option (N * sink_type) := None.
+
 (* PUT *)
 Definition run (p : list (sink_type * list string))
     : list (final sink_type string) * list measurement :=
-    run_all put_chunk p.
+    run_all put_chunk no_hedge p.
 
 (* a reported success is the result of put on that sink for that chunk *)
 Theorem run_ok_was_copied : forall p f,
     List.In f (fst (run p)) -> is_ok f.(f_result) = true -> put_chunk f.(f_sink) f.(f_key) = f.(f_result).
-Proof. intros p f; apply run_all_ok_was_copied. Qed.
+Proof. intros p f; apply (run_all_ok_was_copied put_chunk no_hedge). Qed.
 
 Definition sink_size (s : sink_type) (k : string) : lookup N :=
     match s with
     | S3 x => snd (S3Sink.size k x)
     | FS x => snd (FSSink.size k x)
+    | DAV x => snd (DavSink.size k x)
+    | SFTP x => snd (SftpSink.size k x)
+    | RCLONE x => snd (RcloneSink.size k x)
+    | IMAP x => snd (ImapSink.size k x)
     end.
 
 Definition sink_hash_range (s : sink_type) (k : string) (offset len : N) : lookup string :=
     match s with
     | S3 x => snd (S3Sink.hash_range k offset len x)
     | FS x => snd (FSSink.hash_range k offset len x)
+    | DAV x => snd (DavSink.hash_range k offset len x)
+    | SFTP x => snd (SftpSink.hash_range k offset len x)
+    | RCLONE x => snd (RcloneSink.hash_range k offset len x)
+    | IMAP x => snd (ImapSink.hash_range k offset len x)
+    end.
+
+Definition sink_remove (s : sink_type) (k : string) : copy_result :=
+    match s with
+    | S3 x => snd (S3Sink.remove k x)
+    | FS x => snd (FSSink.remove k x)
+    | DAV x => snd (DavSink.remove k x)
+    | SFTP x => snd (SftpSink.remove k x)
+    | RCLONE x => snd (RcloneSink.remove k x)
+    | IMAP x => snd (ImapSink.remove k x)
     end.
 
 (* a restore needs every chunk from one sink only: the other sinks that hold it may fail *)
@@ -1557,7 +2016,10 @@ End Select.
     to its place; "" is an unknown hash *)
 
 Definition sink_local (s : sink_type) (k : string) : string :=
-    match s with S3 x => local_path x k | FS x => local_path x k end.
+    match s with
+    | S3 x => local_path x k | FS x => local_path x k | DAV x => local_path x k
+    | SFTP x => local_path x k | RCLONE x => local_path x k | IMAP x => local_path x k
+    end.
 
 Definition has_hash (p sha3 : string) : bool :=
     match hash_file_range p 0 chunk_size with Found h => String.eqb h sha3 | _ => false end.
@@ -1662,7 +2124,93 @@ Proof.
            | intro H; apply discard_ok in H; destruct H; discriminate ] ].
 Qed.
 
+(** * Repair: a copy that is lost or damaged is written again from a good local chunk *)
+
+(* only what the sink answered about is touched *)
+Definition needs_repair (r : probe_result) : bool :=
+    match r with Lost | WrongSize | Damaged => true | Healthy | NoAnswer _ => false end.
+
+(* what the sink holds now, read in full *)
+Definition probe_full (s : sink_type) (k sha3 : string) : probe_result :=
+    probe (sink_size s k) (sink_hash_range s k) (ProbeFull sha3).
+
+(* writes the local chunk and reads it back *)
+Definition rewrite (s : sink_type) (k sha3 : string) : copy_result :=
+    match put_chunk s k with
+    | Retry c => Retry c
+    | Failed c => Failed c
+    | Copied | Present =>
+        match probe_full s k sha3 with
+        | Healthy => Copied
+        | NoAnswer c => Retry c
+        | _ => Retry bad_hash
+        end
+    end.
+
+(* nothing on the sink is touched unless the local chunk has the recorded hash. The
+   sink is asked again: a copy that is good stays; an object in the way is removed
+   first, as a put may keep one of the right size *)
+Definition repair_copy (expected : string -> string) (s : sink_type) (k : string) : copy_result :=
+    let sha3 := expected k in
+    if String.eqb sha3 "" then Failed bad_hash
+    else if negb (has_hash (sink_local s k) sha3) then Failed bad_hash
+    else match probe_full s k sha3 with
+         | Healthy => Present
+         | NoAnswer c => Retry c
+         | Lost => rewrite s k sha3
+         | WrongSize | Damaged =>
+             match sink_remove s k with
+             | Retry c => Retry c
+             | Failed c => Failed c
+             | Copied | Present => rewrite s k sha3
+             end
+         end.
+
+(* every planned repair is run as a distribution is: in parallel, with retries *)
+Definition repair (expected : string -> string) (p : list (sink_type * list string))
+    : list (final sink_type string) * list measurement :=
+    run_all (repair_copy expected) no_hedge p.
+
+(* without a good local chunk the sink is not accessed *)
+Theorem repair_needs_local : forall expected s k,
+    expected k = "" \/ has_hash (sink_local s k) (expected k) = false ->
+    repair_copy expected s k = Failed bad_hash.
+Proof.
+    intros expected s k H. unfold repair_copy.
+    destruct (String.eqb (expected k) "") eqn:E; auto.
+    destruct H as [H|H]; [rewrite H in E; discriminate | rewrite H; reflexivity].
+Qed.
+
+Lemma rewrite_ok : forall s k sha3, is_ok (rewrite s k sha3) = true -> probe_full s k sha3 = Healthy.
+Proof.
+    intros s k sha3. unfold rewrite. destruct (put_chunk s k); try discriminate;
+    destruct (probe_full s k sha3); try discriminate; auto.
+Qed.
+
+(* a repair is only reported if the sink answered with the recorded chunk *)
+Theorem repair_ok : forall expected s k,
+    is_ok (repair_copy expected s k) = true ->
+    has_hash (sink_local s k) (expected k) = true /\ probe_full s k (expected k) = Healthy.
+Proof.
+    intros expected s k. unfold repair_copy.
+    destruct (String.eqb (expected k) ""); [discriminate|].
+    destruct (has_hash _ _) eqn:Eh; simpl negb; cbv iota; [|discriminate].
+    destruct (probe_full s k (expected k)) eqn:E; try discriminate.
+    - auto.
+    - intro H; apply rewrite_ok in H; congruence.
+    - destruct (sink_remove s k); try discriminate; intro H; apply rewrite_ok in H; congruence.
+    - destruct (sink_remove s k); try discriminate; intro H; apply rewrite_ok in H; congruence.
+Qed.
+
 (** * Measurements: what is known about a sink *)
+
+Module DurationOrder <: Orders.TotalLeBool.
+    Definition t : Type := N.
+    Definition leb (x y : t) : bool := N.leb x y.
+    Theorem leb_total : forall x y, leb x y = true \/ leb y x = true.
+    Proof. intros x y; unfold leb; rewrite !N.leb_le; lia. Qed.
+End DurationOrder.
+Module DurationSort := Mergesort.Sort DurationOrder.
 
 Section Statistics.
 Open Scope N_scope.
@@ -1674,15 +2222,31 @@ Record stats : Type :=
         st_samples : N;     (* successful transfers behind the two, decaying *)
         st_ok : N;
         st_failed : N;
-        st_consec : N       (* failures since the last success *)
+        st_consec : N;      (* failures since the last success *)
+        st_recent : list N  (* durations of the last transfers in us, newest first *)
     }.
 
-Definition no_stats : stats := mkstats 0 0 0 0 0 0.
+Definition no_stats : stats := mkstats 0 0 0 0 0 0 [].
 
 (* alpha = 0.2 *)
 Definition ewma (old new : N) : N := (4 * old + new) / 5.
 
 Definition bandwidth (us lat : N) : N := chunk_size * 1000000 / N.max 1 (us - lat).
+
+Definition recent_max : nat := 20.
+Definition recent (us : N) (l : list N) : list N := List.firstn recent_max (us :: l).
+
+Definition failure (s : stats) : stats :=
+    mkstats s.(st_lat_us) s.(st_bw) s.(st_samples) s.(st_ok) (s.(st_failed) + 1) (s.(st_consec) + 1) s.(st_recent).
+
+(* a transfer given up after m_us would have taken longer: it can only lower the
+   speed, and it is no failure *)
+Definition observe_abandoned (s : stats) (us : N) : stats :=
+    let bw := bandwidth us 0 in
+    let first := N.eqb s.(st_samples) 0 in
+    mkstats s.(st_lat_us)
+            (if first then bw else if bw <? s.(st_bw) then ewma s.(st_bw) bw else s.(st_bw))
+            (s.(st_samples) + 1) s.(st_ok) s.(st_failed) s.(st_consec) (recent us s.(st_recent)).
 
 (* a chunk that was already there says nothing about the sink *)
 Definition observe (s : stats) (m : measurement) : stats :=
@@ -1694,9 +2258,9 @@ Definition observe (s : stats) (m : measurement) : stats :=
         let first := N.eqb s.(st_samples) 0 in
         mkstats (if first then lat else ewma s.(st_lat_us) lat)
                 (if first then bw else ewma s.(st_bw) bw)
-                (s.(st_samples) + 1) (s.(st_ok) + 1) s.(st_failed) 0
-    | Retry _ | Failed _ =>
-        mkstats s.(st_lat_us) s.(st_bw) s.(st_samples) s.(st_ok) (s.(st_failed) + 1) (s.(st_consec) + 1)
+                (s.(st_samples) + 1) (s.(st_ok) + 1) s.(st_failed) 0 (recent m.(m_us) s.(st_recent))
+    | Retry _ => failure s
+    | Failed c => if Z.eqb c hedged_out then observe_abandoned s m.(m_us) else failure s
     end.
 
 Definition half_life_s : N := 604800.     (* 7 days *)
@@ -1704,7 +2268,32 @@ Definition half_life_s : N := 604800.     (* 7 days *)
 (* old measurements weigh less: their number halves every half-life *)
 Definition aged (age_s : N) (s : stats) : stats :=
     mkstats s.(st_lat_us) s.(st_bw) (N.shiftr s.(st_samples) (age_s / half_life_s))
-            s.(st_ok) s.(st_failed) s.(st_consec).
+            s.(st_ok) s.(st_failed) s.(st_consec) s.(st_recent).
+
+Theorem observe_recent_bounded : forall s m,
+    (List.length s.(st_recent) <= recent_max)%nat -> (List.length (observe s m).(st_recent) <= recent_max)%nat.
+Proof.
+    intros s m H.
+    assert (Hr : forall us, (List.length (recent us s.(st_recent)) <= recent_max)%nat)
+      by (intro us; apply firstn_le_length).
+    unfold observe. destruct (m_result m) as [| |code|code]; auto.
+    - apply Hr.
+    - destruct (Z.eqb code hedged_out); auto. apply Hr.
+Qed.
+
+(* the 95th percentile of the recent durations; unknown below 5 of them *)
+Definition p95_min : nat := 5.
+Definition p95 (s : stats) : option N :=
+    let l := DurationSort.sort s.(st_recent) in
+    let n := List.length l in
+    if Nat.ltb n p95_min then None else List.nth_error l (Nat.div (n * 95 + 99) 100 - 1)%nat.
+
+Theorem p95_measured : forall s v, p95 s = Some v -> List.In v s.(st_recent).
+Proof.
+    intros s v. unfold p95. destruct (Nat.ltb _ _); [discriminate|].
+    intro H. apply nth_error_In in H.
+    eapply Permutation_in; [apply Permutation_sym, DurationSort.Permuted_sort | exact H].
+Qed.
 
 (* the prior counts as a few samples, so that measurements take over quickly *)
 Definition prior_weight : N := 3.
@@ -1774,6 +2363,10 @@ Module CountOrder <: Orders.TotalLeBool.
     Proof. intros x y; unfold leb; rewrite !Nat.leb_le; lia. Qed.
 End CountOrder.
 Module CountSort := Mergesort.Sort CountOrder.
+
+(* for a chunk assigned to a sink: the second sink, and after how long it is asked *)
+Record hedge : Type :=
+    mkhedge { h_key : string; h_sink : string; h_after_us : N; h_backup : string }.
 
 Section Assign.
 Open Scope list_scope.
@@ -1851,6 +2444,28 @@ Definition fewest_first (cs : list chunk) : list chunk :=
 
 Definition assign (cs : list chunk) : list assignment :=
     List.fold_left (fun a c => a ++ [assign_one a c]) (fewest_first cs) [].
+
+(* the source that takes over if the assigned one is slow: the best other candidate
+   whose breaker allows it *)
+Definition backup_of (a : list assignment) (c : chunk) (primary : string) : option string :=
+    option_map src_name (best a (List.filter (allowed a)
+        (List.filter (fun s => negb (String.eqb s.(src_name) primary)) (candidates_of c)))).
+
+(* a second source is asked after twice the 95th percentile of the assigned one *)
+Definition hedge_after (s : source) : option N := option_map (N.mul 2) (p95 s.(src_stats)).
+
+Definition hedges (a : list assignment) : list hedge :=
+    List.flat_map (fun e => match snd e with
+        | None => []
+        | Some n =>
+            match List.find (fun s => String.eqb s.(src_name) n) srcs with
+            | None => []
+            | Some s => match hedge_after s, backup_of a (fst e) n with
+                        | Some t, Some b => [mkhedge (fst (fst e)) n t b]
+                        | _, _ => []
+                        end
+            end
+        end) a.
 
 Lemma fewest_first_perm : forall cs, Permutation (fewest_first cs) cs.
 Proof.
@@ -1972,6 +2587,18 @@ Proof.
       unfold allowed in E. intro Ho. rewrite Ho in E; discriminate.
 Qed.
 
+(* the second source is another one that holds the chunk *)
+Theorem backup_other : forall a c p n,
+    backup_of a c p = Some n ->
+    n <> p /\ List.In n (snd c) /\ exists s, List.In s srcs /\ s.(src_name) = n.
+Proof.
+    intros a c p n. unfold backup_of. destruct (best _ _) as [s|] eqn:E; [|discriminate].
+    intro H; injection H as <-. apply best_in, filter_In in E. destruct E as [E _].
+    apply filter_In in E. destruct E as [E Hp]. apply filter_In in E. destruct E as [Hs Hh].
+    split; [intro H; rewrite H, String.eqb_refl in Hp; discriminate|].
+    split; [apply held_by_in in Hh; exact Hh | exists s; auto].
+Qed.
+
 End Assign.
 
 (** * Fetch: in rounds, until every chunk is here or no source is left for it *)
@@ -1981,8 +2608,8 @@ Open Scope list_scope.
 
 Variable Snk : Type.
 Variable sname : Snk -> string.
-(* runs a plan: one result per planned copy, and the measurements *)
-Variable round : list (Snk * list string) -> list (final Snk string) * list measurement.
+(* runs a plan, with second sinks for slow chunks: the results, and the measurements *)
+Variable round : list hedge -> list (Snk * list string) -> list (final Snk string) * list measurement.
 Variable sinks : list Snk.
 Variable time_value : N.
 Variable explore : bool.
@@ -2016,7 +2643,7 @@ Fixpoint fetch (fuel : nat) (srcs : list source) (todo : list (string * list str
         | [] => (fs, ms)
         | _ =>
             let a := assign time_value explore lot srcs todo in
-            let '(fs1, ms1) := round (grouped a) in
+            let '(fs1, ms1) := round (hedges time_value srcs a) (grouped a) in
             fetch fuel' (List.map (update_source ms1) srcs) (left_over fs1 a) (fs ++ fs1) (ms ++ ms1)
         end
     end.
@@ -2026,12 +2653,12 @@ Definition weight (cs : list (string * list string)) : nat :=
 
 (* every result comes from a round *)
 Theorem fetch_from_round : forall fuel srcs todo fs ms f,
-    List.In f (fst (fetch fuel srcs todo fs ms)) -> List.In f fs \/ exists p, List.In f (fst (round p)).
+    List.In f (fst (fetch fuel srcs todo fs ms)) -> List.In f fs \/ exists h p, List.In f (fst (round h p)).
 Proof.
     induction fuel as [|fuel IH]; intros srcs todo fs ms f H; simpl in H; auto.
     destruct todo as [|c todo]; auto.
-    destruct (round _) as [fs1 ms1] eqn:E. apply IH in H. destruct H as [H|H]; auto.
-    apply in_app_or in H. destruct H as [H|H]; auto. right. eexists. rewrite E. exact H.
+    destruct (round _ _) as [fs1 ms1] eqn:E. apply IH in H. destruct H as [H|H]; auto.
+    apply in_app_or in H. destruct H as [H|H]; auto. right. do 2 eexists. rewrite E. exact H.
 Qed.
 
 Lemma fetch_keeps : forall fuel srcs todo fs ms f,
@@ -2039,7 +2666,7 @@ Lemma fetch_keeps : forall fuel srcs todo fs ms f,
 Proof.
     induction fuel as [|fuel IH]; intros srcs todo fs ms f H; simpl; auto.
     destruct todo as [|c todo]; auto.
-    destruct (round _) as [fs1 ms1]. apply IH, in_or_app; auto.
+    destruct (round _ _) as [fs1 ms1]. apply IH, in_or_app; auto.
 Qed.
 
 Lemma fetched_incl : forall fs fs' k,
@@ -2073,10 +2700,10 @@ Proof.
 Qed.
 
 Section Complete.
-(* the round gives one result per planned copy *)
-Hypothesis round_each : forall p,
-    Permutation (List.map (sk_f Snk string) (fst (round p)))
-                (List.flat_map (fun sg => List.map (fun k => (fst sg, k)) (snd sg)) p).
+(* the round gives a result for every planned copy *)
+Hypothesis round_covers : forall h p sk,
+    List.In sk (List.flat_map (fun sg => List.map (fun k => (fst sg, k)) (snd sg)) p) ->
+    List.In sk (List.map (sk_f Snk string) (fst (round h p))).
 
 Definition tried (fs : list (final Snk string)) (k n : string) : Prop :=
     exists f, List.In f fs /\ f.(f_key) = k /\ sname f.(f_sink) = n /\ is_ok f.(f_result) = false.
@@ -2093,7 +2720,7 @@ Proof.
     cbn [fetch]. destruct todo as [|c0 todo0] eqn:Et; [contradiction|]. rewrite <- Et in *.
     clear Et c0 todo0.
     set (a := assign time_value explore lot srcs todo).
-    destruct (round (grouped a)) as [fs1 ms1] eqn:Er. cbv zeta.
+    destruct (round (hedges time_value srcs a) (grouped a)) as [fs1 ms1] eqn:Er. cbv zeta.
     assert (Hperm : Permutation (List.map fst a) todo) by apply assign_each_once.
     assert (He : exists o, List.In ((k, hs), o) a).
     { apply (Permutation_in _ (Permutation_sym Hperm)), in_map_iff in Hin.
@@ -2109,8 +2736,7 @@ Proof.
     (* the planned copy has a result *)
     assert (Hf : exists f, List.In f fs1 /\ f.(f_key) = k /\ sname f.(f_sink) = n0).
     { assert (Hp : List.In (x, k) (List.map (sk_f Snk string) fs1)).
-      { pose proof (round_each (grouped a)) as Hr. rewrite Er in Hr. simpl in Hr.
-        apply (Permutation_in _ (Permutation_sym Hr)), in_flat_map.
+      { change fs1 with (fst (fs1, ms1)). rewrite <- Er. apply round_covers, in_flat_map.
         eexists. split. { unfold grouped. apply in_map_iff. exists x; split; [reflexivity|auto]. }
         simpl. apply in_map_iff. exists k; split; auto.
         apply in_map_iff. exists ((k, hs), Some n0); split; auto.
@@ -2159,12 +2785,22 @@ Proof. intros; apply fetch_inv; auto. Qed.
 End Complete.
 End Fetch.
 
-(* GET: every chunk from the best source that holds it, verified against its hash *)
+(* the second sink of a chunk, as the hedges of a round name it *)
+Definition hedge_lookup (sinks : list sink_type) (h : list hedge) (s : sink_type) (k : string)
+    : option (N * sink_type) :=
+    match List.find (fun x => String.eqb x.(h_key) k && String.eqb x.(h_sink) (sink_name s)) h with
+    | None => None
+    | Some x => option_map (fun b => (x.(h_after_us), b))
+                    (List.find (fun b => String.eqb (sink_name b) x.(h_backup)) sinks)
+    end.
+
+(* GET: every chunk from the best source that holds it, verified against its hash;
+   one that takes too long is asked of a second source as well *)
 Definition get_chunks (tag : string) (time_value : N) (explore : bool) (lot : string -> N) (expected : string -> string)
     (sinks : list sink_type) (srcs : list source) (todo : list (string * list string))
     : list (final sink_type string) * list measurement :=
-    fetch sink_type sink_name (run_all (get_verified tag expected)) sinks time_value explore lot
-          (S (weight todo)) srcs todo [] [].
+    fetch sink_type sink_name (fun h => run_all (get_verified tag expected) (hedge_lookup sinks h))
+          sinks time_value explore lot (S (weight todo)) srcs todo [] [].
 
 (* a chunk reported as fetched was verified before it was moved to its place *)
 Theorem get_chunks_verified : forall tag tv ex lot expected sinks srcs todo f,
@@ -2176,7 +2812,7 @@ Theorem get_chunks_verified : forall tag tv ex lot expected sinks srcs todo f,
         \/ local_chunk target (expected f.(f_key)) = LocalReady).
 Proof.
     intros tag tv ex lot expected sinks srcs todo f H Hok. unfold get_chunks in H.
-    apply fetch_from_round in H. destruct H as [[]|[p H]].
+    apply fetch_from_round in H. destruct H as [[]|[h [p H]]].
     apply run_all_ok_was_copied in H; auto. rewrite <- H in Hok. apply get_verified_ok; auto.
 Qed.
 
@@ -2187,7 +2823,7 @@ Theorem get_chunks_complete : forall tag tv ex lot expected sinks srcs todo k hs
     fetched sink_type r k = true
     \/ forall n, List.In n hs -> List.In n (List.map src_name srcs) -> tried sink_type sink_name r k n.
 Proof.
-    intros. apply fetch_complete; auto. intro p. apply run_all_result_each.
+    intros. apply fetch_complete; auto. intros h p sk. apply run_all_covers.
 Qed.
 
 End Distribution.

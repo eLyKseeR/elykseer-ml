@@ -37,11 +37,20 @@ val find_record : Configuration.configuration -> Relchunks.aid -> (Relchunks.chu
    reason is on stderr) *)
 val record_copies : ?hashes:bool -> Configuration.configuration -> Relchunks.aid -> string list -> (string * string) list -> bool Lwt.t
 
-(* asks every sink for every chunk of an assembly without a record. With [record], the
-   answers are recorded, without hashes, but only if all sinks gave one: a partial
-   record would hide the other copies from the next GET. Returns the holders of every chunk and whether
-   recording went well *)
-val discover : record:bool -> t -> Relchunks.aid -> string list ->
+type found = {
+  held : (string * string list) list;     (* the holders of every chunk *)
+  copied : (string * string) list;        (* the copies, pairs of (sink name, key) *)
+  complete : bool                         (* every sink answered about every chunk *)
+}
+
+(* asks every sink for every chunk of an assembly without a record; nothing is
+   recorded *)
+val ask : t -> Relchunks.aid -> string list -> (found, string) result
+
+(* [ask], and the answers are recorded, without hashes, but only if all sinks gave
+   one: a partial record would hide the other copies from the next GET. Returns the
+   holders of every chunk and whether recording went well *)
+val discover : t -> Relchunks.aid -> string list ->
   ((string * string list) list * bool, string) result Lwt.t
 
 (* the recorded hash of a chunk, "" if unknown *)

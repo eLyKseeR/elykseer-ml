@@ -1,5 +1,37 @@
 # Changelog
 
+## [Unreleased]
+
+### Add
+
+- new sinks, types `WebDAV`, `SFTP`, `rclone` and `IMAP` in the sink configuration (`doc/11_Sinks_and_Sources.md` §4, §9).
+  They share one proved implementation with the S3 sink (`ObjectSink`); the low-level access is in
+  `elykseer-base` (`davaccess`, `sftpaccess`, `imapaccess`, `rcloneaccess`). Values that reach a command
+  or an argument vector are checked in the configuration. SMB and NFS are not added: mount the share
+  and use an FS sink
+- "lxr_audit": new option `--repair`: a lost copy is written again, a damaged one removed and written
+  again, from a healthy copy that has the recorded hash. Nothing on a sink is touched without such a chunk
+  (proved)
+- "lxr_distribute", "lxr_restore": `GET` asks a second sink for a chunk that takes longer than twice
+  the 95th percentile of the transfers of its sink (needs `-m`), and the first verified result wins;
+  the other transfer is cancelled. A cancelled transfer lowers the estimate of its sink but is no failure
+- "lxr_restore --sources": the chunks of an assembly are fetched when the assembly cache reads it
+  (`Assembly.recall`), not all before the restore. A file that is not restored fetches nothing
+- conformance tests of the sinks (`test/test_sinks.sh`): against local stand-ins in `dune test`, against
+  the real servers with `docker/sinks/run.sh` and in the CI job `Sinks`
+
+### Fix
+
+- S3: the region that signs a request was taken from the host name also for IP addresses and hosts
+  that do not name one (`s3.example.com` gave region `s3`), so servers that check it refused every request;
+  now a label that looks like a region (`eu-west-3`) or `us-east-1`
+
+### Change
+
+- building needs a libcurl with SFTP (libssh2) for the SFTP sink: on macOS build `curl` (ocurl) against
+  Homebrew curl, see the README
+- `elykseer_base` depends on `base64` and `yojson`
+
 ## [0.10.4] - 2026-12-04
 
 ### Change

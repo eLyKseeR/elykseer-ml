@@ -1,7 +1,8 @@
 (* checks that the sinks still hold what the record of the distribution (relation
    relchunks) says: it selects what to check (Coq code, theories/Distribution.v),
    starts one lxr_probe per sink, keeps the results in a repository of their own
-   (relation relmetrics) and reports *)
+   (relation relmetrics) and reports. With --repair, lost and damaged copies are
+   written again from a healthy one *)
 
 open Elykseer__Lxr
 open Elykseer__Lxr.Configuration
@@ -21,6 +22,7 @@ let arg_aid = ref ""
 let arg_sample = ref 0.1
 let arg_full = ref 0.01
 let arg_insecure = ref false
+let arg_repair = ref false
 
 let argspec =
   [
@@ -32,10 +34,11 @@ let argspec =
     ("-a", Arg.Set_string arg_aid, "checks only this assembly; - reads the id from stdin");
     ("--sample", Arg.Set_float arg_sample, "sets the fraction of the copies of which one 16 KiB segment is checked (default 0.1)");
     ("--full", Arg.Set_float arg_full, "sets the fraction of the copies that are checked in full (default 0.01)");
+    ("--repair", Arg.Set arg_repair, "writes lost and damaged copies again, from a healthy copy that has the recorded hash; a damaged object is removed first");
     ("--insecure", Arg.Set arg_insecure, "allows http to non-local hosts and a sink configuration with inline secrets that is readable by group or others");
   ]
 
-let usage_msg = "lxr_audit -d dbpath -m metricspath -c sinks.json [-i myid] [-a aid] [--sample P] [--full P] [-v] [--insecure]"
+let usage_msg = "lxr_audit -d dbpath -m metricspath -c sinks.json [-i myid] [-a aid] [--sample P] [--full P] [--repair] [-v] [--insecure]"
 
 let anon_args_fun a = raise (Arg.Bad (Printf.sprintf "unexpected argument: '%s'" a))
 
@@ -196,6 +199,56 @@ let report_sink checked sink =
       sink (List.length cs) (count "ok") (count "missing") (count "wrong-size") (count "corrupt") (count "unreachable")
       (median latencies)
 
+(* fetches the chunks of the copies to repair into a temporary directory, each from
+   a healthy copy and verified, and writes them to their sinks again. Returns the
+   copies with their state afterwards; false if measurements could not be kept *)
+let repair conf checked =
+  let wanted = List.filter (fun c -> c.mode <> None && Distribution.needs_repair c.result) checked in
+  if wanted = [] then (checked, true) else
+  let dir = Filename.temp_dir "lxr_repair" "" in
+  Fun.protect ~finally:(fun () -> ignore (Sys.command (Filename.quote_command "rm" ["-rf"; dir]))) (fun () ->
+      let src = match Lwt_main.run (Sourcing.load ~insecure:!arg_insecure { conf with path_chunks = dir }
+                                      ~configpath:!arg_configpath ~metrics:!arg_metricspath Distribution.GET) with
+        | Ok src -> src
+        | Error msg -> failure 2 msg in
+      let describe c = Printf.sprintf "%s %s %s: %s" (Assembly.short_aid c.copy.aid) c.copy.sink c.copy.chunk.key
+          (Probeio.result_name c.result) in
+      let may_put c = (List.assoc c.copy.sink src.settings).may_put in
+      let possible, impossible = List.partition (fun c -> c.copy.chunk.sha3 <> "" && may_put c) wanted in
+      List.iter (fun c ->
+          Printf.printf "%s, not repaired: %s\n" (describe c)
+            (if c.copy.chunk.sha3 = "" then "no hash is recorded" else "the sink has no role \"put\"")) impossible;
+      let hashes = Hashtbl.create 64 in
+      List.iter (fun c -> Hashtbl.replace hashes c.copy.chunk.key c.copy.chunk.sha3) possible;
+      let expected key = Option.value (Hashtbl.find_opt hashes key) ~default:"" in
+      let healthy key = List.filter_map (fun c ->
+          if c.copy.chunk.key = key && Distribution.is_healthy c.result then Some c.copy.sink else None) checked in
+      let held = List.sort_uniq compare (List.map (fun c -> c.copy.chunk.key) possible)
+                 |> List.map (fun key -> (key, healthy key)) in
+      let fetched = Sourcing.fetch src ~expected held in
+      let here c = not (List.mem c.copy.chunk.key fetched.missing) in
+      let plan = List.map (fun sink ->
+          (sink, List.filter_map (fun c ->
+               if c.copy.sink = Distribution.sink_name sink && here c then Some c.copy.chunk.key else None) possible))
+          src.sinks in
+      let results, _ = Distribution.repair expected plan in
+      let repaired c = List.exists (fun (f : _ Distribution.final) ->
+          Distribution.sink_name f.f_sink = c.copy.sink && f.f_key = c.copy.chunk.key
+          && Distribution.is_ok f.f_result) results in
+      let after = List.map (fun c ->
+          if not (List.memq c possible) then c
+          else if repaired c then begin
+            Printf.printf "%s, repaired\n" (describe c);
+            { c with mode = Some (Distribution.ProbeFull c.copy.chunk.sha3); result = Distribution.Healthy }
+          end else begin
+            Printf.printf "%s, not repaired: %s\n" (describe c)
+              (if here c then "writing it again failed" else "no healthy copy could be fetched");
+            c
+          end) checked in
+      match Lwt_main.run (Sourcing.save src) with
+      | Ok () -> (after, true)
+      | Error msg -> Printf.eprintf "%s\n" msg; (after, false))
+
 (* true if every chunk of the assembly has a healthy copy *)
 let report_assembly checked (aid, (chunks : Relchunks.chunk list), _) =
   let mine = List.filter (fun c -> c.copy.aid = aid) checked in
@@ -283,6 +336,7 @@ let main () = Arg.parse argspec anon_args_fun usage_msg;
         | None -> Distribution.NoAnswer Distribution.no_result in
       { copy; mode; response; result })
       (Array.to_list copies) in
+  let checked, measured = if !arg_repair then repair conf checked else (checked, true) in
   let now = Relchunks.utc_now () in
   let saved = match Lwt_main.run (save_checks mconf (List.map (fun (aid, _, _) ->
       (aid, List.filter_map (fun c -> if c.copy.aid = aid then to_check now c else None) checked)) records)) with
@@ -295,6 +349,6 @@ let main () = Arg.parse argspec anon_args_fun usage_msg;
   List.iter (report_sink checked) (List.sort_uniq compare (List.map (fun c -> c.copy.sink) checked));
   let safe = List.map (report_assembly checked) records |> List.for_all Fun.id in
   report_costs costs (Sinkconfig.currency jconf) checked;
-  if saved && readable && safe && List.for_all (fun c -> Distribution.is_healthy c.result) checked then 0 else 1
+  if measured && saved && readable && safe && List.for_all (fun c -> Distribution.is_healthy c.result) checked then 0 else 1
 
 let () = exit (main ())

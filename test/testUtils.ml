@@ -47,6 +47,13 @@ let test_fsutils () =
     Alcotest.(check string) "fmod in UTC" "1970-01-02 00:00:00" (Elykseer_base.Fsutils.fmod fp);
     Alcotest.(check string) "fchksum" (Elykseer_crypto.Sha3_256.string "hello, world") (Elykseer_base.Fsutils.fchksum fp))
 
+let test_s3_region () =
+  let region = Elykseer_base.S3access.extract_s3_region in
+  List.iter (fun (host, expected) -> Alcotest.(check string) host expected (region host))
+    [ "mybucket.s3.eu-west-3.amazonaws.com", "eu-west-3"; "s3.us-west-004.backblazeb2.com", "us-west-004";
+      "s3.eu-central-1.wasabisys.com", "eu-central-1"; "s3.amazonaws.com", "us-east-1";
+      "s3.example.com", "us-east-1"; "127.0.0.1", "us-east-1"; "localhost", "us-east-1" ]
+
 let test_mk_cid_subdir () =
   Alcotest.(check string) "last four chars" "ab/89" (Elykseer_base.Helper.mk_cid_subdir "0123456789ab");
   Alcotest.check_raises "too short" (Invalid_argument "mk_cid_subdir: id too short")
@@ -68,8 +75,7 @@ let sinks_json ?(protocol = "https") ?(host = "s3.example.com") () =
 
 let kinds sinks = List.map (function
     | None -> "none"
-    | Some (Distribution.FS _) -> "FS"
-    | Some (Distribution.S3 _) -> "S3") sinks
+    | Some s -> Sinkconfig.kind s) sinks
 
 let test_sinkconfig () =
   let c = config () in
@@ -407,16 +413,16 @@ let test_select () =
 
 (* sourcing *)
 
-let stats ?(lat = 0) ?(bw = 0) ?(samples = 0) ?(consec = 0) () =
+let stats ?(lat = 0) ?(bw = 0) ?(samples = 0) ?(consec = 0) ?(recent = []) () =
   let n = Conversion.i2n in
   { Distribution.st_lat_us = n lat; st_bw = n bw; st_samples = n samples; st_ok = n samples;
-    st_failed = n consec; st_consec = n consec }
+    st_failed = n consec; st_consec = n consec; st_recent = List.map n recent }
 
 (* measured well enough that the prior hardly counts *)
-let source ?(lat = 1000) ?(bw = 100_000_000) ?(samples = 1000) ?(consec = 0) ?(egress = 0) ?(age = 0) name =
+let source ?(lat = 1000) ?(bw = 100_000_000) ?(samples = 1000) ?(consec = 0) ?(egress = 0) ?(age = 0) ?recent name =
   { Distribution.src_name = name; src_prior_lat_us = Conversion.i2n lat; src_prior_bw = Conversion.i2n bw;
     src_egress = Conversion.i2n egress; src_get = Conversion.i2n 0;
-    src_stats = stats ~lat ~bw ~samples ~consec (); src_age_s = Conversion.i2n age }
+    src_stats = stats ~lat ~bw ~samples ~consec ?recent (); src_age_s = Conversion.i2n age }
 
 let todo ?(holders = ["a"; "b"]) n = List.init n (fun i -> (Printf.sprintf "k%d" i, holders))
 
@@ -474,7 +480,7 @@ let test_statistics () =
 let test_fetch () =
   let open Alcotest in
   let rounds = ref 0 in
-  let round plan =
+  let round _hedges plan =
     incr rounds;
     let results = List.concat_map (fun (sink, keys) ->
         List.map (fun k ->
@@ -492,6 +498,139 @@ let test_fetch () =
     (List.filter_map (fun (f : _ Distribution.final) -> if f.f_key = "k0" then Some f.f_sink else None) results
      |> List.sort compare);
   check bool "it ends" true (!rounds <= 3)
+
+let test_p95 () =
+  let open Alcotest in
+  let n = Conversion.n2i in
+  let p95 l = Option.map n (Distribution.p95 (stats ~recent:l ())) in
+  check (option int) "unknown below 5 transfers" None (p95 [1; 2; 3; 4]);
+  check (option int) "the largest of few" (Some 9) (p95 [3; 9; 1; 4; 2]);
+  check (option int) "the second largest of 20" (Some 19) (p95 (List.init 20 (fun i -> i + 1)));
+  let s = List.fold_left (fun s i -> Distribution.observe s (measurement (1000 + i) Distribution.Copied))
+      Distribution.no_stats (List.init 30 Fun.id) in
+  check int "the last 20 are kept" 20 (List.length s.st_recent);
+  check int "newest first" 1029 (n (List.hd s.st_recent));
+  let given_up us = measurement us (Distribution.Failed Distribution.hedged_out) in
+  let before = stats ~lat:10 ~bw:100_000_000 ~samples:9 () in
+  let slow = Distribution.observe before (given_up 1_000_000) in
+  check bool "an abandoned transfer lowers the speed" true (n slow.st_bw < n before.st_bw);
+  check (pair int int) "and is no failure" (0, 0) (n slow.st_failed, n slow.st_consec);
+  let quick = Distribution.observe before (given_up 1) in
+  check int "it never raises the speed" (n before.st_bw) (n quick.st_bw)
+
+let test_hedges () =
+  let open Alcotest in
+  let recent = [ 100; 200; 300; 400; 500 ] in
+  let hedges sources chunks =
+    let a = Distribution.assign (Conversion.i2n 3600) false (fun _ -> Conversion.i2n 0) sources chunks in
+    List.map (fun (h : Distribution.hedge) -> (h.h_sink, Conversion.n2i h.h_after_us, h.h_backup))
+      (Distribution.hedges (Conversion.i2n 3600) sources a)
+    |> List.sort_uniq compare in
+  let triple = list (triple string int string) in
+  check triple "after twice the p95 of the assigned one" [ "a", 1000, "b" ]
+    (hedges [ source ~recent "a"; source ~lat:1_000_000 "b" ] (todo 4));
+  check triple "none without measurements" [] (hedges [ source "a"; source "b" ] (todo 4));
+  check triple "none without another holder" [] (hedges [ source ~recent "a" ] (todo ~holders:["a"] 4));
+  check triple "none to a source with an open breaker" []
+    (hedges [ source ~recent "a"; source ~consec:3 "b" ] (todo 4))
+
+(* a transfer that waits until it is done or cancelled *)
+let transfer seconds result () =
+  let until = Unix.gettimeofday () +. seconds in
+  let rec wait () =
+    if Elykseer_base.Curlio.cancelled () then "aborted"
+    else if Unix.gettimeofday () >= until then result
+    else (Unix.sleepf 0.002; wait ()) in
+  wait ()
+
+let test_race () =
+  let open Alcotest in
+  let race f g =
+    Elykseer_base.Parallel.race 20_000 (String.starts_with ~prefix:"ok") (fun _ -> "cancelled") f g in
+  let check = check (pair string (option string)) in
+  check "a fast transfer runs alone" ("ok f", None) (race (transfer 0. "ok f") (transfer 0. "ok g"));
+  check "a fast failure too" ("failed f", None) (race (transfer 0. "failed f") (transfer 0. "ok g"));
+  check "the second one wins and cancels the first" ("cancelled", Some "ok g")
+    (race (transfer 30. "ok f") (transfer 0.01 "ok g"));
+  check "the first one wins and cancels the second" ("ok f", Some "cancelled")
+    (race (transfer 0.1 "ok f") (transfer 30. "ok g"));
+  check "a failing second one cancels nothing" ("ok f", Some "failed g")
+    (race (transfer 0.1 "ok f") (transfer 0. "failed g"));
+  check_raises "an exception comes through" Exit (fun () -> ignore (race (fun () -> raise Exit) (transfer 0. "ok g")))
+
+let test_object_results () =
+  let open Alcotest in
+  let z = Conversion.i2z in
+  let kind = function
+    | Distribution.Copied -> "ok" | Distribution.Present -> "present"
+    | Distribution.Retry _ -> "retry" | Distribution.Failed _ -> "failed" in
+  let check name f cases =
+    List.iter (fun (code, expected) -> check string (Printf.sprintf "%s %d" name code) expected (kind (f (z code)))) cases in
+  check "http" Distribution.s3_result [ 200, "ok"; 207, "ok"; 404, "failed"; 503, "retry"; 429, "retry"; -7, "retry" ];
+  check "curl" Distribution.curl_result [ 200, "ok"; -7, "retry"; -28, "retry"; -60, "failed"; -67, "failed"; -78, "failed" ];
+  check "rclone" Distribution.rclone_result [ 0, "ok"; 1, "retry"; 3, "failed"; 4, "failed"; 5, "retry"; 127, "failed" ];
+  List.iter (fun (name, absent, code) -> Alcotest.(check bool) name true (absent (z code)))
+    [ "http 404", Distribution.http_absent, 404; "curl 78", Distribution.curl_absent, -78;
+      "no message", Distribution.curl_absent, 404; "rclone 3", Distribution.rclone_absent, 3;
+      "rclone 4", Distribution.rclone_absent, 4 ]
+
+let test_new_sink_config () =
+  let open Alcotest in
+  let parse ?(insecure = false) ty cs ac =
+    let j = Yojson.Basic.from_string (Printf.sprintf
+      {|{ "sinks": [ { "type": "%s", "name": "s", "credentials": { %s }, "access": { %s } } ] }|} ty cs ac) in
+    match Sinkconfig.from_json_sinks ~insecure (config ()) j with [ s ] -> s | _ -> None in
+  let kind ?insecure ty cs ac = Option.fold ~none:"none" ~some:Sinkconfig.kind (parse ?insecure ty cs ac) in
+  let user = {|"user": "u", "password": "p"|} and host = {|"host": "h.example.com"|} in
+  let accepted ty cs ac = check string (ty ^ " " ^ ac) ty (kind ty cs ac) in
+  let refused ?(why = "") ty cs ac = check string (why ^ " " ^ ty ^ " " ^ cs ^ " " ^ ac) "none" (kind ty cs ac) in
+  accepted "WebDAV" user host;
+  accepted "SFTP" {|"user": "u"|} (host ^ {|, "basepath": "/data"|});
+  accepted "rclone" "" {|"remote": "drive", "path": "lxr"|};
+  accepted "IMAP" user host;
+  refused ~why:"clear text" "WebDAV" user (host ^ {|, "protocol": "http"|});
+  refused ~why:"clear text" "IMAP" user (host ^ {|, "protocol": "imap"|});
+  check string "unless insecure" "IMAP" (kind ~insecure:true "IMAP" user (host ^ {|, "protocol": "imap"|}));
+  refused ~why:"no password" "WebDAV" {|"user": "u"|} host;
+  refused ~why:"unset variable" "SFTP" {|"user": "u", "password-env": "LXR_TEST_SECRET_UNSET"|} (host ^ {|, "basepath": "/d"|});
+  refused ~why:"relative path" "SFTP" {|"user": "u"|} (host ^ {|, "basepath": "data"|});
+  refused ~why:"quote in a path" "SFTP" {|"user": "u"|} (host ^ {|, "basepath": "/a\" b"|});
+  refused ~why:"command in a path" "SFTP" {|"user": "u"|} (host ^ {|, "basepath": "/a\nrm x"|});
+  refused ~why:"option as host" "SFTP" {|"user": "u"|} {|"host": "-oProxyCommand=x", "basepath": "/d"|};
+  refused ~why:"host with a path" "WebDAV" user {|"host": "h/..@evil"|};
+  refused ~why:"option as remote" "rclone" "" {|"remote": "--config=x"|};
+  refused ~why:"bracket in a prefix" "IMAP" user (host ^ {|, "prefix": "a]b"|});
+  refused ~why:"quote in a mailbox" "IMAP" user (host ^ {|, "mailbox": "a\"b"|});
+  (match parse "SFTP" {|"user": "u"|} (host ^ {|, "basepath": "/d/"|}) with
+   | Some (Distribution.SFTP s) ->
+     check string "the host key is checked" ".ssh/known_hosts"
+       (let p = s.connection.sftpknownhosts in String.sub p (String.length p - 16) 16);
+     check string "no trailing slash" "/d" s.connection.sftpbase
+   | _ -> fail "not an SFTP sink");
+  check bool "an inline password is a secret" true
+    (Sinkconfig.has_inline_secrets (Yojson.Basic.from_string {|{ "sinks": [ { "credentials": { "password": "p" } } ] }|}))
+
+(* repair: only with a good local chunk, and a good copy stays *)
+let test_repair () =
+  let open Alcotest in
+  let base = Filename.temp_dir "lxr_repair_sink" "" and local = Filename.temp_dir "lxr_repair_local" "" in
+  let s = Distribution.FS (fs_sink local base) in
+  let k = "ab/cd/chunk.lxr" in
+  ignore (Sys.command (Filename.quote_command "mkdir" ["-p"; Filename.concat local "ab/cd"; Filename.concat base "ab/cd"]));
+  write_file (Filename.concat local k) 262144;
+  let hash = Elykseer_crypto.Sha3_256.file (Filename.concat local k) in
+  let repair ?(expected = hash) () = Distribution.repair_copy (fun _ -> expected) s k in
+  let remote () = Filename.concat base k in
+  check copy_result "a missing copy is written" Distribution.Copied (repair ());
+  check copy_result "a good one stays" Distribution.Present (repair ());
+  Out_channel.with_open_gen [Open_wronly; Open_binary] 0o600 (remote ()) (fun oc -> seek_out oc 7; output_string oc "damaged");
+  check copy_result "without a recorded hash nothing happens" (Distribution.Failed Distribution.bad_hash) (repair ~expected:"" ());
+  check copy_result "nor with a local chunk that differs" (Distribution.Failed Distribution.bad_hash) (repair ~expected:"00" ());
+  check bool "the damaged copy is still there" true (Elykseer_crypto.Sha3_256.file (remote ()) <> hash);
+  check copy_result "a corrupt copy is replaced" Distribution.Copied (repair ());
+  check string "by the recorded chunk" hash (Elykseer_crypto.Sha3_256.file (remote ()));
+  check copy_result "remove" Distribution.Copied (Distribution.sink_remove s k);
+  check copy_result "remove what is not there" Distribution.Present (Distribution.sink_remove s k)
 
 let test_sourcing_config () =
   let open Alcotest in
@@ -523,6 +662,7 @@ let test =
     test_case "consolidate files" `Quick test_consolidate_files;
     test_case "fsutils" `Quick test_fsutils;
     test_case "cid subdir" `Quick test_mk_cid_subdir;
+    test_case "S3 signing region" `Quick test_s3_region;
     test_case "sink configuration" `Quick test_sinkconfig;
     test_case "sinks.json example" `Quick test_sinks_example;
     test_case "unique sink names" `Quick test_sink_names;
@@ -539,6 +679,12 @@ let test =
     test_case "transfer statistics" `Quick test_statistics;
     test_case "fetch with fallback" `Quick test_fetch;
     test_case "sourcing configuration" `Quick test_sourcing_config;
+    test_case "95th percentile and abandoned transfers" `Quick test_p95;
+    test_case "second sources" `Quick test_hedges;
+    test_case "racing transfers" `Quick test_race;
+    test_case "results of object sinks" `Quick test_object_results;
+    test_case "configuration of the other sinks" `Quick test_new_sink_config;
+    test_case "repair of a copy" `Quick test_repair;
   ]
 
 let test_relchunks_roundtrip _ () =
@@ -575,7 +721,7 @@ let test_relmetrics_roundtrip _ () =
 let test_transfers_roundtrip _ () =
   let path_db = Filename.temp_dir "lxr_transfers" "" in
   let%lwt db = Relmetrics.new_map (config ~path_db ()) in
-  let entry = { Relmetrics.no_transfer with get = Some { Relmetrics.stats = stats ~lat:1 ~bw:2 ~samples:3 ~consec:4 (); updated_s = 5 } } in
+  let entry = { Relmetrics.no_transfer with get = Some { Relmetrics.stats = stats ~lat:1 ~bw:2 ~samples:3 ~consec:4 ~recent:[7; 8] (); updated_s = 5 } } in
   let%lwt none = Relmetrics.find_transfer ~host:"h" "a/b" db in
   Alcotest.(check bool) "nothing measured" true (none = Ok Relmetrics.no_transfer);
   let%lwt added = Relmetrics.add_transfers ~host:"h" [ "a/b", entry ] db in

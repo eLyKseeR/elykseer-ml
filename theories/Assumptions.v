@@ -77,6 +77,20 @@ Locate Distribution.local_ready_chunk.
 Print Assumptions Distribution.local_ready_chunk.
 Locate Distribution.run_all_result_each.
 Print Assumptions Distribution.run_all_result_each.
+Locate Distribution.run_all_covers.
+Print Assumptions Distribution.run_all_covers.
+Locate Distribution.run_all_ok_was_copied.
+Print Assumptions Distribution.run_all_ok_was_copied.
+Locate Distribution.repair_needs_local.
+Print Assumptions Distribution.repair_needs_local.
+Locate Distribution.repair_ok.
+Print Assumptions Distribution.repair_ok.
+Locate Distribution.backup_other.
+Print Assumptions Distribution.backup_other.
+Locate Distribution.p95_measured.
+Print Assumptions Distribution.p95_measured.
+Locate Distribution.observe_recent_bounded.
+Print Assumptions Distribution.observe_recent_bounded.
 Locate Distribution.run_ok_was_copied.
 Print Assumptions Distribution.run_ok_was_copied.
 Locate Distribution.FSSink.put_copied_is_chunk.
@@ -121,6 +135,8 @@ Locate Distribution.FSSink.get_copied_size.
 Print Assumptions Distribution.FSSink.get_copied_size.
 Locate Distribution.S3Sink.get_copied_size.
 Print Assumptions Distribution.S3Sink.get_copied_size.
+Locate Distribution.S3Sink.remove_ok.
+Print Assumptions Distribution.S3Sink.remove_ok.
 
 (** * Extracted entry points
 
@@ -162,6 +178,10 @@ Locate Distribution.get_chunks.
 Print Assumptions Distribution.get_chunks.
 Locate Distribution.local_chunk.
 Print Assumptions Distribution.local_chunk.
+Locate Distribution.repair.
+Print Assumptions Distribution.repair.
+Locate Distribution.sink_remove.
+Print Assumptions Distribution.sink_remove.
 Locate Distribution.sink_size.
 Print Assumptions Distribution.sink_size.
 Locate Distribution.sink_hash_range.
