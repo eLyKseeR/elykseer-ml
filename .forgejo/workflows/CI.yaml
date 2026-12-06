@@ -36,7 +36,7 @@ jobs:
     timeout-minutes: 30
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: https://code.sbclab.net/actions/forgejo_checkout@v4
 
       - name: Set aside the committed extraction
         run: |

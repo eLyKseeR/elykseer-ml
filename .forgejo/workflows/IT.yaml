@@ -49,7 +49,7 @@ jobs:
     timeout-minutes: 45
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: https://code.sbclab.net/actions/forgejo_checkout@v4
 
       - name: Make ~/.local/bin (irmin) available on PATH
         run: echo "$HOME/.local/bin" >> "$GITHUB_PATH"
@@ -79,7 +79,7 @@ jobs:
           bash test/test_examples.sh
 
       - name: Upload coverage report
-        uses: actions/upload-artifact@v3
+        uses: https://code.sbclab.net/actions/forgejo_upload-artifact@v3
         with:
           name: coverage
           path: _coverage/
