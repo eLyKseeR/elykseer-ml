@@ -51,6 +51,7 @@ jobs:
           curl -fsSL -o /usr/local/lib/docker/cli-plugins/docker-compose \
             "https://github.com/docker/compose/releases/latest/download/docker-compose-linux-$(uname -m)"
           chmod +x /usr/local/lib/docker/cli-plugins/docker-compose
+          ls -lRt /var/
           docker version
           docker compose version
 
