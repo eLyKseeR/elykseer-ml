@@ -3,7 +3,7 @@ name: Sinks
 # Conformance tests of the sinks (doc/11_Sinks_and_Sources.md §11) against the real
 # servers of docker/sinks/compose.yaml: WebDAV (Apache), SFTP (OpenSSH), IMAP
 # (Dovecot), S3 (Versity gateway) and rclone through it.
-# Mirrors .forgejo/workflows/Sinks.yaml.
+# The same tests as .forgejo/workflows/Sinks.yaml, which has no docker on the host.
 
 on:
   push:

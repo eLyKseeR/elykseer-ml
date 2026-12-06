@@ -46,10 +46,12 @@ AID=$("${BIN}/lxr_relfiles.exe" -d db -i "${MYID}" a.bin | sed -n 2p | cut -d, -
 KEYS=$(cd chunks && find . -name '*.lxr' | sed 's|^./||' | sort)
 K1=$(echo "${KEYS}" | sed -n 1p); K2=$(echo "${KEYS}" | sed -n 2p); K3=$(echo "${KEYS}" | sed -n 3p)
 
-distribute() { "${BIN}/lxr_distribute.exe" -a "${AID}" -i "${MYID}" -D db -c sinks.json "$@"; }
-audit() { "${BIN}/lxr_audit.exe" -d db -m metrics -c sinks.json -i "${MYID}" -a "${AID}" "$@"; }
+# SINK_INSECURE=1: the server is plain http/imap on a name that is not local (CI network)
+INSECURE=""; [ "${SINK_INSECURE:-0}" = 1 ] && INSECURE="--insecure"
+distribute() { "${BIN}/lxr_distribute.exe" -a "${AID}" -i "${MYID}" -D db -c sinks.json ${INSECURE} "$@"; }
+audit() { "${BIN}/lxr_audit.exe" -d db -m metrics -c sinks.json -i "${MYID}" -a "${AID}" ${INSECURE} "$@"; }
 ctl() { "${CTL}" sinks.json sut "$@"; }
-probe() { "${BIN}/lxr_probe.exe" -c sinks.json; }
+probe() { "${BIN}/lxr_probe.exe" -c sinks.json ${INSECURE}; }
 request() { echo '{"sink":"sut","key":"'"$1"'","mode":"'"$2"'","sha3":"'"${3:-0}"'","segment":3}'; }
 fetched_equal() {
   local k

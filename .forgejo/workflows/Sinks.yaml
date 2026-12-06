@@ -28,32 +28,50 @@ on:
 
 jobs:
   sink-conformance:
-    # adjust the label to whatever your Forgejo runner advertises; it needs docker
-    runs-on: docker
+    # the job container is a plain image with a docker CLI installed below; the daemon
+    # is the runner's (as in the integration tests of the BCA api repository), which
+    # may be remote: no bind mounts, no published ports. The servers (compose configs
+    # are copied in) and a test container with a copy of the checkout share a network
+    runs-on: ubuntu-latest
+    container:
+      image: node:22-bookworm
+      env:
+        DOCKER_HOST: tcp://localhost:2375
     timeout-minutes: 30
+    env:
+      # keep the tag in sync with ARG BASE_VERSION in docker/Dockerfile
+      BASE_IMAGE: ghcr.io/elykseer/elykseer-ml-base:6
     steps:
       - name: Checkout
         uses: https://code.sbclab.net/actions/forgejo_checkout@v4
 
+      - name: Install the docker CLI and compose
+        run: |
+          apt-get update -q && apt-get install -y -q docker.io
+          mkdir -p /usr/local/lib/docker/cli-plugins
+          curl -fsSL -o /usr/local/lib/docker/cli-plugins/docker-compose \
+            "https://github.com/docker/compose/releases/latest/download/docker-compose-linux-$(uname -m)"
+          chmod +x /usr/local/lib/docker/cli-plugins/docker-compose
+          docker version
+          docker compose version
+
       - name: Start the servers
         run: docker compose -f docker/sinks/compose.yaml up -d --wait --wait-timeout 120 webdav sftp imap s3
 
-      - name: Log in to pull the base image
-        run: echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
-
-      # keep the tag in sync with ARG BASE_VERSION in docker/Dockerfile
       - name: Build, and run the conformance tests in the base image
         run: |
-          docker run --rm --network host --user root -v "$PWD:/work" -w /work \
-            ghcr.io/elykseer/elykseer-ml-base:6 bash -ec '
-              apt-get update -q && apt-get install -y -q rclone openssh-client
-              chown -R coq:coq /work
-              runuser -u coq -- bash -ec "
-                export HOME=/home/coq OPAMROOT=/home/coq/.opam OPAMSWITCH=lxr OPAMROOTISOK=1
-                eval \$(opam env)
-                dune build
-                EXTERNAL=1 docker/sinks/run.sh
-              "'
+          docker run -d --name lxr-test --network lxr-sinks_default --user root "${BASE_IMAGE}" sleep infinity
+          docker cp . lxr-test:/work
+          docker exec lxr-test bash -ec '
+            apt-get update -q && apt-get install -y -q rclone openssh-client
+            chown -R coq:coq /work
+            runuser -u coq -- bash -ec "
+              export HOME=/home/coq OPAMROOT=/home/coq/.opam OPAMSWITCH=lxr OPAMROOTISOK=1
+              cd /work
+              eval \$(opam env)
+              dune build
+              EXTERNAL=1 SINK_NET=1 docker/sinks/run.sh
+            "'
 
       - name: Server logs on failure
         if: failure()
@@ -61,4 +79,6 @@ jobs:
 
       - name: Stop the servers
         if: always()
-        run: docker compose -f docker/sinks/compose.yaml down -v
+        run: |
+          docker rm -f lxr-test || true
+          docker compose -f docker/sinks/compose.yaml down -v
