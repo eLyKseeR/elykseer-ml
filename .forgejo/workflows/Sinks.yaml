@@ -36,6 +36,8 @@ jobs:
     runs-on: ubuntu-latest
     container:
       image: node:22-bookworm
+      env:
+        DOCKER_HOST: tcp://localhost:2375
     timeout-minutes: 30
     env:
       # keep the tag in sync with ARG BASE_VERSION in docker/Dockerfile
@@ -51,7 +53,6 @@ jobs:
           curl -fsSL -o /usr/local/lib/docker/cli-plugins/docker-compose \
             "https://github.com/docker/compose/releases/latest/download/docker-compose-linux-$(uname -m)"
           chmod +x /usr/local/lib/docker/cli-plugins/docker-compose
-          ls -lRt /run/
           docker version
           docker compose version
 
