@@ -22,7 +22,7 @@ let extract_s3_region host =
    and per kind of request: ezcurl does not reset the options of a client, so a
    HEAD or a range must not share one with other requests. Sinks run in parallel
    domains, and each has its own clients *)
-let client_table : (string * Ezcurl.meth * bool, Ezcurl.t) Hashtbl.t Domain.DLS.key =
+let client_table : (string * Ezcurl.meth * bool, Ezcurl.t * Curl.t) Hashtbl.t Domain.DLS.key =
   Domain.DLS.new_key (fun () -> Hashtbl.create 2)
 
 let client_for ~meth ~ranged host =
@@ -31,11 +31,15 @@ let client_for ~meth ~ranged host =
   match Hashtbl.find_opt clients (region, meth, ranged) with
   | Some c -> c
   | None ->
+    (* the handle is taken in set_opts: ezcurl versions differ in what a client is *)
+    let handle = ref None in
     let c = Ezcurl.make ~set_opts:(fun c ->
+        handle := Some c;
         Curl.set_aws_sigv4 c (Printf.sprintf "aws:amz:%s:s3" region);
         Curlio.limits c;
         (* otherwise curl waits for the body that a HEAD announces *)
         if meth = Ezcurl.HEAD then Curl.set_nobody c true) () in
+    let c = (c, Option.get !handle) in
     Hashtbl.add clients (region, meth, ranged) c; c
 
 (* the one request helper *)
@@ -45,10 +49,10 @@ let request ~protocol ~host ~port ~user ~password ~meth ?content ?range path =
                Ezcurl.Config.verbose false |> (* DEBUG: set verbose to true *)
                Ezcurl.Config.username user |>
                Ezcurl.Config.password password in
-  let client = client_for ~meth ~ranged:(range <> None) host in
+  let client, handle = client_for ~meth ~ranged:(range <> None) host in
   match Ezcurl.http ~config ~client ~headers:[] ~url ~meth ?content ?range () with
   | Ok resp ->
-    Curlio.note_latency ~upload:(meth = Ezcurl.PUT) client;
+    Curlio.note_latency ~upload:(meth = Ezcurl.PUT) handle;
     Ok resp
   | Error (code, msg) ->
     Printf.eprintf "error %d : %s\n" (Curl.int_of_curlCode code) msg;
