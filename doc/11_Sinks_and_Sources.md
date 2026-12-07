@@ -706,7 +706,7 @@ Open:
 * Entries found by discovery have no hashes, so only their size can be
   checked. A `PUT -D` with the chunks adds them. Should `lxr_audit` be able to take them from a
   chunk directory?
-* HMAC-SHA3-256: `elykseer_crypto` has HMAC only for SHA-256, SHA-1 and MD5, and does not build
-  that module. Add it there, or build it on `Sha3_256`?
+* Phase 5: HMAC-SHA3-256 is `Elykseer_crypto.Hmac.Sha3_256`; require `elykseer_crypto` >= 3.0.3, where
+  `buffer` computes it too (before, it computed HMAC-SHA-256).
 * Phase 5: do the 17 tags fit into the object metadata of the S3 providers in use?
 * Phase 6: how the remote program is reached, and how many challenges to keep per chunk.
