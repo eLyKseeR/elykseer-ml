@@ -31,7 +31,7 @@ jobs:
     # the job container is a plain image with a docker CLI installed below; the runner
     # (docker_host: automount) mounts the host socket at /var/run/docker.sock. The
     # daemon is the host's, and does not see the files of the job: no bind mounts, no
-    # published ports. The servers (compose configs are copied in) and a test
+    # published ports. The servers (their config files are copied in) and a test
     # container with a copy of the checkout share a network
     runs-on: ubuntu-latest
     container:
@@ -57,7 +57,7 @@ jobs:
           docker compose version
 
       - name: Start the servers
-        run: docker compose -f docker/sinks/compose.yaml up -d --wait --wait-timeout 120 webdav sftp imap s3
+        run: docker/sinks/up.sh
 
       - name: Build, and run the conformance tests in the base image
         run: |

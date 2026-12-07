@@ -3,6 +3,8 @@
 # (Versity S3 gateway, which checks the signatures). Throwaway credentials, ports on
 # 127.0.0.1 only. Run: docker/sinks/run.sh
 # Images are pinned by digest: update them deliberately.
+# The config files are not mounted but copied in by up.sh (so that it also works when
+# the docker daemon does not see the files of the client: CI with a mounted socket).
 name: lxr-sinks
 
 services:
@@ -10,11 +12,6 @@ services:
     image: httpd:2.4.66@sha256:89a0b59e6d7285f00fc8df952a1579c31eb035cbdccb96690051e8bb6432cbea
     command: sh -c "mkdir -p /var/lib/dav/data && chown daemon:daemon /var/lib/dav /var/lib/dav/data && exec httpd-foreground -f /usr/local/apache2/conf/lxr.conf"
     ports: ["127.0.0.1:38080:80"]
-    configs:
-      - source: httpd.conf
-        target: /usr/local/apache2/conf/lxr.conf
-      - source: htpasswd
-        target: /usr/local/apache2/conf/htpasswd
     healthcheck:
       test: ["CMD-SHELL", "bash -c 'echo > /dev/tcp/127.0.0.1/80'"]
       interval: 1s
@@ -34,9 +31,6 @@ services:
     environment:
       USER_PASSWORD: "{PLAIN}s3cr3t"
     ports: ["127.0.0.1:31143:31143"]
-    configs:
-      - source: dovecot.conf
-        target: /etc/dovecot/conf.d/lxr.conf
     healthcheck:
       test: ["CMD-SHELL", "doveadm service status 2>/dev/null | grep -q imap || exit 1"]
       interval: 1s
@@ -47,16 +41,6 @@ services:
     command: --access lxrkey --secret lxrsecret --port :7070 posix /data
     ports: ["127.0.0.1:37070:7070"]
     volumes: ["s3data:/data"]
-
-# configs, not bind mounts: they are copied in, so they also work when the docker
-# daemon does not see the files of the client (CI with a remote daemon)
-configs:
-  httpd.conf:
-    file: ./httpd.conf
-  htpasswd:
-    file: ./htpasswd
-  dovecot.conf:
-    file: ./dovecot.conf
 
 volumes:
   s3data:

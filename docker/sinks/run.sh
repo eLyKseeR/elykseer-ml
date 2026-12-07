@@ -27,7 +27,7 @@ else
   DAV_HOST=127.0.0.1 DAV_PORT=38080 SFTP_HOST=127.0.0.1 SFTP_PORT=32222 IMAP_HOST=127.0.0.1 IMAP_PORT=31143 S3_HOST=127.0.0.1 S3_PORT=37070
 fi
 
-[ "${EXTERNAL:-0}" = 1 ] || ${COMPOSE} up -d --wait --wait-timeout 120 webdav sftp imap s3 || exit 1
+[ "${EXTERNAL:-0}" = 1 ] || "${HERE}/up.sh" || exit 1
 
 # the S3 gateway has no health check: create the bucket when it answers
 for _ in $(seq 60); do

@@ -45,7 +45,7 @@ jobs:
           persist-credentials: false
 
       - name: Start the servers
-        run: docker compose -f docker/sinks/compose.yaml up -d --wait --wait-timeout 120 webdav sftp imap s3
+        run: docker/sinks/up.sh
 
       - name: Log in to pull the base image
         run: echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
