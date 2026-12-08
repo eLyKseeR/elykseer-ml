@@ -310,6 +310,38 @@ else
   echo "  skip  S3 sink (no python3)"
 fi
 
+echo "challenges (lxr_respond)"
+# s1 is checked by a program next to its directory, s2 by downloading
+sed 's|"name": "s1",|"name": "s1", "respond": ["'"${BIN}"'/lxr_respond.exe", "-r", "'"${WORK}"'/sink1"],|' sinks.json > respond.json
+rm -rf sink1 sink2 && mkdir sink1 sink2
+expect 0 "PUT makes challenges" distribute -d PUT -D db -x chunks -c respond.json 16 16
+expect 0 "audit in full" audit -c respond.json --full 1
+check "one sink by challenge" grep -q "^16 copies checked by challenge, without a download" out.log
+check "all healthy" grep -q "32 of 32 copies healthy" out.log
+rm "sink1/${K1}"
+head -c 1000 "sink2/${K2}" > "sink1/${K2}"
+printf 'damaged damaged!' | dd of="sink1/${K3}" bs=1 seek=100000 conv=notrunc 2> /dev/null
+expect 1 "challenges find damaged copies" audit -c respond.json --full 1
+check "a missing copy" grep -q "s1 ${K1}: missing" out.log
+check "a truncated copy" grep -q "s1 ${K2}: wrong-size" out.log
+check "a corrupt copy" grep -q "s1 ${K3}: corrupt" out.log
+expect 0 "and they are repaired" audit -c respond.json --full 1 --repair
+sed 's|lxr_respond.exe|no_such_program|' respond.json > silent.json
+expect 1 "audit with a responder that does not run" audit -c silent.json --full 1
+check "its copies are unreachable" grep -q "sink s1: 16 copies: 0 ok, 0 missing, 0 wrong-size, 0 corrupt, 16 unreachable" out.log
+expect 0 "discarded challenges: the sink is read" audit -c respond.json --full 1 --discard-challenges
+check "it says so" grep -q "^16 copies without a challenge left" out.log
+expect 0 "PUT makes new ones" distribute -d PUT -D db -x chunks -c respond.json 16 16
+for _ in $(seq 16); do audit -c respond.json --full 1 > out.log 2>&1; done
+check "the last one" grep -q "^16 copies checked by challenge" out.log
+expect 0 "then the sink is read again" audit -c respond.json --full 1
+check "it says so" grep -q "^16 copies without a challenge left" out.log
+badrequest() { echo '{"key":"../../etc/passwd","k":""}' | "${BIN}/lxr_respond.exe" -r sink1; }
+expect 2 "lxr_respond rejects anything but a chunk key" badrequest
+expect 2 "lxr_respond without -r is a usage error" "${BIN}/lxr_respond.exe"
+sed 's|"name": "s1",|"name": "s1", "respond": "ssh host",|' sinks.json > badrespond.json
+expect 2 "respond must be a list" audit -c badrespond.json
+
 echo "discovery (GET without a record)"
 AAID=$(aid_of a.bin)
 check "another assembly" test "${AAID}" != "${AID}"

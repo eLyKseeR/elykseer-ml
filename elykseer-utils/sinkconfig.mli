@@ -38,3 +38,7 @@ type sourcing = { may_put : bool; may_get : bool; prior_lat_us : int; prior_bw :
 
 (* by sink name, in the order of the sinks *)
 val sourcing : Yojson.Basic.t -> Distribution.sink_type list -> ((string * sourcing) list, string) result
+
+(* the optional "respond" of a sink, by sink name: the command that runs lxr_respond
+   next to its data, as an argument vector (no shell) *)
+val responders : Yojson.Basic.t -> ((string * string list) list, string) result

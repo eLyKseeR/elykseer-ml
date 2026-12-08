@@ -9,12 +9,17 @@ type aid = string
 
 type copy = { sink : string; stored : string (* UTC time *) }
 
+(* an unused challenge: its number and the HMAC the answer must have *)
+type challenge = { number : int; expected : string }
+
 type chunk = {
   cid : int;
   key : string;
   sha3 : string;              (* of the encrypted chunk; "" if unknown *)
   segments : string list;     (* of its segments of [segment_size] bytes *)
-  copies : copy list
+  copies : copy list;
+  last_challenge : int;       (* the highest number ever made; 0: none *)
+  challenges : challenge list (* the unused ones *)
 }
 
 val segment_size : int
@@ -29,6 +34,16 @@ val describe : chunkpath:string -> stored:string -> string list -> copied:(strin
    is kept. A chunk whose hashes differ from the old ones keeps its old entry,
    and its key is returned in the second list *)
 val merge : chunk list -> chunk list -> chunk list * string list
+
+(* tops the unused challenges up, for every chunk whose file in [chunkpath] has the
+   recorded hash; [now] in seconds *)
+val add_challenges : aid:aid -> chunkpath:string -> now:int -> chunk list -> chunk list
+
+(* takes one unused challenge of the chunk [key] out of the record. The record has to
+   be stored before the challenge is sent *)
+val take_challenge : string -> chunk list -> (challenge * chunk list) option
+
+val drop_challenges : chunk list -> chunk list
 
 (* the names of the sinks that hold the chunk [key] *)
 val sinks_of : string -> chunk list -> string list

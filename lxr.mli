@@ -2681,6 +2681,20 @@ module Distribution :
     (string -> string) -> (string -> string) -> (sink_type * string list)
     list -> (sink_type, string) final list * measurement list
 
+  val chunk_challenge_key : string -> string -> string -> string
+
+  val challenges_kept : n
+
+  val new_challenges : n -> n -> n -> n list
+
+  val make_challenges :
+    string -> string -> string -> string -> string list -> (string * string)
+    list
+
+  val respond : sink_type -> string -> string -> n lookup * string
+
+  val challenge_verdict : n lookup -> string -> string -> probe_result
+
   type candidate = { c_id : n; c_hashed : bool; c_damaged : bool;
                      c_sampled : n; c_full : n; c_lot : n }
 

@@ -89,6 +89,10 @@ Locate Distribution.probe_tagged_healthy.
 Print Assumptions Distribution.probe_tagged_healthy.
 Locate Distribution.put_tagged_ok.
 Print Assumptions Distribution.put_tagged_ok.
+Locate Distribution.new_challenges_fresh.
+Print Assumptions Distribution.new_challenges_fresh.
+Locate Distribution.challenge_healthy.
+Print Assumptions Distribution.challenge_healthy.
 Locate Distribution.backup_other.
 Print Assumptions Distribution.backup_other.
 Locate Distribution.p95_measured.

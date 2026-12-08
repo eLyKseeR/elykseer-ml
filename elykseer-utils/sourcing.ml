@@ -9,6 +9,7 @@ type t = {
   costs : (string * Sinkconfig.cost) list;
   currency : string;
   time_value : int;
+  responders : (string * string list) list;
   metrics : string;
   table : (string, Relmetrics.transfer) Hashtbl.t;
   mutable changed : string list
@@ -37,11 +38,11 @@ let load ~insecure conf ~configpath ~metrics direction =
   match Sinkconfig.load ~insecure conf configpath with
   | Error msg -> Lwt.return (Error msg)
   | Ok (j, sinks) ->
-    match Sinkconfig.sourcing j sinks, Sinkconfig.costs j, Sinkconfig.time_value j with
-    | Error msg, _, _ | _, Error msg, _ | _, _, Error msg -> Lwt.return (Error msg)
-    | Ok settings, Ok costs, Ok time_value ->
+    match Sinkconfig.sourcing j sinks, Sinkconfig.costs j, Sinkconfig.time_value j, Sinkconfig.responders j with
+    | Error msg, _, _, _ | _, Error msg, _, _ | _, _, Error msg, _ | _, _, _, Error msg -> Lwt.return (Error msg)
+    | Ok settings, Ok costs, Ok time_value, Ok responders ->
       let t = { conf; direction; sinks; settings; costs; currency = Sinkconfig.currency j;
-                time_value; metrics; table = Hashtbl.create 8; changed = [] } in
+                time_value; responders; metrics; table = Hashtbl.create 8; changed = [] } in
       let%lwt () = read_measurements t in
       Lwt.return (Ok t)
 
@@ -105,22 +106,24 @@ let find_record conf aid =
   Lwt.return r
 
 (* merges the copies into the record; returns the keys of the chunks that differ from it *)
-let save_record conf aid fresh =
+let save_record ~challenges conf aid fresh =
   let%lwt db = Relchunks.new_map conf in
   let%lwt r = match%lwt Relchunks.find aid db with
     | Error msg -> Lwt.return (Error msg)
     | Ok old ->
       let chunks, conflicts = Relchunks.merge (Option.value old ~default:[]) fresh in
+      let chunks = if not challenges then chunks else
+          Relchunks.add_challenges ~aid ~chunkpath:conf.Configuration.path_chunks ~now:(now ()) chunks in
       Lwt.map (Result.map (fun _ -> conflicts)) (Relchunks.add aid chunks db) in
   let%lwt () = Relchunks.close_map db in
   Lwt.return r
 
-let record_copies ?(hashes = true) conf aid keys copied =
+let record_copies ?(hashes = true) ?(challenges = false) conf aid keys copied =
   if copied = [] then Lwt.return true else
     let fresh = Relchunks.describe ~chunkpath:conf.path_chunks ~stored:(Relchunks.utc_now ()) keys ~copied in
     let fresh = if hashes then fresh else
         List.map (fun (c : Relchunks.chunk) -> { c with sha3 = ""; segments = [] }) fresh in
-    match%lwt save_record conf aid fresh with
+    match%lwt save_record ~challenges conf aid fresh with
     | Error msg -> Printf.eprintf "%s\n" msg; Lwt.return false
     | Ok conflicts ->
       List.iter (Printf.eprintf "%s: differs from the recorded chunk, its new copies are not recorded\n") conflicts;

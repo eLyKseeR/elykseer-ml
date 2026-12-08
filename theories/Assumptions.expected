@@ -385,6 +385,10 @@
   Axioms: sftp_head
   Axioms: sftp_put
   Axioms: write_file
+== LXR.Distribution.Distribution.new_challenges_fresh
+  (closed under the global context)
+== LXR.Distribution.Distribution.challenge_healthy
+  (closed under the global context)
 == LXR.Distribution.Distribution.backup_other
   (closed under the global context)
 == LXR.Distribution.Distribution.p95_measured

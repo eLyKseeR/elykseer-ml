@@ -2,7 +2,7 @@
 
 # Sinks and sources — plan
 
-Status: **phases 1 to 5 (§12) are implemented**, the rest is a proposal. This document plans (1) a record of which sink holds which chunk, (2) checking
+Status: **phases 1 to 6 (§12) are implemented**. This document plans (1) a record of which sink holds which chunk, (2) checking
 that the sinks still hold what they should, and (3) **sourcing** chunks from several places, with
 access latency, transfer speed and cost, so that faster and cheaper sources get priority. It also
 lists further sinks (WebDAV, SFTP, rclone, IMAP; SMB and NFS through a mount).
@@ -542,27 +542,47 @@ tag   = HMAC-SHA3-256(K_tag, offset ‖ length ‖ bytes)       offset, length: 
 Theorems: `probe_tagged_healthy`, `put_tagged_ok`, `get_verified_ok` and `get_chunks_verified`
 (`passed`: the recorded hash, else the tags if the sink has any).
 
-### 7.4 Remote challenges (phase 6, proposed)
+### 7.4 Remote challenges (phase 6)
 
-A program running close to the data (own host, cloud function; a plain S3 bucket or file share
-cannot) computes an HMAC with a key sent to it, and the answer is compared locally: a check without
-downloading the chunk.
+`lxr_respond`, a program running close to the data (own host; a plain S3 bucket or mailbox
+cannot), computes an HMAC with a key sent to it, and the answer is compared locally: a check
+without downloading the chunk.
 
 ```
-K_i      = HMAC-SHA3-256(aid, "lxr challenge v1" ‖ chunk_key ‖ i)
-expected = HMAC-SHA3-256(K_i, offset ‖ length ‖ bytes)
+K_i      = HMAC-SHA3-256(aid, "lxr challenge v1" ‖ chunk_key ‖ i)     i in decimal
+expected = HMAC-SHA3-256(K_i, offset ‖ length ‖ bytes)                the whole chunk: 0, 262144
 ```
 
+```
+lxr_respond -r <directory>
+in:  {"key":"ab/cd/<cident>.lxr","k":"<K_i>"}
+out: {"key":"ab/cd/<cident>.lxr","size":262144,"mac":"<HMAC>"}      or "missing": true, or "code": n
+```
+
+* It reads a directory laid out like an FS sink (`<directory>/<key>`): the storage of an FS, SFTP or
+  WebDAV sink. It only accepts chunk keys, stores nothing and holds no key.
+* The sink says how to run it, as `"respond"`: an argument vector, no shell (§9). `lxr_audit` starts
+  one per sink, all in parallel with the probes, and sends the requests on stdin.
 * With a fixed key the answers could be computed once and replayed after the data is gone; hence a
   key per challenge. Another label than for the tags: whoever gets `K_i` cannot forge a tag.
-* The expected answers (random segment or whole chunk) are computed when the chunk is local and
-  kept with `i`, 32 bytes each. New ones need the local chunk or one full download.
+* The expected answers are kept in `relchunks` with `i`, per chunk. `PUT -D` makes them when a
+  sink has `respond`, from a local chunk that has the recorded hash, and tops them up to 16 unused
+  ones. New ones need the local chunk: after a `GET`, run `PUT -D` again.
 * `i = max(last i + 1, unix seconds)`, so new challenges do not repeat earlier numbers, even after
   an old copy of the database was restored.
-* A challenge is committed as used **before** its key is sent. After restoring an old copy, the
-  unused challenges are discarded and new ones made. One machine does the remote checks.
-* With the chunk at hand neither counter nor expected answers are needed: a random 32 byte key.
-* What an answer shows: the program could get the bytes at that moment, not where from.
+* `lxr_audit` uses a challenge where it would read data (`range`, `full`, §7.2) of a copy on such a
+  sink; each one reads the whole chunk and counts as a full check. Copies only asked for their size
+  are asked at the sink as before. Without a challenge left, the data is read from the sink, and the
+  report says so.
+* A challenge is committed as used **before** its key is sent. So `lxr_audit` writes to the meta data
+  database: not while `lxr_backup` writes to it.
+* After restoring an old copy of the database, run `lxr_audit --discard-challenges` and make new
+  ones. Nothing detects this by itself. One machine does the remote checks.
+* What an answer shows: the program could get the bytes at that moment, not where from. A sink that
+  does not answer is `unreachable`.
+
+Theorems: `new_challenges_fresh` (a new number is after the last one and not before the clock),
+`challenge_healthy` (`ok` only for the right size and the expected HMAC).
 
 ---
 
@@ -583,6 +603,8 @@ Changes to `theories/Distribution.v`:
   gets the hedges of the round.
 * Done in phase 5: tags (`chunk_tag_key`, `put_tagged`, `get_tags`, `probe_tagged`), `put_side` and
   `get_side` in `SINK` (new axioms `hmac_sha3_256`, `buffer_mac`, `write_file`, `read_file`).
+* Done in phase 6: `chunk_challenge_key`, `new_challenges`, `make_challenges`, `respond`,
+  `challenge_verdict` (no new axioms).
 * Update `Assumptions.expected`. After extraction, check that `lxr.ml` still contains the new I/O
   calls: extraction can drop a call whose result is not used,
   and a `let` bound call runs where it is bound, not where it is used.
@@ -627,6 +649,10 @@ Changes to `theories/Distribution.v`:
   an update of the manifest.
 * `roles` lets a sink be source-only (e.g. a read-only mirror: give it the weight 0 for `PUT`) or
   sink-only (never fetched from; discovery and audits still ask it).
+* `respond` (optional, any type): the command that runs `lxr_respond` next to the data of the sink
+  (§7.4), e.g. `["ssh", "-o", "ConnectTimeout=30", "lxr@box.example.com", "lxr_respond", "-r", "/srv/lxr"]`.
+  It is run as it is: whoever can change the configuration file can run programs. A command that hangs
+  holds the audit.
 * An unknown `type` gets an error that names the known kinds.
 * For the other sinks, `Sinkcheck.resolve_secret` applies to every credential field (`<field>-env`)
   and `check_protocol` is per scheme (`https`, `sftp`, `imaps`; plain variants only for local hosts
@@ -659,7 +685,8 @@ Changes to `theories/Distribution.v`:
   manifest. Note that `-d` is already the direction here, so the database gets another letter than in
   the other tools.
 * **`lxr_restore`** — `--sources sinks.json`, `-m <metrics>`, `--insecure` (§6.4).
-* **`lxr_audit`** — also `--repair` (§7.2).
+* **`lxr_audit`** — also `--repair` (§7.2) and `--discard-challenges` (§7.4).
+* **`lxr_respond`** — `-r <directory>`, answers challenges next to the data (§7.4).
 * **`lxr_distribute`**, **`lxr_audit`**, **`lxr_chunks`** — `-a -` reads the assembly id from stdin.
 * **`lxr_audit`** and **`lxr_probe`** — §7. Exit codes and the audit as a regular task:
   [09_Operations](09_Operations.md).
@@ -694,6 +721,8 @@ Changes to `theories/Distribution.v`:
     which checks signatures; rclone through the gateway) from `docker/sinks/compose.yaml`; the CI job
     `Sinks` (`.github/workflows/sinks.yaml`, mirrored in `.forgejo`). It found that the signing region of
     S3 requests was taken from the host name (fixed).
+* **Challenges** (`test/test_cli.sh`, `test/testUtils.ml`): one sink with a local `lxr_respond`;
+  lost and damaged copies are found and repaired, challenges run out, are discarded and made anew.
 * **Hedging** (`test/test_cli.sh`): a sink that turns slow after it was measured; the GET does not wait
   for it and says which transfers were given up. `race` in `test/testUtils.ml`.
 
@@ -708,7 +737,7 @@ Changes to `theories/Distribution.v`:
 | **3 sourcing** (done) | transfer measurements, cost in the score, selection in Coq, `lxr_restore --sources`, parallel transfers | faster and cheaper sources measurably preferred |
 | **4 more** (done) | WebDAV, SFTP, rclone, IMAP (SMB and NFS: not done, use a mount); `lxr_audit --repair`; p95 and hedging; sourcing inside `Assembly.recall` | each sink passes the conformance tests |
 | **5 tags** (done) | HMAC-SHA3-256, tags next to the chunks (§7.3) | a damaged copy is found without a record |
-| **6 challenges** | remote program, expected answers in `relchunks` (§7.4) | a copy is checked without downloading it |
+| **6 challenges** (done) | remote program `lxr_respond`, expected answers in `relchunks` (§7.4) | a copy is checked without downloading it |
 
 ---
 
@@ -726,6 +755,7 @@ Changes to `theories/Distribution.v`:
 | costs | per sink in `sinks.json`, part of the score of a source (§6.3, §9) |
 | checking the sinks | `lxr_audit`, which uses `lxr_probe` (§7) |
 | authenticated checks | HMAC-SHA3-256 with keys derived from the `aid`, per chunk (§7.3, §7.4) |
+| remote challenges | `lxr_respond` run by the command `respond` of a sink (ssh); 16 unused challenges of the whole chunk per chunk (§7.4) |
 | showing the `aid` | the first 8 characters in logs and reports; `-a -` for stdin |
 | where the logic lives | in Coq, as today (§2) |
 
@@ -739,4 +769,6 @@ Open:
   chunk directory, or repair by the tags?
 * HMAC-SHA3-256 is `Elykseer_crypto.Hmac.Sha3_256.string`; its `buffer` variant computes HMAC-SHA-256
   before `elykseer_crypto` 3.0.3 and is not used.
-* Phase 6: how the remote program is reached, and how many challenges to keep per chunk.
+* Challenges: with the chunk at hand (after a repair) a random key would do, without counter and
+  expected answers; not implemented. Is a program for storage without a file system (cloud function)
+  worth it?

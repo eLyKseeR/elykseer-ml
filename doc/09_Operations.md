@@ -93,6 +93,7 @@ lxr_audit -d "$DB" -m /var/lib/lxr/metrics -c sinks.json -i $MYID --repair
 - a copy listed as `missing`, `wrong-size` or `corrupt`: run again with `--repair`. A healthy copy is fetched, checked against the recorded hash, and written to the sink; a `corrupt` or `wrong-size` object is removed before. Nothing is changed without a good chunk in hand, and healthy or unreachable copies are never touched. Chunks without a recorded hash, sinks without the role `put` and chunks without a healthy copy are listed as not repaired. In an IMAP mailbox only the messages of that chunk are removed, never others that are marked as deleted
 - `AT RISK` means a chunk has no healthy copy left: the files of that assembly cannot be restored from the sinks
 - copies recorded without hashes (found by `GET` without a record) are checked against their tags; those without tags only for their size, and the report counts them. A `PUT -D` with the chunks adds hashes and tags
+- a sink on an own host can be checked without downloading: install `lxr_respond` there and name the command as `"respond"` of the sink ([11 §7.4](11_Sinks_and_Sources.md#74-remote-challenges-phase-6)). The audit then writes to the meta data database, so not while a backup runs. When it reports copies without a challenge left, run `PUT -D` with the chunks again. After restoring an old copy of the database: `lxr_audit --discard-challenges`
 
 ## Exit codes
 
@@ -103,6 +104,7 @@ lxr_audit -d "$DB" -m /var/lib/lxr/metrics -c sinks.json -i $MYID --repair
 | `lxr_distribute` | `PUT`: every planned copy is there; `GET`: every chunk is here | a chunk could not be copied (`GET`: from no sink), no configured sink holds it, the measurements (`-m`) could not be written, or the record (`-D`) is damaged, could not be written, or is missing and no sink has a chunk | usage error, invalid sink configuration, `-n` missing without `-D`, `-D` without database or without a key for the assembly |
 | `lxr_audit` | every recorded copy is healthy | a copy is missing, damaged or unreachable, nothing is recorded, or a record or the results cannot be read or written | usage error, invalid sink configuration, no database |
 | `lxr_probe` | all probes `ok` | another result | usage error, invalid sink configuration or request |
+| `lxr_respond` | every challenge answered, also with `missing` | – | usage error or invalid request |
 
 ## Failure modes
 

@@ -91,3 +91,36 @@ let response_of_line line =
         { rsink = str "sink"; rkey = str "key"; result; lat_us = int "lat_us"; us = int "us"; bytes = int "bytes" })
       (result_of_name ?code (str "result"))
   with Yojson.Json_error _ | Type_error _ -> None
+
+let challenge_to_line ~key ~k =
+  Yojson.Basic.to_string (`Assoc [ "key", `String key; "k", `String k ])
+
+let challenge_of_line line =
+  let open Yojson.Basic.Util in
+  try
+    let j = Yojson.Basic.from_string line in
+    let key = member "key" j |> to_string and k = member "k" j |> to_string in
+    if not (valid_key key) then Error (Printf.sprintf "not a chunk key: '%s'" key)
+    (* an empty key would ask for the plain SHA3 *)
+    else if not (is_hex64 k) then Error "not a challenge key"
+    else Ok (key, k)
+  with Yojson.Json_error msg | Type_error (msg, _) -> Error msg
+
+let answer_to_line key (size, mac) =
+  let said = match size with
+    | Distribution.Found n -> [ "size", `Int (Conversion.n2i n); "mac", `String mac ]
+    | Distribution.Missing -> [ "missing", `Bool true ]
+    | Distribution.Unreachable c -> [ "code", `Int (Conversion.z2i c) ] in
+  Yojson.Basic.to_string (`Assoc (("key", `String key) :: said))
+
+let answer_of_line line =
+  let open Yojson.Basic.Util in
+  try
+    let j = Yojson.Basic.from_string line in
+    let key = member "key" j |> to_string in
+    match member "size" j, member "missing" j, member "code" j with
+    | `Int n, _, _ when n >= 0 -> Some (key, (Distribution.Found (Conversion.i2n n), member "mac" j |> to_string))
+    | `Null, `Bool true, _ -> Some (key, (Distribution.Missing, ""))
+    | `Null, `Null, `Int c -> Some (key, (Distribution.Unreachable (Conversion.i2z c), ""))
+    | _ -> None
+  with Yojson.Json_error _ | Type_error _ -> None

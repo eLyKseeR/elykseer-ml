@@ -12,6 +12,7 @@ type t = {
   costs : (string * Sinkconfig.cost) list;            (* by sink name *)
   currency : string;
   time_value : int;
+  responders : (string * string list) list;           (* by sink name *)
   metrics : string;                                   (* repository of the measurements; "": none *)
   table : (string, Relmetrics.transfer) Hashtbl.t;
   mutable changed : string list                       (* sinks with new measurements *)
@@ -34,8 +35,8 @@ val find_record : Configuration.configuration -> Relchunks.aid -> (Relchunks.chu
 
 (* merges the copies, pairs of (sink name, key), into the record, with the hashes of
    the local chunks unless [hashes] is false; false if they are not all in it now (the
-   reason is on stderr) *)
-val record_copies : ?hashes:bool -> Configuration.configuration -> Relchunks.aid -> string list -> (string * string) list -> bool Lwt.t
+   reason is on stderr). With [challenges], new ones are made from the local chunks *)
+val record_copies : ?hashes:bool -> ?challenges:bool -> Configuration.configuration -> Relchunks.aid -> string list -> (string * string) list -> bool Lwt.t
 
 type found = {
   held : (string * string list) list;     (* the holders of every chunk *)

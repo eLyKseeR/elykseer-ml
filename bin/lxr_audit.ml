@@ -2,7 +2,8 @@
    relchunks) says: it selects what to check (Coq code, theories/Distribution.v),
    starts one lxr_probe per sink, keeps the results in a repository of their own
    (relation relmetrics) and reports. With --repair, lost and damaged copies are
-   written again from a healthy one *)
+   written again from a healthy one. On a sink with a "respond" command, data is
+   checked by a challenge to lxr_respond next to it instead of a download *)
 
 open Elykseer__Lxr
 open Elykseer__Lxr.Configuration
@@ -23,6 +24,7 @@ let arg_sample = ref 0.1
 let arg_full = ref 0.01
 let arg_insecure = ref false
 let arg_repair = ref false
+let arg_discard = ref false
 
 let argspec =
   [
@@ -35,10 +37,11 @@ let argspec =
     ("--sample", Arg.Set_float arg_sample, "sets the fraction of the copies of which one 16 KiB segment is checked (default 0.1)");
     ("--full", Arg.Set_float arg_full, "sets the fraction of the copies that are checked in full (default 0.01)");
     ("--repair", Arg.Set arg_repair, "writes lost and damaged copies again, from a healthy copy that has the recorded hash; a damaged object is removed first");
+    ("--discard-challenges", Arg.Set arg_discard, "drops the unused challenges; needed after an old copy of the database was restored");
     ("--insecure", Arg.Set arg_insecure, "allows http to non-local hosts and a sink configuration with inline secrets that is readable by group or others");
   ]
 
-let usage_msg = "lxr_audit -d dbpath -m metricspath -c sinks.json [-i myid] [-a aid] [--sample P] [--full P] [--repair] [-v] [--insecure]"
+let usage_msg = "lxr_audit -d dbpath -m metricspath -c sinks.json [-i myid] [-a aid] [--sample P] [--full P] [--repair] [--discard-challenges] [-v] [--insecure]"
 
 let anon_args_fun a = raise (Arg.Bad (Printf.sprintf "unexpected argument: '%s'" a))
 
@@ -126,24 +129,24 @@ let rec wait_for pid =
   try snd (Unix.waitpid [] pid)
   with Unix.Unix_error (Unix.EINTR, _, _) -> wait_for pid
 
-(* starts a probe with the requests on its stdin; files instead of pipes, so that
-   neither side can block the other. The result waits for it and reads its lines *)
-let start_probe requests =
+(* starts a program with the lines on its stdin; files instead of pipes, so that
+   neither side can block the other. The result waits for it and reads its lines.
+   shortcut: no timeout of its own, a "respond" command that hangs holds the audit;
+   ssh has ConnectTimeout and ServerAliveInterval *)
+let start argv lines =
   let input = Filename.temp_file "lxr_audit" ".req" and output = Filename.temp_file "lxr_audit" ".res" in
   let cleanup () = List.iter (fun f -> try Sys.remove f with Sys_error _ -> ()) [input; output] in
   Out_channel.with_open_text input (fun oc ->
-      List.iter (fun r -> output_string oc (Probeio.request_to_line r ^ "\n")) requests);
-  let prog = probe_program () in
-  let argv = [ prog; "-c"; !arg_configpath ] @ (if !arg_insecure then ["--insecure"] else []) in
+      List.iter (fun l -> output_string oc (l ^ "\n")) lines);
   let fdin = Unix.openfile input [Unix.O_RDONLY; Unix.O_CLOEXEC] 0
   and fdout = Unix.openfile output [Unix.O_WRONLY; Unix.O_CLOEXEC] 0 in
   let pid =
-    try Ok (Unix.create_process prog (Array.of_list argv) fdin fdout Unix.stderr)
+    try Ok (Unix.create_process (List.hd argv) (Array.of_list argv) fdin fdout Unix.stderr)
     with Unix.Unix_error (e, _, _) -> Error (Unix.error_message e) in
   Unix.close fdin; Unix.close fdout;
-  fun sink ->
+  fun what ->
     Fun.protect ~finally:cleanup (fun () ->
-        let failed msg = Printf.eprintf "lxr_probe for sink '%s' failed: %s\n" sink msg in
+        let failed msg = Printf.eprintf "%s failed: %s\n" what msg in
         match pid with
         | Error msg -> failed msg; []
         | Ok pid ->
@@ -152,27 +155,69 @@ let start_probe requests =
             | Unix.WEXITED n -> failed (Printf.sprintf "exit code %d" n)
             | Unix.WSIGNALED n | Unix.WSTOPPED n -> failed (Printf.sprintf "signal %d" n)
           end;
-          In_channel.with_open_text output In_channel.input_lines |> List.filter_map Probeio.response_of_line)
+          In_channel.with_open_text output In_channel.input_lines)
 
-(* one probe per sink, all at the same time; the answers by (sink, key) *)
-let probe_all sinks requests =
-  let running = List.filter_map (fun sink ->
-      match List.filter (fun (r : Probeio.request) -> r.sink = sink) requests with
+(* one program per sink that has something to do, all at the same time; the result
+   waits for them and gives the answers by (sink, key) *)
+let per_sink program argv_of jobs parse =
+  let running = List.filter_map (fun (sink, argv) ->
+      match List.filter_map (fun (s, line) -> if s = sink then Some line else None) jobs with
       | [] -> None
-      | rs -> Some (sink, start_probe rs))
-      sinks in
-  let answers = Hashtbl.create (List.length requests) in
-  List.iter (fun (sink, wait) ->
-      List.iter (fun (r : Probeio.response) ->
-          if r.rsink = sink then Hashtbl.replace answers (sink, r.rkey) r)
-        (wait sink))
-    running;
-  answers
+      | lines -> Some (sink, start argv lines))
+      argv_of in
+  fun () ->
+    let answers = Hashtbl.create (List.length jobs) in
+    List.iter (fun (sink, wait) ->
+        List.iter (fun line ->
+            match parse line with
+            | Some (s, key, answer) when Option.value s ~default:sink = sink -> Hashtbl.replace answers (sink, key) answer
+            | _ -> ())
+          (wait (Printf.sprintf "%s for sink '%s'" program sink)))
+      running;
+    answers
+
+let probe_all sinks requests =
+  let argv = [ probe_program (); "-c"; !arg_configpath ] @ (if !arg_insecure then ["--insecure"] else []) in
+  per_sink "lxr_probe" (List.map (fun s -> (s, argv)) sinks)
+    (List.map (fun (r : Probeio.request) -> (r.sink, Probeio.request_to_line r)) requests)
+    (fun line -> Option.map (fun (r : Probeio.response) -> (Some r.rsink, r.rkey, r)) (Probeio.response_of_line line))
+
+(* challenges: pairs of (copy, challenge) *)
+let challenge_all responders challenges =
+  per_sink "the respond command" responders
+    (List.map (fun ((c : copy), (ch : Relchunks.challenge)) ->
+         let k = Distribution.chunk_challenge_key c.aid c.chunk.key (string_of_int ch.number) in
+         (c.sink, Probeio.challenge_to_line ~key:c.chunk.key ~k)) challenges)
+    (fun line -> Option.map (fun (key, answer) -> (None, key, answer)) (Probeio.answer_of_line line))
+
+(* takes a challenge out of the record for every copy of [wanted] (index, copy) that
+   has one left, and stores the records before any of them is sent; false if a record
+   could not be stored: its challenges are not used *)
+let take_challenges conf aids wanted =
+  let%lwt db = Relchunks.new_map conf in
+  let%lwt taken = Lwt_list.map_s (fun aid ->
+      match%lwt Relchunks.find aid db with
+      | Error _ | Ok None -> Lwt.return (Ok [])        (* reported by read_records *)
+      | Ok (Some old) ->
+        let start = if !arg_discard then Relchunks.drop_challenges old else old in
+        let chunks, taken = List.fold_left (fun (chunks, taken) (i, (c : copy)) ->
+            match if c.aid = aid then Relchunks.take_challenge c.chunk.key chunks else None with
+            | None -> (chunks, taken)
+            | Some (ch, chunks) -> (chunks, (i, ch) :: taken))
+            (start, []) wanted in
+        if chunks = old then Lwt.return (Ok taken) else
+          match%lwt Relchunks.add aid chunks db with
+          | Ok _ -> Lwt.return (Ok taken)
+          | Error msg -> Printf.eprintf "%s\n" msg; Lwt.return (Error ()))
+      aids in
+  let%lwt () = Relchunks.close_map db in
+  Lwt.return (List.concat_map (Result.value ~default:[]) taken, List.for_all Result.is_ok taken)
 
 (* a copy with what was asked and answered *)
 type checked = {
   copy : copy;
   mode : Distribution.probe_mode option;  (* None: the sink is not configured *)
+  challenged : bool;                      (* asked lxr_respond, not the sink *)
   response : Probeio.response option;
   result : Distribution.probe_result
 }
@@ -199,7 +244,8 @@ let to_check now (c : checked) =
     (* [sampled] and [full_checked] also move on without tags, so that such copies do
        not stay first in line *)
     Some { Relmetrics.key = c.copy.chunk.key; sink = c.copy.sink;
-           result = Probeio.result_name remembered; mode = Probeio.mode_name read; checked = now;
+           result = Probeio.result_name remembered;
+           mode = if c.challenged then "challenge" else Probeio.mode_name read; checked = now;
            sampled = if mode = Distribution.ProbeExists then before (fun m -> m.sampled) else now;
            full_checked = if full then now else before (fun m -> m.full_checked);
            verified_full = if full && Distribution.is_healthy c.result && not (untagged c) then now else before (fun m -> m.verified_full) }
@@ -262,7 +308,8 @@ let repair conf checked =
           if not (List.memq c possible) then c
           else if repaired c then begin
             Printf.printf "%s, repaired\n" (describe c);
-            { c with mode = Some (Distribution.ProbeFull c.copy.chunk.sha3); result = Distribution.Healthy }
+            { c with mode = Some (Distribution.ProbeFull c.copy.chunk.sha3); challenged = false;
+                     result = Distribution.Healthy }
           end else begin
             Printf.printf "%s, not repaired: %s\n" (describe c)
               (if here c then "writing it again failed" else "no healthy copy could be fetched");
@@ -333,6 +380,9 @@ let main () = Arg.parse argspec anon_args_fun usage_msg;
   let costs = match Sinkconfig.costs jconf with
     | Ok c -> c
     | Error msg -> failure 2 msg in
+  let responders = match Sinkconfig.responders jconf with
+    | Ok r -> r
+    | Error msg -> failure 2 msg in
   let names = List.map Distribution.sink_name sinks in
   let records, readable = Lwt_main.run (read_records conf mconf) in
   if records = [] then
@@ -349,18 +399,40 @@ let main () = Arg.parse argspec anon_args_fun usage_msg;
       let i = Conversion.n2i cand.c_id in
       Hashtbl.replace modes i (mode_of copies.(i) cand depth))
     (Distribution.select full_ppm sample_ppm candidates);
+  (* where data is to be read next to a responder, a challenge does it *)
+  let wanted = Hashtbl.fold (fun i mode acc ->
+      let c = copies.(i) in
+      if mode <> Distribution.ProbeExists && has_hashes c && List.mem_assoc c.sink responders
+      then (i, c) :: acc else acc) modes [] in
+  let taken, stored =
+    if wanted = [] && not !arg_discard then ([], true)
+    else Lwt_main.run (take_challenges conf (List.map (fun (aid, _, _) -> aid) records) wanted) in
+  let asked = Hashtbl.create 64 in
+  List.iter (fun (i, ch) ->
+      Hashtbl.replace asked i ch;
+      Hashtbl.replace modes i (Distribution.ProbeFull copies.(i).chunk.sha3)) taken;
   let requests = Hashtbl.fold (fun i mode acc ->
-      { Probeio.sink = copies.(i).sink; key = copies.(i).chunk.key; mode;
-        tagkey = tagkey_of copies.(i) mode } :: acc) modes [] in
-  let answers = probe_all names requests in
+      if Hashtbl.mem asked i then acc else
+        { Probeio.sink = copies.(i).sink; key = copies.(i).chunk.key; mode;
+          tagkey = tagkey_of copies.(i) mode } :: acc) modes [] in
+  let probing = probe_all names requests
+  and challenging = challenge_all responders (List.map (fun (i, ch) -> (copies.(i), ch)) taken) in
+  let answers = probing () and replies = challenging () in
   let checked = List.mapi (fun i copy ->
       let mode = Hashtbl.find_opt modes i in
-      let response = Hashtbl.find_opt answers (copy.sink, copy.chunk.key) in
+      let at = (copy.sink, copy.chunk.key) in
       (* a request without a result line counts as unreachable *)
-      let result = match response with
-        | Some r -> r.result
-        | None -> Distribution.NoAnswer Distribution.no_result in
-      { copy; mode; response; result })
+      let silent = Distribution.NoAnswer Distribution.no_result in
+      match Hashtbl.find_opt asked i with
+      | Some (ch : Relchunks.challenge) ->
+        let result = match Hashtbl.find_opt replies at with
+          | Some (size, mac) -> Distribution.challenge_verdict size mac ch.expected
+          | None -> silent in
+        { copy; mode; challenged = true; response = None; result }
+      | None ->
+        let response = Hashtbl.find_opt answers at in
+        let result = match response with Some r -> r.result | None -> silent in
+        { copy; mode; challenged = false; response; result })
       (Array.to_list copies) in
   let checked, measured = if !arg_repair then repair conf checked else (checked, true) in
   let now = Relchunks.utc_now () in
@@ -376,9 +448,16 @@ let main () = Arg.parse argspec anon_args_fun usage_msg;
   if bare > 0 then
     Printf.printf "%d cop%s without a recorded hash and without tags: only the size was checked\n"
       bare (if bare = 1 then "y" else "ies");
+  let plural n = if n = 1 then "y" else "ies" in
+  let n = List.length taken in
+  if n > 0 then Printf.printf "%d cop%s checked by challenge, without a download\n" n (plural n);
+  let n = List.length wanted - n in
+  if n > 0 then
+    Printf.printf "%d cop%s without a challenge left, read from the sink: lxr_distribute -d PUT -D adds new ones\n"
+      n (plural n);
   List.iter (report_sink checked) (List.sort_uniq compare (List.map (fun c -> c.copy.sink) checked));
   let safe = List.map (report_assembly checked) records |> List.for_all Fun.id in
   report_costs costs (Sinkconfig.currency jconf) checked;
-  if measured && saved && readable && safe && List.for_all (fun c -> Distribution.is_healthy c.result) checked then 0 else 1
+  if stored && measured && saved && readable && safe && List.for_all (fun c -> Distribution.is_healthy c.result) checked then 0 else 1
 
 let () = exit (main ())

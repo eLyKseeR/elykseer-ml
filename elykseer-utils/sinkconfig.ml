@@ -337,3 +337,18 @@ let sourcing j sinks =
         | Ok l, Ok s -> Ok ((name, s) :: l))
       sinks (Ok [])
   with Type_error (msg, _) -> Error ("invalid sink configuration: " ^ msg)
+
+let responders j =
+  let open Yojson.Basic.Util in
+  try
+    let entries = match member "sinks" j with `Null -> [] | l -> to_list l in
+    List.fold_right (fun e acc ->
+        match acc, member "respond" e with
+        | Error _, _ | _, `Null -> acc
+        | Ok l, v ->
+          let name = member "name" e |> to_string in
+          match v with
+          | `List (`String p :: _ as args) when p <> "" -> Ok ((name, List.map to_string args) :: l)
+          | _ -> Error (Printf.sprintf "sink '%s': respond must be a command: a list of strings" name))
+      entries (Ok [])
+  with Type_error (msg, _) -> Error ("invalid respond in the sink configuration: " ^ msg)

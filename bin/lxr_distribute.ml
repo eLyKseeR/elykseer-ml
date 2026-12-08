@@ -129,7 +129,8 @@ let put (src : Sourcing.t) conf keys plan =
   let kept = saved src in
   let copied = List.filter_map (fun (f : _ Distribution.final) ->
       if Distribution.is_ok f.f_result then Some (Distribution.sink_name f.f_sink, f.f_key) else None) results in
-  let recorded = !arg_dbpath = "" || Lwt_main.run (Sourcing.record_copies conf !arg_aid keys copied) in
+  let recorded = !arg_dbpath = "" || Lwt_main.run
+      (Sourcing.record_copies ~challenges:(src.responders <> []) conf !arg_aid keys copied) in
   (* every planned copy is wanted *)
   if not (Distribution.distribution_ok results) then incomplete results
   else if recorded && kept then 0 else 1

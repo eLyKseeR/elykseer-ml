@@ -245,6 +245,12 @@ lxr_audit -d ${ELYKSEER_db} -m ${PWD}/metrics -c sinks-fs.json -i $MYID -a $AID
 lxr_audit -d ${ELYKSEER_db} -m ${PWD}/metrics -c sinks-fs.json -i $MYID --full 1
 ```
 
+A sink whose storage is on a host of its own can be checked without a download. Give it the command that runs `lxr_respond` there; the next `PUT -D` makes the challenges:
+
+```json
+"respond": ["ssh", "lxr@box.example.com", "lxr_respond", "-r", "/srv/lxr"]
+```
+
 Without `-a` all recorded assemblies are checked. `--repair` writes lost and damaged copies again from a healthy copy, which has to have its hash in the record. It exits with code 1 if a copy is missing, damaged or unreachable (after the repair, if asked for). `lxr_audit` starts `lxr_probe`, which reads requests as JSON lines and can also be used on its own:
 
 ```sh

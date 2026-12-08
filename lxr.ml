@@ -5901,6 +5901,55 @@ module Distribution =
   let run tagkey expected p =
     run_all (put_tagged tagkey expected) no_hedge p
 
+  (** val chunk_challenge_key : string -> string -> string -> string **)
+
+  let chunk_challenge_key aid0 k i =
+    hmac_sha3_256 aid0 ((^) "lxr challenge v1" ((^) k i))
+
+  (** val challenges_kept : n **)
+
+  let challenges_kept =
+    Npos (XO (XO (XO (XO XH))))
+
+  (** val new_challenges : n -> n -> n -> n list **)
+
+  let new_challenges last now unused =
+    map (fun j -> N.add (N.max (N.add last (Npos XH)) now) (N.of_nat j))
+      (seq O (N.to_nat (N.sub challenges_kept unused)))
+
+  (** val make_challenges :
+      string -> string -> string -> string -> string list ->
+      (string * string) list **)
+
+  let make_challenges aid0 k sha3 local numbers = match numbers with
+  | [] -> []
+  | _ :: _ ->
+    if negb (has_hash local sha3)
+    then []
+    else flat_map (fun i ->
+           match digest_file_range (chunk_challenge_key aid0 k i) local N0
+                   chunk_size with
+           | Found t0 -> (i, t0) :: []
+           | _ -> []) numbers
+
+  (** val respond : sink_type -> string -> string -> n lookup * string **)
+
+  let respond s k key0 =
+    match sink_size s k with
+    | Found n0 ->
+      if negb (N.eqb n0 chunk_size)
+      then ((Found n0), "")
+      else (match sink_digest s k key0 N0 chunk_size with
+            | Found t0 -> ((Found n0), t0)
+            | Missing -> (Missing, "")
+            | Unreachable c -> ((Unreachable c), ""))
+    | x -> (x, "")
+
+  (** val challenge_verdict : n lookup -> string -> string -> probe_result **)
+
+  let challenge_verdict size0 mac expected =
+    probe size0 (fun _ _ -> Found mac) (ProbeFull expected)
+
   type candidate = { c_id : n; c_hashed : bool; c_damaged : bool;
                      c_sampled : n; c_full : n; c_lot : n }
 

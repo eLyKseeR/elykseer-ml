@@ -44,6 +44,8 @@ Module Export Distribution.
     backoff (pure, parameterised over the copy function and the clock, proved)
   - probe: what a sink still holds of a chunk, and which copies of a record to check
     how deeply (pure, proved); run by lxr_probe and lxr_audit
+  - challenges: a program next to the data (lxr_respond) proves that it can read a
+    chunk, without a download (pure, proved)
   - sourcing: which sink every chunk is fetched from, by measured time and cost, and
     what is tried when one fails (pure, proved); the sinks of a round run in parallel
 *)
@@ -2065,6 +2067,68 @@ Theorem run_ok_was_copied : forall tagkey expected p f,
     List.In f (fst (run tagkey expected p)) -> is_ok f.(f_result) = true ->
     put_tagged tagkey expected f.(f_sink) f.(f_key) = f.(f_result).
 Proof. intros tagkey expected p f; apply (run_all_ok_was_copied (put_tagged tagkey expected) no_hedge). Qed.
+
+(** * Challenges: a program next to the data answers with an HMAC, nothing is downloaded *)
+
+(* K_i: another label than for the tags, so that it cannot forge one. i is the number
+   of the challenge in decimal; it follows a chunk key, which has a fixed length *)
+Definition chunk_challenge_key (aid k i : string) : string :=
+    hmac_sha3_256 aid ("lxr challenge v1" ++ k ++ i).
+
+(* unused challenges kept per chunk *)
+Definition challenges_kept : N := 16.
+
+(* the numbers of new challenges: after every earlier one, and not before the clock, so
+   that they do not repeat even after an old copy of the record was restored *)
+Definition new_challenges (last now unused : N) : list N :=
+    List.map (fun j => (N.max (last + 1) now + N.of_nat j)%N)
+             (List.seq 0 (N.to_nat (challenges_kept - unused))).
+
+Theorem new_challenges_fresh : forall last now unused i,
+    List.In i (new_challenges last now unused) -> (last < i)%N /\ (now <= i)%N.
+Proof.
+    intros last now unused i H. unfold new_challenges in H. apply in_map_iff in H.
+    destruct H as [j [<- _]]. lia.
+Qed.
+
+(* the numbers with the answers they expect; only from a local chunk that has the
+   recorded hash *)
+Definition make_challenges (aid k sha3 local : string) (numbers : list string) : list (string * string) :=
+    match numbers with
+    | [] => []
+    | _ =>
+        if negb (has_hash local sha3) then [] else
+        List.flat_map (fun i =>
+            match digest_file_range (chunk_challenge_key aid k i) local 0 chunk_size with
+            | Found t => [(i, t)]
+            | _ => []
+            end) numbers
+    end.
+
+(* what the program next to the data answers: the size, and for a chunk of the right
+   size its HMAC with the key of the challenge *)
+Definition respond (s : sink_type) (k key : string) : lookup N * string :=
+    match sink_size s k with
+    | Found n =>
+        if negb (N.eqb n chunk_size) then (Found n, "") else
+        match sink_digest s k key 0 chunk_size with
+        | Found t => (Found n, t)
+        | Missing => (Missing, "")
+        | Unreachable c => (Unreachable c, "")
+        end
+    | r => (r, "")
+    end.
+
+(* an answer is judged as a probe in full, with the expected HMAC *)
+Definition challenge_verdict (size : lookup N) (mac expected : string) : probe_result :=
+    probe size (fun _ _ => Found mac) (ProbeFull expected).
+
+Theorem challenge_healthy : forall size mac expected,
+    challenge_verdict size mac expected = Healthy -> size = Found chunk_size /\ mac = expected.
+Proof.
+    intros size mac expected H. apply probe_healthy in H. destruct H as [Hs Hh]. split; auto.
+    specialize (Hh 0%N chunk_size expected eq_refl). injection Hh; auto.
+Qed.
 
 (** * Selection: which copies to check how deeply *)
 

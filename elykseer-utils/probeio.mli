@@ -35,3 +35,10 @@ val request_of_line : string -> (request, string) result
 
 val response_to_line : response -> string
 val response_of_line : string -> response option
+
+(* the lines lxr_audit and lxr_respond exchange: a challenge is a chunk key and the
+   key of the challenge; the answer is that of [Distribution.respond] *)
+val challenge_to_line : key:string -> k:string -> string
+val challenge_of_line : string -> (string * string, string) result
+val answer_to_line : string -> n Distribution.lookup * string -> string
+val answer_of_line : string -> (string * (n Distribution.lookup * string)) option

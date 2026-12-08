@@ -4,6 +4,10 @@
 
 ### Add
 
+- remote challenges (`doc/11_Sinks_and_Sources.md` §7.4): new program "lxr_respond", run next to the data
+  through the new `"respond"` command of a sink. `PUT -D` keeps 16 challenges per chunk in `relchunks`;
+  "lxr_audit" uses them instead of downloading data, so it now also writes to the meta data database.
+  After restoring an old copy of the database, run `lxr_audit --discard-challenges`
 - tags next to the chunks (`doc/11_Sinks_and_Sources.md` §7.3): `PUT` and `--repair` store 17 HMAC-SHA3-256
   tags of every chunk as `<chunk>.tag`, with keys derived from the assembly id. Where no hash is recorded,
   `GET` and `lxr_audit` verify against them, so a damaged copy is found without a record. Chunks without

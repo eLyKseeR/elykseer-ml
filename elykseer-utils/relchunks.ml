@@ -11,12 +11,16 @@ type aid = string
 
 type copy = { sink : string; stored : string }
 
+type challenge = { number : int; expected : string }
+
 type chunk = {
   cid : int;
   key : string;
   sha3 : string;
   segments : string list;
-  copies : copy list
+  copies : copy list;
+  last_challenge : int;
+  challenges : challenge list
 }
 
 let segment_size = Conversion.n2i Distribution.segment_size
@@ -46,7 +50,7 @@ let describe ~chunkpath ~stored keys ~copied =
         | Some h -> h
         | None -> "", [] in
       let copies = List.filter_map (fun (sink, k) -> if k = key then Some { sink; stored } else None) copied in
-      { cid = i + 1; key; sha3; segments; copies })
+      { cid = i + 1; key; sha3; segments; copies; last_challenge = 0; challenges = [] })
     keys
 
 let merge_chunk o f =
@@ -70,6 +74,25 @@ let merge old fresh =
   let kept = List.filter (fun o -> not (List.exists (same o) fresh)) old in
   (List.sort (fun a b -> compare a.cid b.cid) (kept @ merged), List.rev conflicts)
 
+let add_challenges ~aid ~chunkpath ~now chunks =
+  List.map (fun c ->
+      let numbers = Distribution.new_challenges (Conversion.i2n c.last_challenge) (Conversion.i2n now)
+          (Conversion.i2n (List.length c.challenges)) in
+      let made = Distribution.make_challenges aid c.key c.sha3 (Filename.concat chunkpath c.key)
+          (List.map (fun i -> string_of_int (Conversion.n2i i)) numbers)
+                 |> List.map (fun (i, expected) -> { number = int_of_string i; expected }) in
+      { c with challenges = c.challenges @ made;
+               last_challenge = List.fold_left (fun m x -> max m x.number) c.last_challenge made })
+    chunks
+
+let take_challenge key chunks =
+  match List.find_opt (fun c -> c.key = key) chunks with
+  | Some ({ challenges = first :: rest; _ } as c) ->
+    Some (first, List.map (fun d -> if d == c then { c with challenges = rest } else d) chunks)
+  | _ -> None
+
+let drop_challenges chunks = List.map (fun c -> { c with challenges = [] }) chunks
+
 let sinks_of key chunks =
   List.concat_map (fun c -> if c.key = key then List.map (fun d -> d.sink) c.copies else []) chunks
 
@@ -92,12 +115,19 @@ let version_obj : Git_store.contents =
 let copy2json c : Git_store.contents =
   `O [ "sink", `String c.sink; "stored", `String c.stored ]
 
+let challenge2json c : Git_store.contents =
+  `O [ "i", `String (string_of_int c.number); "expected", `String c.expected ]
+
 let chunk2json c : Git_store.contents =
-  `O [ "cid", `String (string_of_int c.cid)
+  (* only chunks that ever had a challenge carry them *)
+  let challenges = if c.last_challenge = 0 then [] else
+      [ "challenge", `String (string_of_int c.last_challenge)
+      ; "challenges", `A (List.map challenge2json c.challenges) ] in
+  `O ([ "cid", `String (string_of_int c.cid)
      ; "key", `String c.key
      ; "sha3", `String c.sha3
      ; "segments", `A (List.map (fun s -> `String s) c.segments)
-     ; "copies", `A (List.map copy2json c.copies) ]
+     ; "copies", `A (List.map copy2json c.copies) ] @ challenges)
 
 let record2json chunks : Git_store.contents =
   `O [ "version", version_obj
@@ -120,13 +150,19 @@ let json2copy j =
   let o = assoc j in
   { sink = Relutils.get_str "sink" o; stored = Relutils.get_str "stored" o }
 
+let json2challenge j =
+  let o = assoc j in
+  { number = Relutils.get_int "i" o; expected = Relutils.get_str "expected" o }
+
 let json2chunk j =
   let o = assoc j in
   { cid = Relutils.get_int "cid" o
   ; key = Relutils.get_str "key" o
   ; sha3 = Relutils.get_str "sha3" o
   ; segments = List.map (function `String s -> s | _ -> failwith "segments") (Relutils.get_arr "segments" o)
-  ; copies = List.map json2copy (Relutils.get_arr "copies" o) }
+  ; copies = List.map json2copy (Relutils.get_arr "copies" o)
+  ; last_challenge = if List.mem_assoc "challenge" o then Relutils.get_int "challenge" o else 0
+  ; challenges = if List.mem_assoc "challenges" o then List.map json2challenge (Relutils.get_arr "challenges" o) else [] }
 
 let json2record j =
   let o = assoc j in

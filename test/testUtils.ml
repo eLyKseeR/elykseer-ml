@@ -687,6 +687,50 @@ let test_tags () =
   check copy_result "put" Distribution.Present (put ~sha3:"00" ());
   check bool "no tags" false (Sys.file_exists tagfile)
 
+(* challenges: the format, what the responder answers, and that a number is not reused *)
+let test_challenges () =
+  let open Alcotest in
+  let base = Filename.temp_dir "lxr_chal_sink" "" and local = Filename.temp_dir "lxr_chal_local" "" in
+  let k = "ab/cd/chunk.lxr" and aid = String.make 64 'a' in
+  List.iter (fun dir ->
+      mkdir_p (Filename.concat dir "ab/cd");
+      Out_channel.with_open_bin (Filename.concat dir k) (fun oc ->
+          output_string oc (String.init 262144 (fun i -> Char.chr (i mod 256))))) [ base; local ];
+  let sha3 = Elykseer_crypto.Sha3_256.string (In_channel.with_open_bin (Filename.concat local k) In_channel.input_all) in
+  let record sha3 : Relchunks.chunk list =
+    [ { cid = 1; key = k; sha3; segments = []; copies = []; last_challenge = 0; challenges = [] } ] in
+  let add now = Relchunks.add_challenges ~aid ~chunkpath:local ~now in
+  check int "none without a recorded hash" 0 (List.length (List.hd (add 1000 (record ""))).challenges);
+  check int "none for a chunk that differs" 0 (List.length (List.hd (add 1000 (record "00"))).challenges);
+  let full = add 1000 (record sha3) in
+  let c = List.hd full in
+  check int "all of them" 16 (List.length c.challenges);
+  check int "numbered from the clock" 1015 c.last_challenge;
+  let first, rest = Option.get (Relchunks.take_challenge k full) in
+  check int "one is taken" 15 (List.length (List.hd rest).challenges);
+  check int "topped up, after the last one even with an old clock" 1016 (List.hd (add 5 rest)).last_challenge;
+  let key = Distribution.chunk_challenge_key aid k (string_of_int first.number) in
+  check bool "not the tag key" true (key <> Distribution.chunk_tag_key aid k);
+  let respond () =
+    let size, mac = Distribution.respond (Distribution.FS (fs_sink local base)) k key in
+    (* through the line format *)
+    match Probeio.answer_of_line (Probeio.answer_to_line k (size, mac)) with
+    | Some (_, (size, mac)) -> Probeio.result_name (Distribution.challenge_verdict size mac first.expected)
+    | None -> "no answer" in
+  check string "healthy" "ok" (respond ());
+  Out_channel.with_open_gen [Open_wronly; Open_binary] 0o600 (Filename.concat base k)
+    (fun oc -> seek_out oc 100000; output_string oc "damaged");
+  check string "damaged" "corrupt" (respond ());
+  write_file (Filename.concat base k) 10;
+  check string "truncated" "wrong-size" (respond ());
+  Sys.remove (Filename.concat base k);
+  check string "gone" "missing" (respond ());
+  let line k' key = Probeio.challenge_of_line (Probeio.challenge_to_line ~key:k' ~k:key) in
+  let good = Distribution.chunk_key_of_cid (String.make 64 'b') in
+  check bool "request" true (line good key = Ok (good, key));
+  check bool "no path traversal" true (Result.is_error (line "../x" key));
+  check bool "no empty key" true (Result.is_error (line good ""))
+
 let test_sourcing_config () =
   let open Alcotest in
   let c = config () in
@@ -741,13 +785,15 @@ let test =
     test_case "configuration of the other sinks" `Quick test_new_sink_config;
     test_case "repair of a copy" `Quick test_repair;
     test_case "tags next to the chunks" `Quick test_tags;
+    test_case "challenges" `Quick test_challenges;
   ]
 
 let test_relchunks_roundtrip _ () =
   let path_db = Filename.temp_dir "lxr_relchunks" "" in
   let%lwt db = Relchunks.new_map (config ~path_db ()) in
   let chunks : Relchunks.chunk list =
-    [ { cid = 1; key = "aa/bb/k.lxr"; sha3 = "h"; segments = ["a"; "b"]; copies = [ { sink = "s1"; stored = "t" } ] } ] in
+    [ { cid = 1; key = "aa/bb/k.lxr"; sha3 = "h"; segments = ["a"; "b"]; copies = [ { sink = "s1"; stored = "t" } ];
+        last_challenge = 7; challenges = [ { number = 7; expected = "e" } ] } ] in
   let aid = "abcdef0123" in
   let%lwt none = Relchunks.find aid db in
   Alcotest.(check bool) "nothing recorded" true (none = Ok None);
