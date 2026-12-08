@@ -141,8 +141,8 @@ Both images in one step, without pushing the base image first ([docker/docker-ba
 
 ```sh
 cd docker/
-export BASE_VERSION=6
-export VERSION=v0.10.4
+export BASE_VERSION=7
+export VERSION=v0.11.0
 
 # Build for both platforms (linux/amd64, linux/arm64) locally
 docker buildx bake --allow=fs.read=../.git
@@ -159,8 +159,8 @@ Use different VERSION values or tags for each leg, then combine:
 
 ```sh
 cd docker/
-export BASE_VERSION=6
-export IMG_VERSION=v0.10.4
+export BASE_VERSION=7
+export IMG_VERSION=v0.11.0
 
 # Build amd64 leg
 PLATFORMS=linux/amd64 VERSION=${IMG_VERSION}-amd64 docker buildx bake --allow=fs.read=../.git --push
@@ -186,7 +186,7 @@ in one step, both architectures:
 
 ```sh
 cd docker/
-BASE_VERSION=6  # increment on every upgrade
+BASE_VERSION=7  # increment on every upgrade
 
 docker buildx build -f Dockerfile.base --platform linux/amd64,linux/arm64 \
   --build-context ext=../ext \
@@ -199,7 +199,7 @@ or, in two separate steps (each on a native builder, which avoids slow emulation
 
 ```sh
 cd docker/
-BASE_VERSION=6
+BASE_VERSION=7
 
 # amd64 leg
 docker buildx build -f Dockerfile.base --platform linux/amd64 \
@@ -229,8 +229,8 @@ in one step, both architectures:
 
 ```sh
 cd docker/
-VERSION="v0.10.4"  # adapt
-BASE_VERSION=6
+VERSION="v0.11.0"  # adapt
+BASE_VERSION=7
 
 docker buildx build --build-context elykseer-ml-git=../.git \
   --build-arg BASE_VERSION=${BASE_VERSION} \
@@ -244,8 +244,8 @@ or, in two separate steps, then combined (the legs pull `base_${BASE_VERSION}` f
 
 ```sh
 cd docker/
-VERSION="v0.10.4"  # adapt
-BASE_VERSION=6
+VERSION="v0.11.0"  # adapt
+BASE_VERSION=7
 
 # inspect base image
 docker buildx imagetools inspect codieplusplus/elykseer-ml:base_${BASE_VERSION}

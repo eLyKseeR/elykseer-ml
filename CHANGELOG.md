@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [0.11.0] - 2026-12-08
 
 ### Add
 
@@ -39,6 +39,7 @@
 
 ### Change
 
+- needs `elykseer_crypto` >= 3.0.3, the first with HMAC-SHA3-256; the base image is now version 7
 - building needs a libcurl with SFTP (libssh2) for the SFTP sink: on macOS build `curl` (ocurl) against
   Homebrew curl, see the README
 - `elykseer_base` depends on `base64` and `yojson`

@@ -9,8 +9,8 @@ Module Export Version.
 Open Scope string_scope.
 
 Definition major : string := "0".
-Definition minor : string :=     "10".
-Definition build : string :=         "4".
+Definition minor : string :=     "11".
+Definition build : string :=         "0".
 Definition version : string := major ++ "." ++ minor ++ "." ++ build.
 
 End Version.

@@ -54,7 +54,7 @@ jobs:
       - name: Build, and run the conformance tests in the base image
         run: |
           docker run --rm --network host --user root -v "$PWD:/work" -w /work \
-            ghcr.io/elykseer/elykseer-ml-base:6 bash -ec '
+            ghcr.io/elykseer/elykseer-ml-base:7 bash -ec '
               apt-get update -q && apt-get install -y -q rclone openssh-client
               chown -R coq:coq /work
               runuser -u coq -- bash -ec "
