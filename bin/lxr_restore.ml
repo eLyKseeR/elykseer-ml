@@ -123,7 +123,7 @@ let fetch_assembly (src : Sourcing.t) aid (nchunks, record) =
   let keys = Distribution.enumerate_chunk_keys src.conf aid nchunks in
   let short = Assembly.short_aid aid in
   let fetch chunks held =
-    let r = Sourcing.fetch src ~expected:(Sourcing.expected chunks) held in
+    let r = Sourcing.fetch src ~expected:(Sourcing.expected chunks) ~tagkey:(Distribution.chunk_tag_key aid) held in
     if r.missing <> [] then
       Printf.eprintf "assembly %s: %d chunks could not be fetched\n%!" short (List.length r.missing)
     else if !arg_verbose && r.results <> [] then

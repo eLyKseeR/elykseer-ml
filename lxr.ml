@@ -3573,9 +3573,14 @@ module Distribution =
 
     val size : coq_K -> coq_Sink -> coq_Sink * n lookup
 
-    val hash_range : coq_K -> n -> n -> coq_Sink -> coq_Sink * string lookup
+    val hash_range :
+      coq_K -> string -> n -> n -> coq_Sink -> coq_Sink * string lookup
 
     val remove : coq_K -> coq_Sink -> coq_Sink * copy_result
+
+    val put_side : coq_K -> string -> coq_Sink -> coq_Sink * copy_result
+
+    val get_side : coq_K -> n -> string -> coq_Sink -> coq_Sink * bool lookup
    end
 
   (** val no_sink_dir : z **)
@@ -3658,9 +3663,28 @@ module Distribution =
     | Some _ -> r
     | None -> Unreachable read_failed
 
-  (** val hash_file_range : string -> n -> n -> string lookup **)
+  (** val hmac_sha3_256 : string -> string -> string **)
 
-  let hash_file_range p offset len =
+  let hmac_sha3_256 = Elykseer_crypto.Hmac.Sha3_256.string
+
+  (** val buffer_mac :
+      string -> n -> n -> Cstdio.BufferEncrypted.buffer_t -> string **)
+
+  let buffer_mac = fun key offset len b ->
+   Elykseer_base.Curlio.mac ~key ~offset:(Conversion.n2i offset) ~length:(Conversion.n2i len)
+     (String.init (Mlcpp_cstdio.Cstdio.File.Buffer.size b) (Mlcpp_cstdio.Cstdio.File.Buffer.get b))
+
+  (** val buffer_digest :
+      string -> n -> n -> Cstdio.BufferEncrypted.buffer_t -> string **)
+
+  let buffer_digest key0 offset len b =
+    if (=) key0 ""
+    then Cstdio.BufferEncrypted.calc_checksum b
+    else buffer_mac key0 offset len b
+
+  (** val digest_file_range : string -> string -> n -> n -> string lookup **)
+
+  let digest_file_range key0 p offset len =
     match Cstdio.fopen p Cstdio.read_mode with
     | Some f ->
       (match Cstdio.fseek f offset with
@@ -3671,12 +3695,17 @@ module Distribution =
             close_with f
               (if N.eqb n0 len
                then Found
-                      (Cstdio.BufferEncrypted.calc_checksum
+                      (buffer_digest key0 offset len
                         (Cstdio.BufferEncrypted.from_buffer b))
                else Unreachable read_failed)
           | None -> close_with f (Unreachable read_failed))
        | None -> close_with f (Unreachable read_failed))
     | None -> Unreachable read_failed
+
+  (** val hash_file_range : string -> n -> n -> string lookup **)
+
+  let hash_file_range p offset len =
+    digest_file_range "" p offset len
 
   (** val sample : (n -> n) -> nat -> 'a1 list -> 'a1 list **)
 
@@ -3693,6 +3722,12 @@ module Distribution =
          (nth i ls x0) :: (sample rand n'
                             (app (Utilities.take_list i ls)
                               (Utilities.drop_list (S i) ls))))
+
+  (** val is_chunk_name : string -> bool **)
+
+  let is_chunk_name n0 =
+    (=) (substring (sub (length0 n0) (S (S (S (S O))))) (S (S (S (S O)))) n0)
+      ".lxr"
 
   type fssink =
     string
@@ -3756,6 +3791,22 @@ module Distribution =
     let part_path s k =
       (^) (sink_path s k) ((^) "." ((^) (Utilities.sha3_256 s.name) ".part"))
 
+    (** val atomic_copy :
+        Filesystem.path -> Filesystem.path -> Filesystem.path -> copy_result **)
+
+    let atomic_copy src tgt part =
+      if negb (ensure_parent tgt)
+      then Retry mkdir_failed
+      else if negb (clear_partial part)
+           then Failed remove_failed
+           else if negb (Filesystem.copy_file src part)
+                then if clear_partial part
+                     then Retry copy_failed
+                     else Failed remove_failed
+                else if Filesystem.rename part tgt
+                     then Copied
+                     else Retry copy_failed
+
     (** val put : coq_K -> coq_Sink -> coq_Sink * copy_result **)
 
     let put k s =
@@ -3770,17 +3821,7 @@ module Distribution =
             then Present
             else if negb (is_chunk_file src)
                  then Failed wrong_size
-                 else if negb (ensure_parent tgt)
-                      then Retry mkdir_failed
-                      else if negb (clear_partial part)
-                           then Failed remove_failed
-                           else if negb (Filesystem.copy_file src part)
-                                then if clear_partial part
-                                     then Retry copy_failed
-                                     else Failed remove_failed
-                                else if Filesystem.rename part tgt
-                                     then Copied
-                                     else Retry copy_failed))
+                 else atomic_copy src tgt part))
 
     (** val get : coq_K -> string -> coq_Sink -> coq_Sink * copy_result **)
 
@@ -3825,7 +3866,8 @@ module Distribution =
                then acc2
                else Filesystem.list_directory
                       (Filesystem.Direntry.as_path d2) acc2 (fun d3 acc3 ->
-                      if Filesystem.Direntry.is_regular_file d3
+                      if (&&) (Filesystem.Direntry.is_regular_file d3)
+                           (is_chunk_name (fname0 d3))
                       then ((^) (fname0 d1)
                              ((^) "/" ((^) (fname0 d2) ((^) "/" (fname0 d3))))) :: acc3
                       else acc3)))
@@ -3848,16 +3890,16 @@ module Distribution =
             else Missing))
 
     (** val hash_range :
-        coq_K -> n -> n -> coq_Sink -> coq_Sink * string lookup **)
+        coq_K -> string -> n -> n -> coq_Sink -> coq_Sink * string lookup **)
 
-    let hash_range k offset len s =
+    let hash_range k key0 offset len s =
       let base = Filesystem.Path.from_string s.connection in
       let p = Filesystem.Path.from_string (sink_path s k) in
       (s,
       (if negb (Filesystem.Path.is_directory base)
        then Unreachable no_sink_dir
        else if Filesystem.Path.is_regular_file p
-            then hash_file_range (sink_path s k) offset len
+            then digest_file_range key0 (sink_path s k) offset len
             else Missing))
 
     (** val remove : coq_K -> coq_Sink -> coq_Sink * copy_result **)
@@ -3871,6 +3913,40 @@ module Distribution =
        else if negb (Filesystem.Path.file_exists p)
             then Present
             else if Filesystem.remove p then Copied else Failed remove_failed))
+
+    (** val put_side :
+        coq_K -> string -> coq_Sink -> coq_Sink * copy_result **)
+
+    let put_side k file s =
+      let base = Filesystem.Path.from_string s.connection in
+      (s,
+      (if negb (Filesystem.Path.is_directory base)
+       then Failed no_sink_dir
+       else atomic_copy (Filesystem.Path.from_string file)
+              (Filesystem.Path.from_string (sink_path s k))
+              (Filesystem.Path.from_string (part_path s k))))
+
+    (** val get_side :
+        coq_K -> n -> string -> coq_Sink -> coq_Sink * bool lookup **)
+
+    let get_side k len file s =
+      let base = Filesystem.Path.from_string s.connection in
+      let src = Filesystem.Path.from_string (sink_path s k) in
+      let tgt = Filesystem.Path.from_string file in
+      (s,
+      (if negb (Filesystem.Path.is_directory base)
+       then Unreachable no_sink_dir
+       else if negb (Filesystem.Path.is_regular_file src)
+            then Missing
+            else if negb (N.eqb (Filesystem.Path.file_size src) len)
+                 then Found false
+                 else if negb (clear_partial tgt)
+                      then Unreachable remove_failed
+                      else if negb (ensure_parent tgt)
+                           then Unreachable mkdir_failed
+                           else if Filesystem.copy_file src tgt
+                                then Found true
+                                else Unreachable copy_failed))
    end
 
   (** val is_2xx : z -> bool **)
@@ -3982,7 +4058,8 @@ module Distribution =
 
     val head : coq_CONN -> coq_CREDS -> string -> z * n
 
-    val range : coq_CONN -> coq_CREDS -> string -> n -> n -> z * (n * string)
+    val range :
+      coq_CONN -> coq_CREDS -> string -> string -> n -> n -> z * (n * string)
 
     val delete : coq_CONN -> coq_CREDS -> string -> z
 
@@ -4079,10 +4156,11 @@ module Distribution =
       (s, (sample Utilities.rnd (N.to_nat n0) (T.list s.connection s.creds)))
 
     (** val hash_range :
-        coq_K -> n -> n -> coq_Sink -> coq_Sink * string lookup **)
+        coq_K -> string -> n -> n -> coq_Sink -> coq_Sink * string lookup **)
 
-    let hash_range k offset len s =
-      let (code, p) = T.range s.connection s.creds (resource s k) offset len
+    let hash_range k key0 offset len s =
+      let (code, p) =
+        T.range s.connection s.creds (resource s k) key0 offset len
       in
       let (n0, h) = p in
       (s,
@@ -4110,6 +4188,40 @@ module Distribution =
            (match T.result c with
             | Retry x -> Retry x
             | _ -> Failed c)))
+
+    (** val send_side : coq_K -> string -> coq_Sink -> copy_result **)
+
+    let send_side k file s =
+      T.result
+        (T.put s.connection s.creds (resource s k) (part_resource s k) file)
+
+    (** val put_side :
+        coq_K -> string -> coq_Sink -> coq_Sink * copy_result **)
+
+    let put_side k file s =
+      (s,
+        (if negb T.skip_present
+         then send_side k file s
+         else (match snd (remove k s) with
+               | Copied -> send_side k file s
+               | Present -> send_side k file s
+               | x -> x)))
+
+    (** val get_side :
+        coq_K -> n -> string -> coq_Sink -> coq_Sink * bool lookup **)
+
+    let get_side k len file s =
+      (s,
+        (match snd (size k s) with
+         | Found n0 ->
+           if negb (N.eqb n0 len)
+           then Found false
+           else if negb (clear_partial (Filesystem.Path.from_string file))
+                then Unreachable remove_failed
+                else object_lookup T.result T.absent
+                       (T.get s.connection s.creds (resource s k) file) true
+         | Missing -> Missing
+         | Unreachable c -> Unreachable c))
    end
 
   type s3sink = { s3protocol : string; s3host : string; s3port : string;
@@ -4179,12 +4291,13 @@ module Distribution =
    (Conversion.i2z code, Conversion.i2n n)
 
   (** val s3_get_range :
-      s3sink -> s3credentials -> string -> n -> n -> z * (n * string) **)
+      s3sink -> s3credentials -> string -> string -> n -> n ->
+      z * (n * string) **)
 
-  let s3_get_range = fun c cr res offset len ->
+  let s3_get_range = fun c cr res key offset len ->
    let code, n, h = Elykseer_base.S3access.get_range ~protocol:c.s3protocol ~host:c.s3host ~port:c.s3port
      ~user:cr.s3user ~password:cr.s3password ~resource:res
-     ~offset:(Conversion.n2i offset) ~length:(Conversion.n2i len) in
+     ~key ~offset:(Conversion.n2i offset) ~length:(Conversion.n2i len) in
    (Conversion.i2z code, (Conversion.i2n n, h))
 
   (** val s3_delete_object : s3sink -> s3credentials -> string -> z **)
@@ -4261,7 +4374,8 @@ module Distribution =
       s3_head_object
 
     (** val range :
-        s3sink -> s3credentials -> string -> n -> n -> z * (n * string) **)
+        s3sink -> s3credentials -> string -> string -> n -> n ->
+        z * (n * string) **)
 
     let range =
       s3_get_range
@@ -4347,11 +4461,12 @@ module Distribution =
    (Conversion.i2z code, Conversion.i2n n)
 
   (** val dav_range :
-      davsink -> davcredentials -> string -> n -> n -> z * (n * string) **)
+      davsink -> davcredentials -> string -> string -> n -> n ->
+      z * (n * string) **)
 
-  let dav_range = fun c cr res offset len ->
+  let dav_range = fun c cr res key offset len ->
    let code, n, h = Elykseer_base.Davaccess.range { Elykseer_base.Davaccess.protocol = c.davprotocol; host = c.davhost; port = c.davport; user = cr.davuser; password = cr.davpassword } ~resource:res
-     ~offset:(Conversion.n2i offset) ~length:(Conversion.n2i len) in
+     ~key ~offset:(Conversion.n2i offset) ~length:(Conversion.n2i len) in
    (Conversion.i2z code, (Conversion.i2n n, h))
 
   (** val dav_delete : davsink -> davcredentials -> string -> z **)
@@ -4406,7 +4521,8 @@ module Distribution =
       dav_head
 
     (** val range :
-        davsink -> davcredentials -> string -> n -> n -> z * (n * string) **)
+        davsink -> davcredentials -> string -> string -> n -> n ->
+        z * (n * string) **)
 
     let range =
       dav_range
@@ -4503,11 +4619,12 @@ module Distribution =
    (Conversion.i2z code, Conversion.i2n n)
 
   (** val sftp_range :
-      sftpsink -> sftpcredentials -> string -> n -> n -> z * (n * string) **)
+      sftpsink -> sftpcredentials -> string -> string -> n -> n ->
+      z * (n * string) **)
 
-  let sftp_range = fun c cr res offset len ->
+  let sftp_range = fun c cr res key offset len ->
    let code, n, h = Elykseer_base.Sftpaccess.range { Elykseer_base.Sftpaccess.host = c.sftphost; port = c.sftpport; known_hosts = c.sftpknownhosts; user = cr.sftpuser; keyfile = cr.sftpkeyfile; passphrase = cr.sftppassphrase; password = cr.sftppassword } ~resource:res
-     ~offset:(Conversion.n2i offset) ~length:(Conversion.n2i len) in
+     ~key ~offset:(Conversion.n2i offset) ~length:(Conversion.n2i len) in
    (Conversion.i2z code, (Conversion.i2n n, h))
 
   (** val sftp_delete : sftpsink -> sftpcredentials -> string -> z **)
@@ -4565,7 +4682,8 @@ module Distribution =
       sftp_head
 
     (** val range :
-        sftpsink -> sftpcredentials -> string -> n -> n -> z * (n * string) **)
+        sftpsink -> sftpcredentials -> string -> string -> n -> n ->
+        z * (n * string) **)
 
     let range =
       sftp_range
@@ -4633,11 +4751,11 @@ module Distribution =
    (Conversion.i2z code, Conversion.i2n n)
 
   (** val rclone_range :
-      rclonesink -> unit -> string -> n -> n -> z * (n * string) **)
+      rclonesink -> unit -> string -> string -> n -> n -> z * (n * string) **)
 
-  let rclone_range = fun c _ res offset len ->
+  let rclone_range = fun c _ res key offset len ->
    let code, n, h = Elykseer_base.Rcloneaccess.range { Elykseer_base.Rcloneaccess.config = c.rcconfig } ~resource:res
-     ~offset:(Conversion.n2i offset) ~length:(Conversion.n2i len) in
+     ~key ~offset:(Conversion.n2i offset) ~length:(Conversion.n2i len) in
    (Conversion.i2z code, (Conversion.i2n n, h))
 
   (** val rclone_delete : rclonesink -> unit -> string -> z **)
@@ -4690,7 +4808,7 @@ module Distribution =
       rclone_head
 
     (** val range :
-        rclonesink -> unit -> string -> n -> n -> z * (n * string) **)
+        rclonesink -> unit -> string -> string -> n -> n -> z * (n * string) **)
 
     let range =
       rclone_range
@@ -4781,11 +4899,12 @@ module Distribution =
    (Conversion.i2z code, Conversion.i2n n)
 
   (** val imap_range :
-      imapsink -> imapcredentials -> string -> n -> n -> z * (n * string) **)
+      imapsink -> imapcredentials -> string -> string -> n -> n ->
+      z * (n * string) **)
 
-  let imap_range = fun c cr res offset len ->
+  let imap_range = fun c cr res key offset len ->
    let code, n, h = Elykseer_base.Imapaccess.range { Elykseer_base.Imapaccess.protocol = c.imapprotocol; host = c.imaphost; port = c.imapport; mailbox = c.imapmailbox; user = cr.imapuser; password = cr.imappassword } ~subject:res
-     ~offset:(Conversion.n2i offset) ~length:(Conversion.n2i len) in
+     ~key ~offset:(Conversion.n2i offset) ~length:(Conversion.n2i len) in
    (Conversion.i2z code, (Conversion.i2n n, h))
 
   (** val imap_delete : imapsink -> imapcredentials -> string -> z **)
@@ -4847,7 +4966,8 @@ module Distribution =
       imap_head
 
     (** val range :
-        imapsink -> imapcredentials -> string -> n -> n -> z * (n * string) **)
+        imapsink -> imapcredentials -> string -> string -> n -> n ->
+        z * (n * string) **)
 
     let range =
       imap_range
@@ -5409,13 +5529,6 @@ module Distribution =
   let no_hedge _ _ =
     None
 
-  (** val run :
-      (sink_type * string list) list -> (sink_type, string) final
-      list * measurement list **)
-
-  let run p =
-    run_all put_chunk no_hedge p
-
   (** val sink_size : sink_type -> string -> n lookup **)
 
   let sink_size s k =
@@ -5427,16 +5540,58 @@ module Distribution =
     | RCLONE x -> snd (RcloneSink.size k x)
     | IMAP x -> snd (ImapSink.size k x)
 
+  (** val sink_digest :
+      sink_type -> string -> string -> n -> n -> string lookup **)
+
+  let sink_digest s k key0 offset len =
+    match s with
+    | S3 x -> snd (S3Sink.hash_range k key0 offset len x)
+    | FS x -> snd (FSSink.hash_range k key0 offset len x)
+    | DAV x -> snd (DavSink.hash_range k key0 offset len x)
+    | SFTP x -> snd (SftpSink.hash_range k key0 offset len x)
+    | RCLONE x -> snd (RcloneSink.hash_range k key0 offset len x)
+    | IMAP x -> snd (ImapSink.hash_range k key0 offset len x)
+
   (** val sink_hash_range : sink_type -> string -> n -> n -> string lookup **)
 
   let sink_hash_range s k offset len =
+    sink_digest s k "" offset len
+
+  (** val sink_put_side : sink_type -> string -> string -> copy_result **)
+
+  let sink_put_side s k file =
     match s with
-    | S3 x -> snd (S3Sink.hash_range k offset len x)
-    | FS x -> snd (FSSink.hash_range k offset len x)
-    | DAV x -> snd (DavSink.hash_range k offset len x)
-    | SFTP x -> snd (SftpSink.hash_range k offset len x)
-    | RCLONE x -> snd (RcloneSink.hash_range k offset len x)
-    | IMAP x -> snd (ImapSink.hash_range k offset len x)
+    | S3 x -> snd (S3Sink.put_side k file x)
+    | FS x -> snd (FSSink.put_side k file x)
+    | DAV x -> snd (DavSink.put_side k file x)
+    | SFTP x -> snd (SftpSink.put_side k file x)
+    | RCLONE x -> snd (RcloneSink.put_side k file x)
+    | IMAP x -> snd (ImapSink.put_side k file x)
+
+  (** val sink_get_side :
+      sink_type -> string -> n -> string -> bool lookup **)
+
+  let sink_get_side s k len file =
+    match s with
+    | S3 x -> snd (S3Sink.get_side k len file x)
+    | FS x -> snd (FSSink.get_side k len file x)
+    | DAV x -> snd (DavSink.get_side k len file x)
+    | SFTP x -> snd (SftpSink.get_side k len file x)
+    | RCLONE x -> snd (RcloneSink.get_side k len file x)
+    | IMAP x -> snd (ImapSink.get_side k len file x)
+
+  (** val sink_transient : sink_type -> z -> bool **)
+
+  let sink_transient s code =
+    match match s with
+          | S3 _ -> S3Transport.result code
+          | FS _ -> Retry code
+          | DAV _ -> DavTransport.result code
+          | SFTP _ -> SftpTransport.result code
+          | RCLONE _ -> RcloneTransport.result code
+          | IMAP _ -> ImapTransport.result code with
+    | Retry _ -> true
+    | _ -> false
 
   (** val sink_remove : sink_type -> string -> copy_result **)
 
@@ -5574,6 +5729,178 @@ module Distribution =
   let at_risk cs =
     map fst (filter (fun e -> negb (existsb is_healthy (snd e))) cs)
 
+  (** val chunk_tag_key : string -> string -> string **)
+
+  let chunk_tag_key aid0 k =
+    hmac_sha3_256 aid0 ((^) "lxr chunk tag v1" k)
+
+  (** val tag_name : string -> string **)
+
+  let tag_name k =
+    (^) k ".tag"
+
+  (** val tag_ranges : (n * n) list **)
+
+  let tag_ranges =
+    (N0,
+      chunk_size) :: (map (fun i -> ((N.mul (N.of_nat i) segment_size),
+                       segment_size)) (seq O (N.to_nat segments)))
+
+  (** val tags_size : n **)
+
+  let tags_size =
+    Npos (XO (XO (XO (XO (XO (XO (XI (XO (XO (XO XH))))))))))
+
+  (** val tag_at : string -> nat -> string **)
+
+  let tag_at tags i =
+    substring
+      (mul (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S
+        (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S
+        (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S
+        O)))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))) i)
+      (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S
+      (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S
+      (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S
+      O)))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))) tags
+
+  (** val make_tags : string -> string -> (n * n) list -> string option **)
+
+  let rec make_tags key0 p = function
+  | [] -> Some ""
+  | p0 :: r ->
+    let (offset, len) = p0 in
+    (match digest_file_range key0 p offset len with
+     | Found t0 ->
+       (match make_tags key0 p r with
+        | Some ts -> Some ((^) t0 ts)
+        | None -> None)
+     | _ -> None)
+
+  (** val write_file : string -> string -> bool **)
+
+  let write_file = Elykseer_base.Curlio.write_new
+
+  (** val read_file : string -> string option **)
+
+  let read_file = Elykseer_base.Curlio.read_file
+
+  (** val discard : string -> copy_result -> copy_result **)
+
+  let discard tmp r =
+    if clear_partial (Filesystem.Path.from_string tmp)
+    then r
+    else Failed remove_failed
+
+  (** val sink_local : sink_type -> string -> string **)
+
+  let sink_local s k =
+    match s with
+    | S3 x -> local_path x k
+    | FS x -> local_path x k
+    | DAV x -> local_path x k
+    | SFTP x -> local_path x k
+    | RCLONE x -> local_path x k
+    | IMAP x -> local_path x k
+
+  (** val put_tags : sink_type -> string -> string -> copy_result **)
+
+  let put_tags s k key0 =
+    let local = sink_local s k in
+    let tmp =
+      (^) local ((^) "." ((^) (Utilities.sha3_256 (sink_name s)) ".tag.part"))
+    in
+    (match make_tags key0 local tag_ranges with
+     | Some tags ->
+       if negb (clear_partial (Filesystem.Path.from_string tmp))
+       then Failed remove_failed
+       else if negb (write_file tmp tags)
+            then Failed copy_failed
+            else discard tmp (sink_put_side s (tag_name k) tmp)
+     | None -> Failed read_failed)
+
+  (** val get_tags : sink_type -> string -> string -> string lookup **)
+
+  let get_tags s k tmp =
+    match sink_get_side s (tag_name k) tags_size tmp with
+    | Found a ->
+      if a
+      then (match read_file tmp with
+            | Some tags ->
+              if clear_partial (Filesystem.Path.from_string tmp)
+              then Found tags
+              else Unreachable remove_failed
+            | None -> Unreachable read_failed)
+      else Found ""
+    | Missing -> Missing
+    | Unreachable c -> if sink_transient s c then Unreachable c else Missing
+
+  (** val tag_mode : n option -> string -> probe_mode **)
+
+  let tag_mode segment tags =
+    match segment with
+    | Some i -> ProbeRange (i, (tag_at tags (S (N.to_nat i))))
+    | None -> ProbeFull (tag_at tags O)
+
+  (** val probe_tagged :
+      n lookup -> (unit -> string lookup) -> (n -> n -> string lookup) -> n
+      option -> probe_result * bool **)
+
+  let probe_tagged size0 tags hash segment =
+    match probe size0 hash ProbeExists with
+    | Healthy ->
+      (match tags () with
+       | Found t0 -> ((probe size0 hash (tag_mode segment t0)), true)
+       | Missing -> (Healthy, false)
+       | Unreachable c -> ((NoAnswer c), false))
+    | x -> (x, false)
+
+  (** val has_hash : string -> string -> bool **)
+
+  let has_hash p sha3 =
+    match hash_file_range p N0 chunk_size with
+    | Found h -> (=) h sha3
+    | _ -> false
+
+  (** val taggable : string -> string -> string -> bool **)
+
+  let taggable key0 sha3 local =
+    (&&)
+      ((&&) (negb ((=) key0 ""))
+        (is_chunk_file (Filesystem.Path.from_string local)))
+      ((||) ((=) sha3 "") (has_hash local sha3))
+
+  (** val put_tagged :
+      (string -> string) -> (string -> string) -> sink_type -> string ->
+      copy_result **)
+
+  let put_tagged tagkey expected s k =
+    match put_chunk s k with
+    | Copied ->
+      let r = Copied in
+      if negb (taggable (tagkey k) (expected k) (sink_local s k))
+      then r
+      else (match put_tags s k (tagkey k) with
+            | Copied -> r
+            | Present -> r
+            | x -> x)
+    | Present ->
+      let r = Present in
+      if negb (taggable (tagkey k) (expected k) (sink_local s k))
+      then r
+      else (match put_tags s k (tagkey k) with
+            | Copied -> r
+            | Present -> r
+            | x -> x)
+    | x -> x
+
+  (** val run :
+      (string -> string) -> (string -> string) -> (sink_type * string list)
+      list -> (sink_type, string) final list * measurement list **)
+
+  let run tagkey expected p =
+    run_all (put_tagged tagkey expected) no_hedge p
+
   type candidate = { c_id : n; c_hashed : bool; c_damaged : bool;
                      c_sampled : n; c_full : n; c_lot : n }
 
@@ -5697,24 +6024,6 @@ module Distribution =
   let segment_of c =
     N.modulo c.c_lot segments
 
-  (** val sink_local : sink_type -> string -> string **)
-
-  let sink_local s k =
-    match s with
-    | S3 x -> local_path x k
-    | FS x -> local_path x k
-    | DAV x -> local_path x k
-    | SFTP x -> local_path x k
-    | RCLONE x -> local_path x k
-    | IMAP x -> local_path x k
-
-  (** val has_hash : string -> string -> bool **)
-
-  let has_hash p sha3 =
-    match hash_file_range p N0 chunk_size with
-    | Found h -> (=) h sha3
-    | _ -> false
-
   type local_state =
   | LocalReady
   | LocalAbsent
@@ -5757,13 +6066,6 @@ module Distribution =
       ((^) "."
         ((^) tag ((^) "." ((^) (Utilities.sha3_256 (sink_name s)) ".part"))))
 
-  (** val discard : string -> copy_result -> copy_result **)
-
-  let discard tmp r =
-    if clear_partial (Filesystem.Path.from_string tmp)
-    then r
-    else Failed remove_failed
-
   (** val install : string -> string -> string -> copy_result **)
 
   let install tmp target sha3 =
@@ -5786,21 +6088,47 @@ module Distribution =
             else discard tmp (Failed copy_failed)
      | LocalUnreadable -> discard tmp (Failed read_failed))
 
-  (** val get_verified :
-      string -> (string -> string) -> sink_type -> string -> copy_result **)
+  (** val check_tags :
+      sink_type -> string -> string -> string -> copy_result **)
 
-  let get_verified tag expected s k =
+  let check_tags s k key0 tmp =
+    if (=) key0 ""
+    then Copied
+    else (match get_tags s k ((^) tmp ".tag.part") with
+          | Found tags ->
+            (match digest_file_range key0 tmp N0 chunk_size with
+             | Found t0 ->
+               if (=) t0 (tag_at tags O) then Copied else Failed bad_hash
+             | _ -> Failed read_failed)
+          | Missing -> Copied
+          | Unreachable c -> Retry c)
+
+  (** val check_received :
+      string -> string -> sink_type -> string -> string -> copy_result **)
+
+  let check_received sha3 key0 s k tmp =
+    if (=) sha3 ""
+    then check_tags s k key0 tmp
+    else if has_hash tmp sha3 then Copied else Failed bad_hash
+
+  (** val get_verified :
+      string -> (string -> string) -> (string -> string) -> sink_type ->
+      string -> copy_result **)
+
+  let get_verified tag expected tagkey s k =
     let target = sink_local s k in
     let tmp = part_file tag s target in
     (match get_file s k tmp with
      | Copied ->
-       if (||) ((=) (expected k) "") (has_hash tmp (expected k))
-       then install tmp target (expected k)
-       else discard tmp (Failed bad_hash)
+       (match check_received (expected k) (tagkey k) s k tmp with
+        | Copied -> install tmp target (expected k)
+        | Present -> install tmp target (expected k)
+        | x -> discard tmp x)
      | Present ->
-       if (||) ((=) (expected k) "") (has_hash tmp (expected k))
-       then install tmp target (expected k)
-       else discard tmp (Failed bad_hash)
+       (match check_received (expected k) (tagkey k) s k tmp with
+        | Copied -> install tmp target (expected k)
+        | Present -> install tmp target (expected k)
+        | x -> discard tmp x)
      | x -> discard tmp x)
 
   (** val needs_repair : probe_result -> bool **)
@@ -5815,26 +6143,37 @@ module Distribution =
   let probe_full s k sha3 =
     probe (sink_size s k) (sink_hash_range s k) (ProbeFull sha3)
 
-  (** val rewrite : sink_type -> string -> string -> copy_result **)
+  (** val rewrite : sink_type -> string -> string -> string -> copy_result **)
 
-  let rewrite s k sha3 =
+  let rewrite s k sha3 key0 =
     match put_chunk s k with
     | Copied ->
       (match probe_full s k sha3 with
-       | Healthy -> Copied
+       | Healthy ->
+         if (=) key0 ""
+         then Copied
+         else (match put_tags s k key0 with
+               | Present -> Copied
+               | x -> x)
        | NoAnswer c -> Retry c
        | _ -> Retry bad_hash)
     | Present ->
       (match probe_full s k sha3 with
-       | Healthy -> Copied
+       | Healthy ->
+         if (=) key0 ""
+         then Copied
+         else (match put_tags s k key0 with
+               | Present -> Copied
+               | x -> x)
        | NoAnswer c -> Retry c
        | _ -> Retry bad_hash)
     | x -> x
 
   (** val repair_copy :
-      (string -> string) -> sink_type -> string -> copy_result **)
+      (string -> string) -> (string -> string) -> sink_type -> string ->
+      copy_result **)
 
-  let repair_copy expected s k =
+  let repair_copy expected tagkey s k =
     let sha3 = expected k in
     if (=) sha3 ""
     then Failed bad_hash
@@ -5842,20 +6181,20 @@ module Distribution =
          then Failed bad_hash
          else (match probe_full s k sha3 with
                | Healthy -> Present
-               | Lost -> rewrite s k sha3
+               | Lost -> rewrite s k sha3 (tagkey k)
                | NoAnswer c -> Retry c
                | _ ->
                  (match sink_remove s k with
-                  | Copied -> rewrite s k sha3
-                  | Present -> rewrite s k sha3
+                  | Copied -> rewrite s k sha3 (tagkey k)
+                  | Present -> rewrite s k sha3 (tagkey k)
                   | x -> x))
 
   (** val repair :
-      (string -> string) -> (sink_type * string list) list -> (sink_type,
-      string) final list * measurement list **)
+      (string -> string) -> (string -> string) -> (sink_type * string list)
+      list -> (sink_type, string) final list * measurement list **)
 
-  let repair expected p =
-    run_all (repair_copy expected) no_hedge p
+  let repair expected tagkey p =
+    run_all (repair_copy expected tagkey) no_hedge p
 
   module DurationOrder =
    struct
@@ -6421,14 +6760,14 @@ module Distribution =
     | None -> None
 
   (** val get_chunks :
-      string -> n -> bool -> (string -> n) -> (string -> string) -> sink_type
-      list -> source list -> (string * string list) list -> (sink_type,
-      string) final list * measurement list **)
+      string -> n -> bool -> (string -> n) -> (string -> string) -> (string
+      -> string) -> sink_type list -> source list -> (string * string list)
+      list -> (sink_type, string) final list * measurement list **)
 
-  let get_chunks tag time_value explore lot expected sinks srcs todo =
+  let get_chunks tag time_value explore lot expected tagkey sinks srcs todo =
     fetch sink_name (fun h ->
-      run_all (get_verified tag expected) (hedge_lookup sinks h)) sinks
-      time_value explore lot (S (weight todo)) srcs todo [] []
+      run_all (get_verified tag expected tagkey) (hedge_lookup sinks h))
+      sinks time_value explore lot (S (weight todo)) srcs todo [] []
  end
 
 module Processor =

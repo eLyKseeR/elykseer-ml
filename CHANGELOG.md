@@ -4,6 +4,11 @@
 
 ### Add
 
+- tags next to the chunks (`doc/11_Sinks_and_Sources.md` §7.3): `PUT` and `--repair` store 17 HMAC-SHA3-256
+  tags of every chunk as `<chunk>.tag`, with keys derived from the assembly id. Where no hash is recorded,
+  `GET` and `lxr_audit` verify against them, so a damaged copy is found without a record. Chunks without
+  tags stay valid; run `PUT` again to add them. A `PUT` takes one more upload per chunk (and one more
+  message per chunk in IMAP); `--dry-run` counts it
 - new sinks, types `WebDAV`, `SFTP`, `rclone` and `IMAP` in the sink configuration (`doc/11_Sinks_and_Sources.md` §4, §9).
   They share one proved implementation with the S3 sink (`ObjectSink`); the low-level access is in
   `elykseer-base` (`davaccess`, `sftpaccess`, `imapaccess`, `rcloneaccess`). Values that reach a command
@@ -22,6 +27,8 @@
 
 ### Fix
 
+- IMAP: only messages with exactly the wanted subject are used. The search of Dovecot 2.4 also returns
+  messages with a similar one
 - S3: the region that signs a request was taken from the host name also for IP addresses and hosts
   that do not name one (`s3.example.com` gave region `s3`), so servers that check it refused every request;
   now a label that looks like a region (`eu-west-3`) or `us-east-1`

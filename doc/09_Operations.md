@@ -70,7 +70,7 @@ to be fastest and cheapest (see [11 §6](11_Sinks_and_Sources.md#6-sourcing-get)
 - give the same `-m <metrics>` every time: transfers are measured per machine, and a sink that failed lately is left alone for a while. The repository is not needed for a restore
 - a chunk is checked against the recorded hash; a sink that delivers something else is named, and the chunk comes from another one. Run `lxr_audit` afterwards
 - a chunk is received into a `*.part` file and moved to its place once verified. A chunk in `-x` that differs from the record is replaced by a verified copy and kept as `<key>.<hash>.corrupt`; without a good copy it stays as it is. Delete `*.corrupt` files once they are not needed, and `*.part` files of killed runs
-- an assembly without a record has no hashes: `GET` can only check sizes, also of chunks that are in `-x` already. Run `lxr_distribute -d PUT -D` with good chunks to add them
+- an assembly without a record has no hashes: `GET` checks a fetched chunk against the tags next to it on the sink (`<chunk>.tag`, written by `PUT`), without tags only its size; chunks that are in `-x` already are only checked for their size. Run `lxr_distribute -d PUT -D` with good chunks to add the hashes
 - a sink that does not answer is retried according to its `retry` settings (S3 by default up to 10 minutes) before its chunks are taken from elsewhere
 - check prices before a large restore: `lxr_distribute -d GET -D <db> ... --dry-run`
 
@@ -92,7 +92,7 @@ lxr_audit -d "$DB" -m /var/lib/lxr/metrics -c sinks.json -i $MYID --repair
 - the results are kept in the repository `-m`. It is not needed for a restore: no backup of it is needed, and it may be deleted
 - a copy listed as `missing`, `wrong-size` or `corrupt`: run again with `--repair`. A healthy copy is fetched, checked against the recorded hash, and written to the sink; a `corrupt` or `wrong-size` object is removed before. Nothing is changed without a good chunk in hand, and healthy or unreachable copies are never touched. Chunks without a recorded hash, sinks without the role `put` and chunks without a healthy copy are listed as not repaired. In an IMAP mailbox only the messages of that chunk are removed, never others that are marked as deleted
 - `AT RISK` means a chunk has no healthy copy left: the files of that assembly cannot be restored from the sinks
-- copies recorded without hashes (found by `GET` without a record) are only checked for their size; a `PUT -D` with the chunks adds the hashes
+- copies recorded without hashes (found by `GET` without a record) are checked against their tags; those without tags only for their size, and the report counts them. A `PUT -D` with the chunks adds hashes and tags
 
 ## Exit codes
 

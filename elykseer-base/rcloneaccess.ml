@@ -72,9 +72,9 @@ let head s ~resource =
     end
   | code, _ -> code, 0
 
-let range s ~resource ~offset ~length =
+let range s ~resource ~key ~offset ~length =
   match run s [ "cat"; "--offset"; string_of_int offset; "--count"; string_of_int length; "--"; resource ] with
-  | 0, data -> 0, String.length data, Elykseer_crypto.Sha3_256.string data
+  | 0, data -> 0, String.length data, Curlio.digest ~key ~offset ~length data
   | code, _ -> code, 0, ""
 
 (* the chunk keys below [base] ("remote:path") *)

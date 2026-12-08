@@ -24,14 +24,24 @@ let usage_msg = "lxr_probe -c sinks.json [--insecure] < requests"
 
 let anon_args_fun a = raise (Arg.Bad (Printf.sprintf "unexpected argument: '%s'" a))
 
-let probe sink (r : Probeio.request) =
+(* the result, and what was compared: a chunk without tags is only asked for its size.
+   [tmp] receives the tags *)
+let check tmp sink (r : Probeio.request) size =
+  let digest = Distribution.sink_digest sink r.key r.tagkey in
+  if r.tagkey = "" then (Distribution.probe size digest r.mode, r.mode) else
+    let segment = match r.mode with Distribution.ProbeRange (i, _) -> Some i | _ -> None in
+    let result, compared =
+      Distribution.probe_tagged size (fun () -> Distribution.get_tags sink r.key tmp) digest segment in
+    (result, if compared then r.mode else Distribution.ProbeExists)
+
+let probe tmp sink (r : Probeio.request) =
   let t0 = Elykseer_base.Clock.now_us () in
   let size = Distribution.sink_size sink r.key in
   let t1 = Elykseer_base.Clock.now_us () in
-  let result = Distribution.probe size (Distribution.sink_hash_range sink r.key) r.mode in
+  let result, mode = check tmp sink r size in
   let t2 = Elykseer_base.Clock.now_us () in
   { Probeio.rsink = r.sink; rkey = r.key; result; lat_us = t1 - t0; us = t2 - t0;
-    bytes = Conversion.n2i (Distribution.probe_bytes r.mode result) }
+    bytes = Conversion.n2i (Distribution.probe_bytes mode result) }
 
 let main () = Arg.parse argspec anon_args_fun usage_msg;
   Cli.require argspec usage_msg [("-c", !arg_configpath)];
@@ -47,6 +57,9 @@ let main () = Arg.parse argspec anon_args_fun usage_msg;
   let sinks = match Sinkconfig.load ~insecure:!arg_insecure conf !arg_configpath with
     | Ok (_, sinks) -> sinks
     | Error msg -> Printf.eprintf "%s\n" msg; exit 2 in
+  let dir = Filename.temp_dir "lxr_probe" "" in
+  let tmp = Filename.concat dir "tags" in
+  Fun.protect ~finally:(fun () -> ignore (Sys.command (Filename.quote_command "rm" ["-rf"; dir]))) @@ fun () ->
   let rec loop code =
     match In_channel.input_line stdin with
     | None -> code
@@ -59,7 +72,7 @@ let main () = Arg.parse argspec anon_args_fun usage_msg;
         match List.find_opt (fun s -> Distribution.sink_name s = r.sink) sinks with
         | None -> invalid (Printf.sprintf "sink '%s' is not configured" r.sink)
         | Some s ->
-          let response = probe s r in
+          let response = probe tmp s r in
           output_string out (Probeio.response_to_line response ^ "\n");
           flush out;
           loop (if Distribution.is_healthy response.result then code else max code 1) in

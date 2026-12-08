@@ -84,7 +84,8 @@ class H(socketserver.StreamRequestHandler):
         with lock:
             if sub == "SEARCH":
                 text = unquote(args.split("SUBJECT ", 1)[1])
-                found = [u for u, (d, gone) in sorted(messages.items()) if not gone and text in subject(d)]
+                # looser than a substring, as Dovecot: "[x]" also finds "[x.tag]"
+                found = [u for u, (d, gone) in sorted(messages.items()) if not gone and text.rstrip("]") in subject(d)]
                 self.send("* SEARCH" + "".join(" %d" % u for u in found))
             else:
                 which, _, what = args.partition(" ")

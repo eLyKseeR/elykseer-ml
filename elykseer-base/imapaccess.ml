@@ -65,9 +65,25 @@ let search s subject =
           | _ -> []))
     (command s (Printf.sprintf "UID SEARCH UNDELETED HEADER SUBJECT \"%s\"" subject))
 
+(* the messages with exactly this subject. A search is looser than that: Dovecot 2.4
+   also answers "[x.lxr.tag]" to "[x.lxr]". One request per message found: libcurl
+   returns nothing for a FETCH of several.
+   shortcut: a server that sends the subject as a literal is not understood *)
+let messages s subject =
+  let quoted = "\"" ^ subject ^ "\"" in
+  let n = String.length quoted in
+  let rec holds answer i =
+    i + n <= String.length answer && (String.sub answer i n = quoted || holds answer (i + 1)) in
+  Result.bind (search s subject) (fun uids ->
+      List.fold_left (fun found uid ->
+          Result.bind found (fun found ->
+              Result.map (fun answer -> if holds answer 0 then uid :: found else found)
+                (command s (Printf.sprintf "UID FETCH %d (ENVELOPE)" uid))))
+        (Ok []) uids)
+
 (* the newest message with the subject *)
 let find s subject =
-  match search s subject with
+  match messages s subject with
   | Error code -> Error code
   | Ok [] -> Error not_found
   | Ok (u :: us) -> Ok (List.fold_left max u us)
@@ -123,18 +139,18 @@ let head s ~subject =
       | Error code -> code, 0
 
 (* shortcut: the whole message is downloaded for a part of it *)
-let range s ~subject ~offset ~length =
+let range s ~subject ~key ~offset ~length =
   match content s subject with
   | Error code -> code, 0, ""
   | Ok data ->
     let n = max 0 (min length (String.length data - offset)) in
     let part = if n = 0 then "" else String.sub data offset n in
-    ok, n, Elykseer_crypto.Sha3_256.string part
+    ok, n, Curlio.digest ~key ~offset ~length part
 
 (* removes every message with the subject. UID EXPUNGE (UIDPLUS) removes only that
    message: a plain EXPUNGE would also remove others that are marked as deleted *)
 let delete s ~subject =
-  match search s subject with
+  match messages s subject with
   | Error code -> code
   | Ok [] -> not_found
   | Ok uids ->
@@ -165,4 +181,4 @@ let list s ~prefix =
           | Some k when k - j >= t && String.sub answer j t = tag ->
             keys (k + 1) (String.sub answer (j + t) (k - j - t) :: acc)
           | _ -> keys (j + 1) acc in
-      List.sort_uniq compare (keys 0 [])
+      List.sort_uniq compare (List.filter (fun k -> Filename.check_suffix k ".lxr") (keys 0 []))

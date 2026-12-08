@@ -72,10 +72,10 @@ let head s ~resource =
     if n >= 0 then ok, n
     else (Printf.eprintf "no size for %s\n%!" resource; Curlio.local_io_error, 0)
 
-let range s ~resource ~offset ~length =
+let range s ~resource ~key ~offset ~length =
   match request s ~setup:(fun c -> Curl.set_range c (Printf.sprintf "%d-%d" offset (offset + length - 1))) resource with
   | Error code -> code, 0, ""
-  | Ok (_, body, _) -> ok, String.length body, Elykseer_crypto.Sha3_256.string body
+  | Ok (_, body, _) -> ok, String.length body, Curlio.digest ~key ~offset ~length body
 
 let entries s dir =
   match request s ~setup:(fun c -> Curl.set_ftplistonly c true) (dir ^ "/") with

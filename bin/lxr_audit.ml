@@ -94,18 +94,26 @@ let stamp s =
 let candidate i (c : copy) =
   let before f = match c.previous with Some m -> f m | None -> "" in
   { Distribution.c_id = Conversion.i2n i;
-    c_hashed = c.chunk.sha3 <> "" && List.length c.chunk.segments = Conversion.n2i Distribution.segments;
+    c_hashed = true;      (* data can be checked: against the record, else against the tags on the sink *)
     c_damaged = Probeio.result_of_name (before (fun m -> m.result)) = Some Distribution.Damaged;
     c_sampled = stamp (before (fun m -> m.sampled));
     c_full = stamp (before (fun m -> m.full_checked));
     c_lot = Conversion.i2n (Random.bits ()) }
 
+let has_hashes (c : copy) =
+  c.chunk.sha3 <> "" && List.length c.chunk.segments = Conversion.n2i Distribution.segments
+
+(* the tag key of a request that reads data of a copy without recorded hashes *)
+let tagkey_of (c : copy) mode =
+  if has_hashes c || mode = Distribution.ProbeExists then ""
+  else Distribution.chunk_tag_key c.aid c.chunk.key
+
 let mode_of (c : copy) cand = function
   | Distribution.ByExists -> Distribution.ProbeExists
-  | Distribution.ByFull -> Distribution.ProbeFull c.chunk.sha3
+  | Distribution.ByFull -> Distribution.ProbeFull (if has_hashes c then c.chunk.sha3 else "")
   | Distribution.ByRange ->
     let i = Distribution.segment_of cand in
-    Distribution.ProbeRange (i, List.nth c.chunk.segments (Conversion.n2i i))
+    Distribution.ProbeRange (i, if has_hashes c then List.nth c.chunk.segments (Conversion.n2i i) else "")
 
 (* the lxr_probe next to this program, else the one on the PATH *)
 let probe_program () =
@@ -169,21 +177,32 @@ type checked = {
   result : Distribution.probe_result
 }
 
+(* data of the copy should have been read, but the sink holds no tags for it *)
+let untagged (c : checked) =
+  match c.mode, c.response with
+  | Some mode, Some r -> tagkey_of c.copy mode <> "" && Distribution.is_healthy c.result && r.bytes = 0
+  | _ -> false
+
 (* what to keep of a check; the times of earlier ones stay *)
 let to_check now (c : checked) =
   match c.mode with
   | None -> c.copy.previous
   | Some mode ->
     let before f = match c.copy.previous with Some m -> f m | None -> "" in
+    (* a damaged copy stays so when its tags are gone *)
+    let seen = if untagged c then Distribution.NoAnswer Distribution.no_result else c.result in
     let remembered = match Probeio.result_of_name (before (fun m -> m.result)) with
-      | Some old -> Distribution.remember old c.result
-      | None -> c.result in
+      | Some old when old = Distribution.Damaged -> Distribution.remember old seen
+      | _ -> c.result in
     let full = match mode with Distribution.ProbeFull _ -> true | _ -> false in
+    let read = if untagged c then Distribution.ProbeExists else mode in
+    (* [sampled] and [full_checked] also move on without tags, so that such copies do
+       not stay first in line *)
     Some { Relmetrics.key = c.copy.chunk.key; sink = c.copy.sink;
-           result = Probeio.result_name remembered; mode = Probeio.mode_name mode; checked = now;
+           result = Probeio.result_name remembered; mode = Probeio.mode_name read; checked = now;
            sampled = if mode = Distribution.ProbeExists then before (fun m -> m.sampled) else now;
            full_checked = if full then now else before (fun m -> m.full_checked);
-           verified_full = if full && Distribution.is_healthy c.result then now else before (fun m -> m.verified_full) }
+           verified_full = if full && Distribution.is_healthy c.result && not (untagged c) then now else before (fun m -> m.verified_full) }
 
 let median = function
   | [] -> 0
@@ -225,13 +244,17 @@ let repair conf checked =
           if c.copy.chunk.key = key && Distribution.is_healthy c.result then Some c.copy.sink else None) checked in
       let held = List.sort_uniq compare (List.map (fun c -> c.copy.chunk.key) possible)
                  |> List.map (fun key -> (key, healthy key)) in
-      let fetched = Sourcing.fetch src ~expected held in
+      (* only chunks with a recorded hash are fetched: the tags are not needed for them *)
+      let fetched = Sourcing.fetch src ~expected ~tagkey:(fun _ -> "") held in
       let here c = not (List.mem c.copy.chunk.key fetched.missing) in
       let plan = List.map (fun sink ->
           (sink, List.filter_map (fun c ->
                if c.copy.sink = Distribution.sink_name sink && here c then Some c.copy.chunk.key else None) possible))
           src.sinks in
-      let results, _ = Distribution.repair expected plan in
+      let tagkeys = Hashtbl.create 64 in
+      List.iter (fun c -> Hashtbl.replace tagkeys c.copy.chunk.key (Distribution.chunk_tag_key c.copy.aid c.copy.chunk.key)) possible;
+      let tagkey key = Option.value (Hashtbl.find_opt tagkeys key) ~default:"" in
+      let results, _ = Distribution.repair expected tagkey plan in
       let repaired c = List.exists (fun (f : _ Distribution.final) ->
           Distribution.sink_name f.f_sink = c.copy.sink && f.f_key = c.copy.chunk.key
           && Distribution.is_ok f.f_result) results in
@@ -274,7 +297,9 @@ let report_costs costs currency checked =
         let spent = match c.response with
           | None -> 0.
           | Some r ->
-            let requests = if r.bytes > 0 then 2 else 1 in
+            (* size, data, and for the tags another size and download *)
+            let tags = match c.mode with Some m when tagkey_of c.copy m <> "" && r.bytes > 0 -> 2 | _ -> 0 in
+            let requests = (if r.bytes > 0 then 2 else 1) + tags in
             float_of_int requests *. p.get_per_1000 /. 1000. +. gb r.bytes *. p.egress_gb in
         (storage +. gb (Conversion.n2i Distribution.chunk_size) *. p.storage_gb_month, audit +. spent))
       (0., 0.) checked in
@@ -325,7 +350,8 @@ let main () = Arg.parse argspec anon_args_fun usage_msg;
       Hashtbl.replace modes i (mode_of copies.(i) cand depth))
     (Distribution.select full_ppm sample_ppm candidates);
   let requests = Hashtbl.fold (fun i mode acc ->
-      { Probeio.sink = copies.(i).sink; key = copies.(i).chunk.key; mode } :: acc) modes [] in
+      { Probeio.sink = copies.(i).sink; key = copies.(i).chunk.key; mode;
+        tagkey = tagkey_of copies.(i) mode } :: acc) modes [] in
   let answers = probe_all names requests in
   let checked = List.mapi (fun i copy ->
       let mode = Hashtbl.find_opt modes i in
@@ -346,6 +372,10 @@ let main () = Arg.parse argspec anon_args_fun usage_msg;
       if not (Distribution.is_healthy c.result) then
         Printf.printf "%s %s %s: %s\n" (Assembly.short_aid c.copy.aid) c.copy.sink c.copy.chunk.key (Probeio.result_name c.result))
     checked;
+  let bare = List.length (List.filter untagged checked) in
+  if bare > 0 then
+    Printf.printf "%d cop%s without a recorded hash and without tags: only the size was checked\n"
+      bare (if bare = 1 then "y" else "ies");
   List.iter (report_sink checked) (List.sort_uniq compare (List.map (fun c -> c.copy.sink) checked));
   let safe = List.map (report_assembly checked) records |> List.for_all Fun.id in
   report_costs costs (Sinkconfig.currency jconf) checked;

@@ -349,7 +349,7 @@ check "both sinks are used" grep -q "FS s1, 8 chunks" out.log
 K=$(cd sink1 && find . -name '*.lxr' | sed 's|^./||' | sort | sed -n 1p)
 printf 'damaged damaged!' | dd of="sink1/${K}" bs=1 seek=100000 conv=notrunc 2> /dev/null
 expect 0 "GET with a corrupt copy" from g4 slow.json
-check "the sink and the chunk are named" grep -q "sink 's1' delivered a chunk that differs from the recorded hash: ${K}" out.log
+check "the sink and the chunk are named" grep -q "sink 's1' delivered a chunk that differs from the recorded hash or its tag: ${K}" out.log
 check "the chunk is the recorded one" cmp -s "chunks/${K}" "g4/${K}"
 # a chunk is only moved to its place once it is verified
 echo '{ "sinks": [ { "type": "FS", "name": "s1", "credentials": { "user": "*" }, "access": { "basepath": "'"${WORK}"'/sink1" } } ] }' > only1.json
@@ -379,7 +379,7 @@ fi
 rm -rf dry1 dry2 && mkdir dry1 dry2
 sed "s|${WORK}/sink1|${WORK}/dry1|; s|${WORK}/sink2|${WORK}/dry2|" dear.json > dry.json
 expect 0 "PUT --dry-run" distribute -d PUT -D db -x chunks -c dry.json -m nometrics --dry-run 16 16
-check "upload cost" grep -q "upload cost: 16.000000" out.log
+check "upload cost" grep -q "upload cost: 32.000000" out.log
 check "storage cost" grep -q "monthly storage cost: 4.194304" out.log
 check "no chunk is copied" test "$(find dry1 dry2 -name '*.lxr' | wc -l | tr -d ' ')" -eq 0
 check "no repository is created" test ! -e nometrics

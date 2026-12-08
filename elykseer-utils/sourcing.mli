@@ -62,5 +62,6 @@ type fetched = {
 }
 
 (* brings the chunks [held] (key, names of the sinks that hold it) into the chunk
-   directory, each from the best source, verified against [expected] *)
-val fetch : t -> expected:(string -> string) -> (string * string list) list -> fetched
+   directory, each from the best source, verified against [expected]; a chunk without
+   a hash against the tags on the sink, with the key [tagkey] ("": not checked) *)
+val fetch : t -> expected:(string -> string) -> tagkey:(string -> string) -> (string * string list) list -> fetched

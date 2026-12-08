@@ -1,6 +1,6 @@
 open Elykseer__Lxr
 
-type request = { sink : string; key : string; mode : Distribution.probe_mode }
+type request = { sink : string; key : string; mode : Distribution.probe_mode; tagkey : string }
 
 type response = {
   rsink : string;
@@ -11,12 +11,14 @@ type response = {
   bytes : int
 }
 
+let is_hex64 s =
+  String.length s = 64 && String.for_all (function '0'..'9' | 'a'..'f' -> true | _ -> false) s
+
 (* "ab/cd/<cident>.lxr" with a SHA3-256 as identifier: nothing else reaches a sink *)
 let valid_key k =
   String.length k = 74 &&
   let cident = String.sub k 6 64 in
-  String.for_all (function '0'..'9' | 'a'..'f' -> true | _ -> false) cident
-  && Distribution.chunk_key_of_cid cident = k
+  is_hex64 cident && Distribution.chunk_key_of_cid cident = k
 
 let result_name = function
   | Distribution.Healthy -> "ok"
@@ -39,10 +41,11 @@ let mode_name = function
   | Distribution.ProbeFull _ -> "full"
 
 let request_to_line r =
+  let against sha3 = if r.tagkey = "" then [ "sha3", `String sha3 ] else [ "tagkey", `String r.tagkey ] in
   let data = match r.mode with
     | Distribution.ProbeExists -> []
-    | Distribution.ProbeRange (segment, sha3) -> [ "segment", `Int (Conversion.n2i segment); "sha3", `String sha3 ]
-    | Distribution.ProbeFull sha3 -> [ "sha3", `String sha3 ] in
+    | Distribution.ProbeRange (segment, sha3) -> ("segment", `Int (Conversion.n2i segment)) :: against sha3
+    | Distribution.ProbeFull sha3 -> against sha3 in
   Yojson.Basic.to_string
     (`Assoc ([ "sink", `String r.sink; "key", `String r.key; "mode", `String (mode_name r.mode) ] @ data))
 
@@ -51,7 +54,12 @@ let request_of_line line =
   try
     let j = Yojson.Basic.from_string line in
     let str k = member k j |> to_string in
-    let sha3 () = match str "sha3" with "" -> failwith "empty sha3" | h -> h in
+    let tagkey = match member "tagkey" j |> to_string_option with
+      | None -> ""
+      | Some k when is_hex64 k -> k
+      | Some _ -> failwith "not a tag key" in
+    (* with a tag key the expected value comes from the sink *)
+    let sha3 () = if tagkey <> "" then "" else match str "sha3" with "" -> failwith "empty sha3" | h -> h in
     let key = str "key" in
     if not (valid_key key) then failwith (Printf.sprintf "not a chunk key: '%s'" key);
     let mode = match str "mode" with
@@ -62,7 +70,7 @@ let request_of_line line =
         if i < 0 || i >= Conversion.n2i Distribution.segments then failwith "no such segment";
         Distribution.ProbeRange (Conversion.i2n i, sha3 ())
       | m -> failwith (Printf.sprintf "unknown mode '%s'" m) in
-    Ok { sink = str "sink"; key; mode }
+    Ok { sink = str "sink"; key; mode; tagkey = if mode = Distribution.ProbeExists then "" else tagkey }
   with Failure msg | Yojson.Json_error msg | Type_error (msg, _) -> Error msg
 
 let response_to_line r =

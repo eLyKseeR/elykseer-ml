@@ -43,6 +43,7 @@ chmod 600 sinks.json
 head -c 100000 /dev/urandom > a.bin
 "${BIN}/lxr_backup.exe" -x chunks -d db -n 16 -i "${MYID}" a.bin > out.log 2>&1 || { cat out.log; exit 1; }
 AID=$("${BIN}/lxr_relfiles.exe" -d db -i "${MYID}" a.bin | sed -n 2p | cut -d, -f6 | tr -d '"')
+cp -R db db0     # the keys, but no record of a distribution
 KEYS=$(cd chunks && find . -name '*.lxr' | sed 's|^./||' | sort)
 K1=$(echo "${KEYS}" | sed -n 1p); K2=$(echo "${KEYS}" | sed -n 2p); K3=$(echo "${KEYS}" | sed -n 3p)
 
@@ -76,6 +77,20 @@ head -c 1000 /dev/urandom > short.bin
 head -c 262144 /dev/urandom > other.bin
 expect 0 "truncating an object" ctl upload "${K2}" short.bin
 expect 0 "damaging an object" ctl upload "${K3}" other.bin
+# without a record the tags next to the chunks find the damaged copy
+nodb() { "${BIN}/lxr_distribute.exe" -a "${AID}" -i "${MYID}" -n 16 -c sinks.json ${INSECURE} -d GET "$@" 16; }
+expect 1 "get without a record" nodb -x bare
+check "the damaged copy is found by its tag" grep -q "differs from the recorded hash or its tag: ${K3}" out.log
+check "it does not reach its place" test ! -e "bare/${K3}"
+check "the others are fetched" test "$(find bare -name '*.lxr' | wc -l | tr -d ' ')" -eq 13
+check "no temporary files are left" test -z "$(find bare -name '*.part')"
+expect 0 "removing its tags" ctl remove "${K3}.tag"
+expect 1 "get without a record and tags" nodb -x bare2
+check "a chunk without tags is taken as it is" cmp -s other.bin "bare2/${K3}"
+expect 0 "put writes the tags again" distribute -d PUT -x chunks 16
+expect 0 "damaging the object again" ctl upload "${K3}" other.bin
+expect 0 "truncating the other again" ctl upload "${K2}" short.bin
+expect 0 "and removing the first" ctl remove "${K1}"
 expect 1 "audit of damaged copies" audit --sample 0 --full 1
 check "a missing copy" grep -q "sut ${K1}: missing" out.log
 check "a truncated copy" grep -q "sut ${K2}: wrong-size" out.log
@@ -84,6 +99,15 @@ check "the others are healthy" grep -q "13 of 16 copies healthy" out.log
 expect 1 "get with damaged copies fails" distribute -d GET -x got2
 check "none of them reaches its place" test ! -e "got2/${K1}" -a ! -e "got2/${K2}" -a ! -e "got2/${K3}"
 check "the others are fetched" test "$(find got2 -name '*.lxr' | wc -l | tr -d ' ')" -eq 13
+
+# a record from discovery has no hashes: the audit checks against the tags
+expect 1 "get that discovers the copies" distribute -D db0 -d GET -x got3
+audit0() { "${BIN}/lxr_audit.exe" -d db0 -m metrics0 -c sinks.json -i "${MYID}" -a "${AID}" ${INSECURE} "$@"; }
+expect 1 "audit of a record without hashes" audit0 --full 1
+check "finds the corrupt copy by its tag" grep -q "sut ${K3}: corrupt" out.log
+check "the others are healthy" grep -q "13 of 14 copies healthy" out.log
+expect 1 "and by one segment" audit0 --full 0 --sample 1
+check "the corrupt copy stays so" grep -q "sut ${K3}: corrupt" out.log
 
 # repair needs a healthy copy elsewhere: a second sink, a local directory
 mkdir second

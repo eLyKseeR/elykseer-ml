@@ -166,7 +166,7 @@ let lots held =
   List.iter (fun (k, _) -> Hashtbl.replace table k (Conversion.i2n (Random.State.full_int random 1_000_000_000_000))) held;
   Hashtbl.find table
 
-let fetch t ~expected held =
+let fetch t ~expected ~tagkey held =
   (* the chunk directory is a source too *)
   let state (k, _) =
     let path = Filename.concat t.conf.path_chunks k in
@@ -191,10 +191,10 @@ let fetch t ~expected held =
     let results, ms =
       Distribution.get_chunks tag (Conversion.i2n t.time_value)
         (t.metrics <> "")          (* only explore if the measurements are kept *)
-        (lots todo) expected usable srcs todo in
+        (lots todo) expected tagkey usable srcs todo in
     List.iter (fun (f : _ Distribution.final) ->
         if f.f_result = Distribution.Failed Distribution.bad_hash then
-          Printf.eprintf "sink '%s' delivered a chunk that differs from the recorded hash: %s\n%!"
+          Printf.eprintf "sink '%s' delivered a chunk that differs from the recorded hash or its tag: %s\n%!"
             (Distribution.sink_name f.f_sink) f.f_key)
       results;
     note t ms;

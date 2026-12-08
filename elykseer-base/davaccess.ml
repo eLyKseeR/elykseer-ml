@@ -72,11 +72,11 @@ let head s ~resource =
     if n >= 0 then code, n
     else (Printf.eprintf "no size in the answer for %s\n%!" resource; Curlio.local_io_error, 0)
 
-(* the status, the number of bytes received and their SHA3; nothing is written *)
-let range s ~resource ~offset ~length =
+(* the status, the number of bytes received and their digest; nothing is written *)
+let range s ~resource ~key ~offset ~length =
   match request s ~setup:(fun c -> Curl.set_range c (Printf.sprintf "%d-%d" offset (offset + length - 1))) resource with
   | Error code -> code, 0, ""
-  | Ok (code, body, _) -> code, String.length body, Elykseer_crypto.Sha3_256.string body
+  | Ok (code, body, _) -> code, String.length body, Curlio.digest ~key ~offset ~length body
 
 (* the names in a collection, from the href elements of a PROPFIND, whatever their
    namespace prefix *)

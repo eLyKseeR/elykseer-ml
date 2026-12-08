@@ -96,12 +96,12 @@ let head_object ~protocol ~host ~port ~user ~password ~resource =
     | Some n -> resp.code, n
     | None -> Printf.eprintf "no size in the answer for %s\n" resource; Curlio.local_io_error, 0
 
-(* the status, the number of bytes received and their SHA3; nothing is written *)
-let get_range ~protocol ~host ~port ~user ~password ~resource ~offset ~length =
+(* the status, the number of bytes received and their digest; nothing is written *)
+let get_range ~protocol ~host ~port ~user ~password ~resource ~key ~offset ~length =
   let range = Printf.sprintf "%d-%d" offset (offset + length - 1) in
   match request ~protocol ~host ~port ~user ~password ~meth:Ezcurl.GET ~range resource with
   | Error code -> code, 0, ""
-  | Ok resp -> resp.code, String.length resp.body, Elykseer_crypto.Sha3_256.string resp.body
+  | Ok resp -> resp.code, String.length resp.body, Curlio.digest ~key ~offset ~length resp.body
 
 (* the text of every <tag>..</tag> in s *)
 let extract_all tag s =
@@ -128,6 +128,6 @@ let list_objects ~protocol ~host ~port ~user ~password ~prefix =
     let n = String.length pre in
     extract_all "Key" resp.body
     |> List.filter_map (fun k ->
-        if String.length k > n && String.sub k 0 n = pre then Some (String.sub k n (String.length k - n)) else None)
+        if String.length k > n && String.sub k 0 n = pre && Filename.check_suffix k ".lxr" then Some (String.sub k n (String.length k - n)) else None)
   | Ok resp -> Printf.eprintf "error HTTP %d listing %s\n" resp.code pre; []
   | Error _ -> []

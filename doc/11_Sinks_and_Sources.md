@@ -2,7 +2,7 @@
 
 # Sinks and sources — plan
 
-Status: **phases 1 to 4 (§12) are implemented**, the rest is a proposal. This document plans (1) a record of which sink holds which chunk, (2) checking
+Status: **phases 1 to 5 (§12) are implemented**, the rest is a proposal. This document plans (1) a record of which sink holds which chunk, (2) checking
 that the sinks still hold what they should, and (3) **sourcing** chunks from several places, with
 access latency, transfer speed and cost, so that faster and cheaper sources get priority. It also
 lists further sinks (WebDAV, SFTP, rclone, IMAP; SMB and NFS through a mount).
@@ -139,6 +139,10 @@ absent object is `Present`: removing is idempotent) and then deletes. `S3`, `Web
 `hash_range` and `remove` and their theorems (`put_copied_is_chunk`, `get_copied_size`, `remove_ok`) are
 proved once. A transport says whether a `put` may add a second object (`skip_present`: IMAP).
 
+Changed and added in phase 5: `hash_range` takes a tag key (`""`: SHA3, else the tag of §7.3), and
+`put_side` / `get_side` write and read a small object next to a chunk. `get_side` asks for the size
+first, so a sink cannot send more than expected.
+
 Limit of the FS sink: a chunk below a directory that cannot be read counts as `Missing`.
 
 ### 3.3 Adding a sink
@@ -155,7 +159,7 @@ Rules every sink follows:
 * `get` writes into the file it is given and leaves there either a chunk of exactly 262 144 bytes or
   nothing. It never writes into the chunk directory's own files (§6.1).
 * `put` is atomic where the protocol allows it (temp name + rename), otherwise the size is checked
-  afterwards. The temporary name differs per sink entry (`<chunk>.<sha3 of the sink name>.part`):
+  afterwards. `put` of the tags happens after that of the chunk. The temporary name differs per sink entry (`<chunk>.<sha3 of the sink name>.part`):
   two entries may share storage and write in parallel.
 * Failures are classified as `Retry` or `Failed`; only the former is retried.
 * Secrets come only from `Sinkcheck.resolve_secret` (`*-env` first) and are never logged.
@@ -268,8 +272,8 @@ planned copy; `run_ok_was_copied`: a reported success is what that sink answered
 3. **Discovery** — for an assembly without a record: every sink is asked for the `size` of every chunk
    (`ask`, `holders`, `holders_have_chunk`). The chunks found are fetched. They are recorded only if
    every sink answered (`all_answered`): a partial record would hide the other copies from the next
-   `GET`. The entry has no hashes: there is nothing to verify a discovered chunk against, and a
-   local chunk may be damaged. A `PUT -D` with the chunks adds them.
+   `GET`. The entry has no hashes: a local chunk may be damaged. A `PUT -D` with the chunks adds them.
+   A discovered chunk is verified against the tags on its sink (§7.3).
 
 In all three cases the chunk is then fetched from **one** of its holders (§6.3).
 
@@ -280,7 +284,9 @@ A chunk is received into a temporary file next to its place (`<key>.<run>.<sink>
 and only then renamed to the key (`get_verified`, `install`). So an interrupted or wrong transfer
 never appears as a chunk. A differing local chunk stays where it is until a verified copy has
 arrived; it is then renamed to `<key>.<its hash>.corrupt`, nothing of it is deleted. A killed run may
-leave `*.part` files, which may be deleted. Without a recorded hash only the size is verified.
+leave `*.part` files, which may be deleted. Without a recorded hash the chunk is verified against the
+tags of the sink it came from (§7.3), and without tags only its size. A local chunk without a record is
+still used as it is.
 
 ### 6.2 Measuring: relation `relmetrics`
 
@@ -362,8 +368,8 @@ Algorithm for one assembly (all `n` chunks needed):
 4. **Rounds** (`fetch`): the assignment is run as a plan (§5.3), the measurements are taken in, and
    every chunk that was not fetched is assigned again without the source that failed, until none is
    left. A source is only left for another after the attempts its `retry` policy allows.
-5. **Verification** (`get_verified`): every fetched chunk is checked against the manifest `sha3`
-   (when known) before it is moved to its place; a mismatch removes the temporary file, counts as
+5. **Verification** (`get_verified`): every fetched chunk is checked against the manifest `sha3`,
+   or else against the tag on its sink, before it is moved to its place; a mismatch removes the temporary file, counts as
    failure of that source, and is reported with sink name and key.
 6. **Circuit breaker** (`breaker`): after 3 consecutive failures a source is skipped for 300 s, then
    tried with one chunk.
@@ -424,6 +430,9 @@ in:  {"sink":"s3_aws","key":"ab/cd/<cident>.lxr","mode":"range","segment":7,"sha
 out: {"sink":"s3_aws","key":"ab/cd/<cident>.lxr","result":"ok","lat_us":48000,"us":99000,"bytes":16384}
 ```
 
+With `"tagkey":"<K_tag>"` instead of `sha3`, the data is compared with the tags on the sink (§7.3). A
+chunk without tags is only asked for its size: the result then has `"bytes":0`.
+
 | mode | checks | download |
 |---|---|---|
 | `exists` | the object is there and has 262 144 bytes | none |
@@ -453,7 +462,8 @@ lxr_audit -d <db> -m <metrics> -c sinks.json -i <myid> [-a <aid>] [--sample P] [
    (default 0.1) the fraction of which one random segment is read; all others get `exists`. Each
    fraction is rounded up and takes the copies read longest ago first (never read before all), plus
    a tenth as many drawn at random. A copy remembered as `corrupt` is always read in full. Copies
-   without hashes can only be checked with `exists`.
+   without hashes are checked against their tags (§7.3); the report counts those that have none. Their
+   times of the last read advance anyway, so that they do not stay first in line.
 3. Start one `lxr_probe` per sink (the one next to `lxr_audit`, else on the `PATH`; argument vector,
    no shell), so the sinks are probed in parallel. A request without a result line counts as
    `unreachable`.
@@ -496,24 +506,41 @@ nothing is known about it), on a sink with the role `put`, of a chunk with a rec
 Theorems: `repair_needs_local` (without a good local chunk the sink is not accessed), `repair_ok`.
 The repair does not change `relchunks`: the copies were recorded already.
 
-### 7.3 Tags on the sinks (phase 5, proposed)
+### 7.3 Tags on the sinks (phase 5)
 
 The SHA3 hashes of §5.2 are only as good as `relchunks`. A tag stored next to the chunk can be
 checked without a record: after losing it, or for copies found by discovery (§6.1).
 
 ```
 K_tag = HMAC-SHA3-256(aid, "lxr chunk tag v1" ‖ chunk_key)
-tag   = HMAC-SHA3-256(K_tag, offset ‖ length ‖ bytes)       offset, length: fixed width
+tag   = HMAC-SHA3-256(K_tag, offset ‖ length ‖ bytes)       offset, length: 8 bytes, big endian
 ```
 
-* 17 tags per chunk (the whole chunk and its 16 segments of 16 KiB), 544 bytes. Offset and length
-  are part of the input, the chunk key is part of the key: a tag cannot be moved elsewhere.
-* Stored as object metadata (S3), which could come with the answer to the size request, or as a
-  file next to the chunk (FS). Existing layouts keep working: chunks without tags stay valid.
+`aid` and `K_tag` enter the HMAC as their 64 hex digits.
+
+* 17 tags per chunk: the whole chunk, then its 16 segments of 16 KiB. Offset and length are part of
+  the input, the chunk key is part of the key: a tag cannot be moved elsewhere.
+* Stored as the object `<chunk_key>.tag` (1088 hex digits) next to the chunk, in every kind of sink;
+  in IMAP a second message. One mechanism for all sinks, at the price of a request: S3 object metadata
+  is not used.
+* `PUT` and `--repair` write them; a copy only counts when they were written. A `PUT` over an existing
+  distribution adds them. No tags are written for a local chunk that differs from the record
+  (`taggable`).
+* Chunks without tags stay valid. An object of another size counts as damaged. Only a transient failure
+  to read the tags is retried; any other one counts as "no tags" (S3 answers 403 for a missing object
+  without the right to list).
+* They are read where no hash is recorded: `GET` (§6.1) and `lxr_audit` (§7.2). A damaged tag next to a
+  recorded copy goes unnoticed until the next `PUT`.
 * The key comes from the `aid` (256 random bits), so no access to `relkeys` is needed. The `aid`
-  itself is never sent, and the key differs per chunk, so a sink cannot group chunks by assembly.
-* Limit: `relchunks` and `relfiles` hold the `aid`. The tags protect against sinks, not against
-  somebody who can read the meta data.
+  itself is never sent, and the key differs per chunk, so a sink cannot group chunks by assembly by
+  their tags.
+* What they do not do: a sink can delete the tags, the chunk is then only checked for its size, as
+  before; the AES-GCM tag of the assembly remains the guarantee. `relchunks` and `relfiles` hold the
+  `aid`, so the tags protect against sinks, not against somebody who can read the meta data.
+* `--repair` still needs a recorded hash.
+
+Theorems: `probe_tagged_healthy`, `put_tagged_ok`, `get_verified_ok` and `get_chunks_verified`
+(`passed`: the recorded hash, else the tags if the sink has any).
 
 ### 7.4 Remote challenges (phase 6, proposed)
 
@@ -554,8 +581,11 @@ Changes to `theories/Distribution.v`:
   `hedges`, `backup_of`, the axiom `race` with its specification, `source_chunks` in `Assembly.v`.
   `run_all` takes the second sinks (`hedge_for`) and keeps `run_all_covers`; `fetch` takes a `round` that
   gets the hedges of the round.
+* Done in phase 5: tags (`chunk_tag_key`, `put_tagged`, `get_tags`, `probe_tagged`), `put_side` and
+  `get_side` in `SINK` (new axioms `hmac_sha3_256`, `buffer_mac`, `write_file`, `read_file`).
 * Update `Assumptions.expected`. After extraction, check that `lxr.ml` still contains the new I/O
-  calls: extraction can drop a call whose result is not used.
+  calls: extraction can drop a call whose result is not used,
+  and a `let` bound call runs where it is bound, not where it is used.
 
 ---
 
@@ -653,7 +683,8 @@ Changes to `theories/Distribution.v`:
   signatures: that needs the conformance tests below.
 * **Sink conformance** (`test/test_sinks.sh`, one script for every sink): put/get roundtrip, second put,
   every copy healthy in full and by segment, a range that differs from its hash, removing (twice),
-  a missing, a truncated and a corrupt object found by the audit, `GET` with damaged copies, repair from a
+  a missing, a truncated and a corrupt object found by the audit, a corrupt one found by its tag without
+  a record (`GET`, and the audit of a discovered record), `GET` with damaged copies, repair from a
   second sink, no partial object after a transfer killed at three moments (with its process group).
   The sink is damaged behind the back of the tools by `test/sinkctl.ml`. Two runs:
   * `dune test` (`test/servers/run_standins.sh`): FS; S3, WebDAV and IMAP against small Python servers
@@ -676,7 +707,7 @@ Changes to `theories/Distribution.v`:
 | **2 check** (done) | `size` / `hash_range`, discovery, `lxr_probe`, `lxr_audit`, check results in `relmetrics` | a lost or damaged copy is reported |
 | **3 sourcing** (done) | transfer measurements, cost in the score, selection in Coq, `lxr_restore --sources`, parallel transfers | faster and cheaper sources measurably preferred |
 | **4 more** (done) | WebDAV, SFTP, rclone, IMAP (SMB and NFS: not done, use a mount); `lxr_audit --repair`; p95 and hedging; sourcing inside `Assembly.recall` | each sink passes the conformance tests |
-| **5 tags** | HMAC-SHA3-256, tags next to the chunks (§7.3) | a damaged copy is found without a record |
+| **5 tags** (done) | HMAC-SHA3-256, tags next to the chunks (§7.3) | a damaged copy is found without a record |
 | **6 challenges** | remote program, expected answers in `relchunks` (§7.4) | a copy is checked without downloading it |
 
 ---
@@ -703,10 +734,9 @@ Open:
 * An encrypted copy of `relchunks` on the sinks, for a restore on a new machine without the database
   backup? Today the database backup is needed anyway, it holds the keys.
 * When to squash the history of `relmetrics`.
-* Entries found by discovery have no hashes, so only their size can be
-  checked. A `PUT -D` with the chunks adds them. Should `lxr_audit` be able to take them from a
-  chunk directory?
-* Phase 5: HMAC-SHA3-256 is `Elykseer_crypto.Hmac.Sha3_256`; require `elykseer_crypto` >= 3.0.3, where
-  `buffer` computes it too (before, it computed HMAC-SHA-256).
-* Phase 5: do the 17 tags fit into the object metadata of the S3 providers in use?
+* Entries found by discovery have no hashes: they are checked against the tags, and `--repair` leaves
+  them. A `PUT -D` with the chunks adds the hashes. Should `lxr_audit` be able to take them from a
+  chunk directory, or repair by the tags?
+* HMAC-SHA3-256 is `Elykseer_crypto.Hmac.Sha3_256.string`; its `buffer` variant computes HMAC-SHA-256
+  before `elykseer_crypto` 3.0.3 and is not used.
 * Phase 6: how the remote program is reached, and how many challenges to keep per chunk.

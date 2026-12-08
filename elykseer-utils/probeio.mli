@@ -3,7 +3,12 @@ open Elykseer__Lxr
 (* the lines lxr_audit and lxr_probe exchange: one JSON object per request and
    per result *)
 
-type request = { sink : string; key : string; mode : Distribution.probe_mode }
+type request = {
+  sink : string;
+  key : string;
+  mode : Distribution.probe_mode;
+  tagkey : string           (* "": against the hash of the mode; else against the tags on the sink *)
+}
 
 type response = {
   rsink : string;

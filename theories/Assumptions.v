@@ -85,6 +85,10 @@ Locate Distribution.repair_needs_local.
 Print Assumptions Distribution.repair_needs_local.
 Locate Distribution.repair_ok.
 Print Assumptions Distribution.repair_ok.
+Locate Distribution.probe_tagged_healthy.
+Print Assumptions Distribution.probe_tagged_healthy.
+Locate Distribution.put_tagged_ok.
+Print Assumptions Distribution.put_tagged_ok.
 Locate Distribution.backup_other.
 Print Assumptions Distribution.backup_other.
 Locate Distribution.p95_measured.
@@ -186,5 +190,9 @@ Locate Distribution.sink_size.
 Print Assumptions Distribution.sink_size.
 Locate Distribution.sink_hash_range.
 Print Assumptions Distribution.sink_hash_range.
+Locate Distribution.chunk_tag_key.
+Print Assumptions Distribution.chunk_tag_key.
+Locate Distribution.get_tags.
+Print Assumptions Distribution.get_tags.
 Locate Distribution.probe.
 Print Assumptions Distribution.probe.

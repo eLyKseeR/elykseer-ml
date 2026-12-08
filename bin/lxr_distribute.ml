@@ -104,7 +104,7 @@ let report_dry_run (src : Sourcing.t) plan =
       let c = Option.value (List.assoc_opt (Distribution.sink_name s) src.costs) ~default:Sinkconfig.no_cost in
       match src.direction with
       | Distribution.PUT ->
-        (transfer +. float_of_int n *. c.put_per_1000 /. 1000., storage +. gigabytes n *. c.storage_gb_month)
+        (transfer +. float_of_int (2 * n) *. c.put_per_1000 /. 1000., storage +. gigabytes n *. c.storage_gb_month)
       | Distribution.GET ->
         (transfer +. float_of_int n *. c.get_per_1000 /. 1000. +. gigabytes n *. c.egress_gb, storage))
       (0., 0.) plan in
@@ -119,7 +119,11 @@ let report_dry_run (src : Sourcing.t) plan =
 let put (src : Sourcing.t) conf keys plan =
   if !arg_dryrun then report_dry_run src plan else
   let () = print_plan plan in
-  let results, measurements = Distribution.run plan in
+  (* with a record, a local chunk that differs from it gets no tags *)
+  let sha3 = match (if !arg_dbpath = "" then Ok None else Lwt_main.run (Sourcing.find_record conf !arg_aid)) with
+    | Ok (Some chunks) -> Sourcing.expected chunks
+    | Ok None | Error _ -> fun _ -> "" in       (* record_copies reports a damaged record *)
+  let results, measurements = Distribution.run (Distribution.chunk_tag_key !arg_aid) sha3 plan in
   print_results results;
   Sourcing.note src measurements;
   let kept = saved src in
@@ -143,7 +147,7 @@ let planned_get (src : Sourcing.t) conf expected held =
 
 let get (src : Sourcing.t) conf expected held recorded =
   if !arg_dryrun then report_dry_run src (planned_get src conf expected held) else
-  let r = Sourcing.fetch src ~expected held in
+  let r = Sourcing.fetch src ~expected ~tagkey:(Distribution.chunk_tag_key !arg_aid) held in
   print_plan (List.map (fun s ->
       (s, List.filter_map (fun (f : _ Distribution.final) ->
            if Distribution.is_ok f.f_result && Distribution.sink_name f.f_sink = Distribution.sink_name s

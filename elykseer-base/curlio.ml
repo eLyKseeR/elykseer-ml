@@ -69,6 +69,18 @@ let request ~kind ?upload ~url setup =
       Printf.eprintf "error %d : %s\n%!" (Curl.int_of_curlCode code) (Curl.strerror code);
     Error (- (Curl.int_of_curlCode code))
 
+(* the tag of a part of a chunk: HMAC-SHA3-256 over its offset and length (8 bytes
+   each, big endian) and its bytes; hex *)
+let mac ~key ~offset ~length data =
+  let at = Bytes.create 16 in
+  Bytes.set_int64_be at 0 (Int64.of_int offset);
+  Bytes.set_int64_be at 8 (Int64.of_int length);
+  Elykseer_crypto.Hmac.Sha3_256.string key (Bytes.unsafe_to_string at ^ data)
+
+(* what a ranged read answers: the tag with a tag key, else the SHA3 *)
+let digest ~key ~offset ~length data =
+  if key = "" then Elykseer_crypto.Sha3_256.string data else mac ~key ~offset ~length data
+
 (* below the negated curl error codes; next to the local codes in theories/Distribution.v *)
 let local_io_error = -1007
 

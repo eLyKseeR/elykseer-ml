@@ -356,10 +356,14 @@ let test_probe_lines () =
     [ ""; "ab/cd/x.lxr"; "../" ^ String.sub key 3 71; "/etc/passwd";
       "../../" ^ String.sub key 6 64 ^ ".lxr"; key ^ "x" ];
   List.iter (fun mode ->
-      let r = { Probeio.sink = "s"; key; mode } in
+      let r = { Probeio.sink = "s"; key; mode; tagkey = "" } in
       check bool ("request " ^ Probeio.mode_name mode) true
         (Probeio.request_of_line (Probeio.request_to_line r) = Ok r))
     [ Distribution.ProbeExists; ProbeRange (Conversion.i2n 15, "h"); ProbeFull "h" ];
+  let r = { Probeio.sink = "s"; key; mode = Distribution.ProbeFull ""; tagkey = String.make 64 'a' } in
+  check bool "request against tags" true (Probeio.request_of_line (Probeio.request_to_line r) = Ok r);
+  check bool "not a tag key" true
+    (Result.is_error (Probeio.request_of_line (Probeio.request_to_line { r with tagkey = "aa" })));
   let line mode segment = Printf.sprintf {|{"sink":"s","key":"%s","mode":"%s","segment":%d,"sha3":"h"}|} key mode segment in
   List.iter (fun l -> check bool l true (Result.is_error (Probeio.request_of_line l)))
     [ line "range" 16; line "range" (-1); line "all" 0; "{}"; "[]"; "not json";
@@ -619,7 +623,7 @@ let test_repair () =
   ignore (Sys.command (Filename.quote_command "mkdir" ["-p"; Filename.concat local "ab/cd"; Filename.concat base "ab/cd"]));
   write_file (Filename.concat local k) 262144;
   let hash = Elykseer_crypto.Sha3_256.file (Filename.concat local k) in
-  let repair ?(expected = hash) () = Distribution.repair_copy (fun _ -> expected) s k in
+  let repair ?(expected = hash) () = Distribution.repair_copy (fun _ -> expected) (fun _ -> "") s k in
   let remote () = Filename.concat base k in
   check copy_result "a missing copy is written" Distribution.Copied (repair ());
   check copy_result "a good one stays" Distribution.Present (repair ());
@@ -631,6 +635,57 @@ let test_repair () =
   check string "by the recorded chunk" hash (Elykseer_crypto.Sha3_256.file (remote ()));
   check copy_result "remove" Distribution.Copied (Distribution.sink_remove s k);
   check copy_result "remove what is not there" Distribution.Present (Distribution.sink_remove s k)
+
+(* tags: the format, and what they find without a record *)
+let test_tags () =
+  let open Alcotest in
+  let base = Filename.temp_dir "lxr_tag_sink" "" and local = Filename.temp_dir "lxr_tag_local" "" in
+  let s = Distribution.FS (fs_sink local base) in
+  let k = "ab/cd/chunk.lxr" in
+  mkdir_p (Filename.concat local "ab/cd");
+  Out_channel.with_open_bin (Filename.concat local k) (fun oc ->
+      output_string oc (String.init 262144 (fun i -> Char.chr (i mod 256))));
+  (* the expected values are computed with hmac and hashlib of Python *)
+  let key = Distribution.chunk_tag_key (String.make 64 'a') k in
+  check string "tag key" "5d25cb454e9db2366e3ab99e965caf6713bbc9049d342ab361007a64bb3729fb" key;
+  let put ?(sha3 = "") () = Distribution.put_tagged (fun _ -> key) (fun _ -> sha3) s k in
+  check copy_result "put" Distribution.Copied (put ());
+  let tagfile = Filename.concat base (k ^ ".tag") in
+  let tags = In_channel.with_open_bin tagfile In_channel.input_all in
+  check int "17 tags" 1088 (String.length tags);
+  check string "of the chunk" "f572bea18d4b5d44332374aa79ab15516886626ca66c53dae1b87084147f744e" (String.sub tags 0 64);
+  check string "of its last segment" "6667cf66a87c290b9a5f1c50d8086875bd61463bcb2231a6ff9e5b513f96b2fe" (String.sub tags 1024 64);
+  check (list string) "tags are no chunks" [k] (snd (Distribution.FSSink.list_n (Conversion.i2n 9) (fs_sink local base)));
+  let probe ?(key = key) segment =
+    let tmp = Filename.concat local "tags.tmp" in
+    let result, compared =
+      Distribution.probe_tagged (Distribution.sink_size s k) (fun () -> Distribution.get_tags s k tmp)
+        (Distribution.sink_digest s k key) segment in
+    (Probeio.result_name result, compared) in
+  let verdict = pair string bool in
+  let whole = None and last = Some (Conversion.i2n 15) in
+  check verdict "healthy in full" ("ok", true) (probe whole);
+  check verdict "and by segment" ("ok", true) (probe last);
+  check verdict "another key" ("corrupt", true) (probe ~key:(Distribution.chunk_tag_key "other" k) whole);
+  let get () =
+    let into = Filename.temp_dir "lxr_tag_got" "" in
+    let t = Distribution.FS (fs_sink into base) in
+    Distribution.get_verified "t" (fun _ -> "") (fun _ -> key) t k in
+  check copy_result "get without a record" Distribution.Copied (get ());
+  Out_channel.with_open_gen [Open_wronly; Open_binary] 0o600 (Filename.concat base k)
+    (fun oc -> seek_out oc (262144 - 7); output_string oc "damaged");
+  check verdict "damage is found in full" ("corrupt", true) (probe whole);
+  check verdict "and in its segment" ("corrupt", true) (probe last);
+  check verdict "not in another one" ("ok", true) (probe (Some (Conversion.i2n 0)));
+  check copy_result "a get refuses it" (Distribution.Failed Distribution.bad_hash) (get ());
+  write_file tagfile 10;
+  check verdict "tags of another size" ("corrupt", true) (probe whole);
+  Sys.remove tagfile;
+  check verdict "without tags only the size" ("ok", false) (probe whole);
+  check copy_result "and a get takes it" Distribution.Copied (get ());
+  (* a local chunk that differs from the record must not be vouched for *)
+  check copy_result "put" Distribution.Present (put ~sha3:"00" ());
+  check bool "no tags" false (Sys.file_exists tagfile)
 
 let test_sourcing_config () =
   let open Alcotest in
@@ -685,6 +740,7 @@ let test =
     test_case "results of object sinks" `Quick test_object_results;
     test_case "configuration of the other sinks" `Quick test_new_sink_config;
     test_case "repair of a copy" `Quick test_repair;
+    test_case "tags next to the chunks" `Quick test_tags;
   ]
 
 let test_relchunks_roundtrip _ () =

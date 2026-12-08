@@ -178,7 +178,7 @@ lxr_distribute -d PUT -D ${ELYKSEER_db} -x ${ELYKSEER_chunks} -i $MYID -a $AID -
 lxr_distribute -d GET -D ${ELYKSEER_db} -x ${PWD}/chunks.record -i $MYID -a $AID -c sinks-fs.json
 ```
 
-A repeated `PUT` adds copies to the record. The record refers to sinks by their name: do not rename them. For an assembly without a record, `GET` asks the sinks which chunks they hold, and records them without hashes.
+A repeated `PUT` adds copies to the record. The record refers to sinks by their name: do not rename them. For an assembly without a record, `GET` asks the sinks which chunks they hold, and records them without hashes. `PUT` stores tags next to every chunk (`<chunk>.tag`, HMACs with a key derived from the assembly id), against which such chunks are verified.
 
 `GET` fetches every chunk from one sink, the one expected to be fastest and cheapest, checks it against the recorded hash and takes it from another sink if that fails. With `-m` a chunk that takes longer than twice the 95th percentile of its sink is also asked of the next best sink. With `-m`, the transfers are measured and remembered in a repository of their own (created if missing), and later runs prefer the sinks that did well. `--dry-run` shows what would go where and what it costs, without transferring anything:
 
