@@ -155,7 +155,7 @@ let check_keys config (ac : AssemblyCache.assemblycache) =
     Lwt_list.iter_s (fun aid ->
         match%lwt Relkeys.find aid relk with
         | Some _ -> Lwt.return ()
-        | None -> fail "no key for assembly %s; its blocks cannot be restored" aid; Lwt.return ()
+        | None -> fail "no key for assembly %s; its blocks cannot be restored" (Assembly.short_aid aid); Lwt.return ()
       ) aids
 
 let main () = Arg.parse argspec anon_args_fun usage_msg;

@@ -50,6 +50,7 @@
   Axioms: id_buffer_t_from_enc
   Axioms: id_enc_from_buffer_t
   Axioms: sealed_slot
+  Axioms: source_chunks
 == LXR.AssemblyCache.AssemblyCache.emptywrite_id
   Axioms: Conversion.Conversion.i2s
   Axioms: Conversion.Conversion.n2i
@@ -86,6 +87,406 @@
   Axioms: sealed_slot
 == LXR.Distribution.Distribution.plan_covers
   (closed under the global context)
+== LXR.Distribution.Distribution.assign_each_once
+  (closed under the global context)
+== LXR.Distribution.Distribution.assign_only_holders
+  (closed under the global context)
+== LXR.Distribution.Distribution.assign_covers
+  (closed under the global context)
+== LXR.Distribution.Distribution.assign_breaker
+  (closed under the global context)
+== LXR.Distribution.Distribution.fetch_complete
+  (closed under the global context)
+== LXR.Distribution.Distribution.get_chunks_verified
+  Axioms: Cstdio.Cstdio.BufferEncrypted.buffer_t
+  Axioms: Cstdio.Cstdio.BufferEncrypted.calc_checksum
+  Axioms: Cstdio.Cstdio.BufferEncrypted.from_buffer
+  Axioms: Cstdio.Cstdio.cstdio_buffer
+  Axioms: Cstdio.Cstdio.fclose
+  Axioms: Cstdio.Cstdio.fopen
+  Axioms: Cstdio.Cstdio.fptr
+  Axioms: Cstdio.Cstdio.fread
+  Axioms: Cstdio.Cstdio.fseek
+  Axioms: Filesystem.Filesystem.Path.file_exists
+  Axioms: Filesystem.Filesystem.Path.file_size
+  Axioms: Filesystem.Filesystem.Path.from_string
+  Axioms: Filesystem.Filesystem.Path.is_directory
+  Axioms: Filesystem.Filesystem.Path.is_regular_file
+  Axioms: Filesystem.Filesystem.Path.parent
+  Axioms: Filesystem.Filesystem.copy_file
+  Axioms: Filesystem.Filesystem.create_directories
+  Axioms: Filesystem.Filesystem.path
+  Axioms: Filesystem.Filesystem.remove
+  Axioms: Filesystem.Filesystem.rename
+  Axioms: Utilities.Utilities.now_ms
+  Axioms: Utilities.Utilities.sha3_256
+  Axioms: Utilities.Utilities.sleep_until
+  Axioms: buffer_mac
+  Axioms: dav_get
+  Axioms: dav_head
+  Axioms: imap_get
+  Axioms: imap_head
+  Axioms: parallel_map
+  Axioms: parallel_map_spec
+  Axioms: race
+  Axioms: race_spec
+  Axioms: rclone_get
+  Axioms: rclone_head
+  Axioms: read_file
+  Axioms: s3_get_object
+  Axioms: s3_head_object
+  Axioms: sftp_get
+  Axioms: sftp_head
+  Axioms: timed
+  Axioms: timed_spec
+== LXR.Distribution.Distribution.get_chunks_complete
+  Axioms: Cstdio.Cstdio.BufferEncrypted.buffer_t
+  Axioms: Cstdio.Cstdio.BufferEncrypted.calc_checksum
+  Axioms: Cstdio.Cstdio.BufferEncrypted.from_buffer
+  Axioms: Cstdio.Cstdio.cstdio_buffer
+  Axioms: Cstdio.Cstdio.fclose
+  Axioms: Cstdio.Cstdio.fopen
+  Axioms: Cstdio.Cstdio.fptr
+  Axioms: Cstdio.Cstdio.fread
+  Axioms: Cstdio.Cstdio.fseek
+  Axioms: Filesystem.Filesystem.Path.file_exists
+  Axioms: Filesystem.Filesystem.Path.file_size
+  Axioms: Filesystem.Filesystem.Path.from_string
+  Axioms: Filesystem.Filesystem.Path.is_directory
+  Axioms: Filesystem.Filesystem.Path.is_regular_file
+  Axioms: Filesystem.Filesystem.Path.parent
+  Axioms: Filesystem.Filesystem.copy_file
+  Axioms: Filesystem.Filesystem.create_directories
+  Axioms: Filesystem.Filesystem.path
+  Axioms: Filesystem.Filesystem.remove
+  Axioms: Filesystem.Filesystem.rename
+  Axioms: Utilities.Utilities.now_ms
+  Axioms: Utilities.Utilities.sha3_256
+  Axioms: Utilities.Utilities.sleep_until
+  Axioms: buffer_mac
+  Axioms: dav_get
+  Axioms: dav_head
+  Axioms: imap_get
+  Axioms: imap_head
+  Axioms: parallel_map
+  Axioms: parallel_map_spec
+  Axioms: race
+  Axioms: race_spec
+  Axioms: rclone_get
+  Axioms: rclone_head
+  Axioms: read_file
+  Axioms: s3_get_object
+  Axioms: s3_head_object
+  Axioms: sftp_get
+  Axioms: sftp_head
+  Axioms: timed
+  Axioms: timed_spec
+== LXR.Distribution.Distribution.get_verified_ok
+  Axioms: Cstdio.Cstdio.BufferEncrypted.buffer_t
+  Axioms: Cstdio.Cstdio.BufferEncrypted.calc_checksum
+  Axioms: Cstdio.Cstdio.BufferEncrypted.from_buffer
+  Axioms: Cstdio.Cstdio.cstdio_buffer
+  Axioms: Cstdio.Cstdio.fclose
+  Axioms: Cstdio.Cstdio.fopen
+  Axioms: Cstdio.Cstdio.fptr
+  Axioms: Cstdio.Cstdio.fread
+  Axioms: Cstdio.Cstdio.fseek
+  Axioms: Filesystem.Filesystem.Path.file_exists
+  Axioms: Filesystem.Filesystem.Path.file_size
+  Axioms: Filesystem.Filesystem.Path.from_string
+  Axioms: Filesystem.Filesystem.Path.is_directory
+  Axioms: Filesystem.Filesystem.Path.is_regular_file
+  Axioms: Filesystem.Filesystem.Path.parent
+  Axioms: Filesystem.Filesystem.copy_file
+  Axioms: Filesystem.Filesystem.create_directories
+  Axioms: Filesystem.Filesystem.path
+  Axioms: Filesystem.Filesystem.remove
+  Axioms: Filesystem.Filesystem.rename
+  Axioms: Utilities.Utilities.sha3_256
+  Axioms: buffer_mac
+  Axioms: dav_get
+  Axioms: dav_head
+  Axioms: imap_get
+  Axioms: imap_head
+  Axioms: rclone_get
+  Axioms: rclone_head
+  Axioms: read_file
+  Axioms: s3_get_object
+  Axioms: s3_head_object
+  Axioms: sftp_get
+  Axioms: sftp_head
+== LXR.Distribution.Distribution.local_ready_chunk
+  Axioms: Cstdio.Cstdio.BufferEncrypted.buffer_t
+  Axioms: Cstdio.Cstdio.BufferEncrypted.calc_checksum
+  Axioms: Cstdio.Cstdio.BufferEncrypted.from_buffer
+  Axioms: Cstdio.Cstdio.cstdio_buffer
+  Axioms: Cstdio.Cstdio.fclose
+  Axioms: Cstdio.Cstdio.fopen
+  Axioms: Cstdio.Cstdio.fptr
+  Axioms: Cstdio.Cstdio.fread
+  Axioms: Cstdio.Cstdio.fseek
+  Axioms: Filesystem.Filesystem.Path.file_exists
+  Axioms: Filesystem.Filesystem.Path.file_size
+  Axioms: Filesystem.Filesystem.Path.from_string
+  Axioms: Filesystem.Filesystem.path
+  Axioms: buffer_mac
+== LXR.Distribution.Distribution.run_all_result_each
+  Axioms: Utilities.Utilities.now_ms
+  Axioms: Utilities.Utilities.sleep_until
+  Axioms: parallel_map
+  Axioms: parallel_map_spec
+  Axioms: race
+  Axioms: race_spec
+  Axioms: timed
+  Axioms: timed_spec
+== LXR.Distribution.Distribution.run_all_covers
+  Axioms: Utilities.Utilities.now_ms
+  Axioms: Utilities.Utilities.sleep_until
+  Axioms: parallel_map
+  Axioms: parallel_map_spec
+  Axioms: race
+  Axioms: race_spec
+  Axioms: timed
+  Axioms: timed_spec
+== LXR.Distribution.Distribution.run_all_ok_was_copied
+  Axioms: Utilities.Utilities.now_ms
+  Axioms: Utilities.Utilities.sleep_until
+  Axioms: parallel_map
+  Axioms: parallel_map_spec
+  Axioms: race
+  Axioms: race_spec
+  Axioms: timed
+  Axioms: timed_spec
+== LXR.Distribution.Distribution.repair_needs_local
+  Axioms: Cstdio.Cstdio.BufferEncrypted.buffer_t
+  Axioms: Cstdio.Cstdio.BufferEncrypted.calc_checksum
+  Axioms: Cstdio.Cstdio.BufferEncrypted.from_buffer
+  Axioms: Cstdio.Cstdio.cstdio_buffer
+  Axioms: Cstdio.Cstdio.fclose
+  Axioms: Cstdio.Cstdio.fopen
+  Axioms: Cstdio.Cstdio.fptr
+  Axioms: Cstdio.Cstdio.fread
+  Axioms: Cstdio.Cstdio.fseek
+  Axioms: Filesystem.Filesystem.Path.file_exists
+  Axioms: Filesystem.Filesystem.Path.file_size
+  Axioms: Filesystem.Filesystem.Path.from_string
+  Axioms: Filesystem.Filesystem.Path.is_directory
+  Axioms: Filesystem.Filesystem.Path.is_regular_file
+  Axioms: Filesystem.Filesystem.Path.parent
+  Axioms: Filesystem.Filesystem.copy_file
+  Axioms: Filesystem.Filesystem.create_directories
+  Axioms: Filesystem.Filesystem.path
+  Axioms: Filesystem.Filesystem.remove
+  Axioms: Filesystem.Filesystem.rename
+  Axioms: Utilities.Utilities.sha3_256
+  Axioms: buffer_mac
+  Axioms: dav_delete
+  Axioms: dav_head
+  Axioms: dav_put
+  Axioms: dav_range
+  Axioms: imap_delete
+  Axioms: imap_head
+  Axioms: imap_put
+  Axioms: imap_range
+  Axioms: rclone_delete
+  Axioms: rclone_head
+  Axioms: rclone_put
+  Axioms: rclone_range
+  Axioms: s3_delete_object
+  Axioms: s3_get_range
+  Axioms: s3_head_object
+  Axioms: s3_put_object
+  Axioms: sftp_delete
+  Axioms: sftp_head
+  Axioms: sftp_put
+  Axioms: sftp_range
+  Axioms: write_file
+== LXR.Distribution.Distribution.repair_ok
+  Axioms: Cstdio.Cstdio.BufferEncrypted.buffer_t
+  Axioms: Cstdio.Cstdio.BufferEncrypted.calc_checksum
+  Axioms: Cstdio.Cstdio.BufferEncrypted.from_buffer
+  Axioms: Cstdio.Cstdio.cstdio_buffer
+  Axioms: Cstdio.Cstdio.fclose
+  Axioms: Cstdio.Cstdio.fopen
+  Axioms: Cstdio.Cstdio.fptr
+  Axioms: Cstdio.Cstdio.fread
+  Axioms: Cstdio.Cstdio.fseek
+  Axioms: Filesystem.Filesystem.Path.file_exists
+  Axioms: Filesystem.Filesystem.Path.file_size
+  Axioms: Filesystem.Filesystem.Path.from_string
+  Axioms: Filesystem.Filesystem.Path.is_directory
+  Axioms: Filesystem.Filesystem.Path.is_regular_file
+  Axioms: Filesystem.Filesystem.Path.parent
+  Axioms: Filesystem.Filesystem.copy_file
+  Axioms: Filesystem.Filesystem.create_directories
+  Axioms: Filesystem.Filesystem.path
+  Axioms: Filesystem.Filesystem.remove
+  Axioms: Filesystem.Filesystem.rename
+  Axioms: Utilities.Utilities.sha3_256
+  Axioms: buffer_mac
+  Axioms: dav_delete
+  Axioms: dav_head
+  Axioms: dav_put
+  Axioms: dav_range
+  Axioms: imap_delete
+  Axioms: imap_head
+  Axioms: imap_put
+  Axioms: imap_range
+  Axioms: rclone_delete
+  Axioms: rclone_head
+  Axioms: rclone_put
+  Axioms: rclone_range
+  Axioms: s3_delete_object
+  Axioms: s3_get_range
+  Axioms: s3_head_object
+  Axioms: s3_put_object
+  Axioms: sftp_delete
+  Axioms: sftp_head
+  Axioms: sftp_put
+  Axioms: sftp_range
+  Axioms: write_file
+== LXR.Distribution.Distribution.probe_tagged_healthy
+  (closed under the global context)
+== LXR.Distribution.Distribution.put_tagged_ok
+  Axioms: Cstdio.Cstdio.BufferEncrypted.buffer_t
+  Axioms: Cstdio.Cstdio.BufferEncrypted.calc_checksum
+  Axioms: Cstdio.Cstdio.BufferEncrypted.from_buffer
+  Axioms: Cstdio.Cstdio.cstdio_buffer
+  Axioms: Cstdio.Cstdio.fclose
+  Axioms: Cstdio.Cstdio.fopen
+  Axioms: Cstdio.Cstdio.fptr
+  Axioms: Cstdio.Cstdio.fread
+  Axioms: Cstdio.Cstdio.fseek
+  Axioms: Filesystem.Filesystem.Path.file_exists
+  Axioms: Filesystem.Filesystem.Path.file_size
+  Axioms: Filesystem.Filesystem.Path.from_string
+  Axioms: Filesystem.Filesystem.Path.is_directory
+  Axioms: Filesystem.Filesystem.Path.parent
+  Axioms: Filesystem.Filesystem.copy_file
+  Axioms: Filesystem.Filesystem.create_directories
+  Axioms: Filesystem.Filesystem.path
+  Axioms: Filesystem.Filesystem.remove
+  Axioms: Filesystem.Filesystem.rename
+  Axioms: Utilities.Utilities.sha3_256
+  Axioms: buffer_mac
+  Axioms: dav_delete
+  Axioms: dav_head
+  Axioms: dav_put
+  Axioms: imap_delete
+  Axioms: imap_head
+  Axioms: imap_put
+  Axioms: rclone_delete
+  Axioms: rclone_head
+  Axioms: rclone_put
+  Axioms: s3_delete_object
+  Axioms: s3_head_object
+  Axioms: s3_put_object
+  Axioms: sftp_delete
+  Axioms: sftp_head
+  Axioms: sftp_put
+  Axioms: write_file
+== LXR.Distribution.Distribution.new_challenges_fresh
+  (closed under the global context)
+== LXR.Distribution.Distribution.challenge_healthy
+  (closed under the global context)
+== LXR.Distribution.Distribution.backup_other
+  (closed under the global context)
+== LXR.Distribution.Distribution.p95_measured
+  (closed under the global context)
+== LXR.Distribution.Distribution.observe_recent_bounded
+  (closed under the global context)
+== LXR.Distribution.Distribution.run_ok_was_copied
+  Axioms: Cstdio.Cstdio.BufferEncrypted.buffer_t
+  Axioms: Cstdio.Cstdio.BufferEncrypted.calc_checksum
+  Axioms: Cstdio.Cstdio.BufferEncrypted.from_buffer
+  Axioms: Cstdio.Cstdio.cstdio_buffer
+  Axioms: Cstdio.Cstdio.fclose
+  Axioms: Cstdio.Cstdio.fopen
+  Axioms: Cstdio.Cstdio.fptr
+  Axioms: Cstdio.Cstdio.fread
+  Axioms: Cstdio.Cstdio.fseek
+  Axioms: Filesystem.Filesystem.Path.file_exists
+  Axioms: Filesystem.Filesystem.Path.file_size
+  Axioms: Filesystem.Filesystem.Path.from_string
+  Axioms: Filesystem.Filesystem.Path.is_directory
+  Axioms: Filesystem.Filesystem.Path.parent
+  Axioms: Filesystem.Filesystem.copy_file
+  Axioms: Filesystem.Filesystem.create_directories
+  Axioms: Filesystem.Filesystem.path
+  Axioms: Filesystem.Filesystem.remove
+  Axioms: Filesystem.Filesystem.rename
+  Axioms: Utilities.Utilities.now_ms
+  Axioms: Utilities.Utilities.sha3_256
+  Axioms: Utilities.Utilities.sleep_until
+  Axioms: buffer_mac
+  Axioms: dav_delete
+  Axioms: dav_head
+  Axioms: dav_put
+  Axioms: imap_delete
+  Axioms: imap_head
+  Axioms: imap_put
+  Axioms: parallel_map
+  Axioms: parallel_map_spec
+  Axioms: race
+  Axioms: race_spec
+  Axioms: rclone_delete
+  Axioms: rclone_head
+  Axioms: rclone_put
+  Axioms: s3_delete_object
+  Axioms: s3_head_object
+  Axioms: s3_put_object
+  Axioms: sftp_delete
+  Axioms: sftp_head
+  Axioms: sftp_put
+  Axioms: timed
+  Axioms: timed_spec
+  Axioms: write_file
+== LXR.Distribution.Distribution.FSSink.put_copied_is_chunk
+  Axioms: Filesystem.Filesystem.Path.file_exists
+  Axioms: Filesystem.Filesystem.Path.file_size
+  Axioms: Filesystem.Filesystem.Path.from_string
+  Axioms: Filesystem.Filesystem.Path.is_directory
+  Axioms: Filesystem.Filesystem.Path.parent
+  Axioms: Filesystem.Filesystem.copy_file
+  Axioms: Filesystem.Filesystem.create_directories
+  Axioms: Filesystem.Filesystem.path
+  Axioms: Filesystem.Filesystem.remove
+  Axioms: Filesystem.Filesystem.rename
+  Axioms: Utilities.Utilities.sha3_256
+== LXR.Distribution.Distribution.FSSink.put_present_is_chunk
+  Axioms: Filesystem.Filesystem.Path.file_exists
+  Axioms: Filesystem.Filesystem.Path.file_size
+  Axioms: Filesystem.Filesystem.Path.from_string
+  Axioms: Filesystem.Filesystem.Path.is_directory
+  Axioms: Filesystem.Filesystem.Path.parent
+  Axioms: Filesystem.Filesystem.copy_file
+  Axioms: Filesystem.Filesystem.create_directories
+  Axioms: Filesystem.Filesystem.path
+  Axioms: Filesystem.Filesystem.remove
+  Axioms: Filesystem.Filesystem.rename
+  Axioms: Utilities.Utilities.sha3_256
+== LXR.Distribution.Distribution.holders_have_chunk
+  (closed under the global context)
+== LXR.Distribution.Distribution.probe_healthy
+  (closed under the global context)
+== LXR.Distribution.Distribution.probe_damaged
+  (closed under the global context)
+== LXR.Distribution.Distribution.not_at_risk_healthy
+  (closed under the global context)
+== LXR.Distribution.Distribution.at_risk_not_healthy
+  (closed under the global context)
+== LXR.Distribution.Distribution.select_each_once
+  (closed under the global context)
+== LXR.Distribution.Distribution.select_reads_hashed
+  (closed under the global context)
+== LXR.Distribution.Distribution.select_damaged_full
+  (closed under the global context)
+== LXR.Distribution.Distribution.select_all_full
+  (closed under the global context)
+== LXR.DistributionReplicas.DistributionReplicas.copies_exact
+  (closed under the global context)
+== LXR.DistributionReplicas.DistributionReplicas.plan_replicas
+  (closed under the global context)
 == LXR.Distribution.Distribution.ok_plan_complete
   (closed under the global context)
 == LXR.Distribution.Distribution.attempts_bounded
@@ -115,6 +516,9 @@
   Axioms: Filesystem.Filesystem.path
   Axioms: Filesystem.Filesystem.remove
   Axioms: s3_get_object
+== LXR.Distribution.Distribution.S3Sink.remove_ok
+  Axioms: s3_delete_object
+  Axioms: s3_head_object
 == LXR.Nchunks.Nchunks.from_positive
   (closed under the global context)
 == LXR.Assembly.Assembly.backup
@@ -155,6 +559,7 @@
   Axioms: Filesystem.Filesystem.Path.from_string
   Axioms: chunk_identifier_path
   Axioms: id_enc_from_buffer_t
+  Axioms: source_chunks
 == LXR.Assembly.Assembly.restore
   Axioms: Cstdio.Cstdio.BufferPlain.buffer_create
   Axioms: Cstdio.Cstdio.BufferPlain.buffer_t
@@ -232,6 +637,7 @@
   Axioms: id_buffer_t_from_enc
   Axioms: id_enc_from_buffer_t
   Axioms: sealed_slot
+  Axioms: source_chunks
 == LXR.Processor.Processor.prepare_processor
   Axioms: Cstdio.Cstdio.BufferPlain.buffer_create
   Axioms: Cstdio.Cstdio.BufferPlain.buffer_t
@@ -312,6 +718,7 @@
   Axioms: id_buffer_t_from_enc
   Axioms: id_enc_from_buffer_t
   Axioms: sealed_slot
+  Axioms: source_chunks
 == LXR.Processor.Processor.list_directory_entries
   Axioms: Filesystem.Filesystem.Direntry.as_path
   Axioms: Filesystem.Filesystem.Direntry.is_directory
@@ -353,6 +760,15 @@
   Axioms: id_buffer_t_from_full
   Axioms: sealed_slot
 == LXR.Distribution.Distribution.run
+  Axioms: Cstdio.Cstdio.BufferEncrypted.buffer_t
+  Axioms: Cstdio.Cstdio.BufferEncrypted.calc_checksum
+  Axioms: Cstdio.Cstdio.BufferEncrypted.from_buffer
+  Axioms: Cstdio.Cstdio.cstdio_buffer
+  Axioms: Cstdio.Cstdio.fclose
+  Axioms: Cstdio.Cstdio.fopen
+  Axioms: Cstdio.Cstdio.fptr
+  Axioms: Cstdio.Cstdio.fread
+  Axioms: Cstdio.Cstdio.fseek
   Axioms: Filesystem.Filesystem.Path.file_exists
   Axioms: Filesystem.Filesystem.Path.file_size
   Axioms: Filesystem.Filesystem.Path.from_string
@@ -362,10 +778,206 @@
   Axioms: Filesystem.Filesystem.create_directories
   Axioms: Filesystem.Filesystem.path
   Axioms: Filesystem.Filesystem.remove
+  Axioms: Filesystem.Filesystem.rename
   Axioms: Utilities.Utilities.now_ms
+  Axioms: Utilities.Utilities.sha3_256
   Axioms: Utilities.Utilities.sleep_until
-  Axioms: s3_get_object
+  Axioms: buffer_mac
+  Axioms: dav_delete
+  Axioms: dav_head
+  Axioms: dav_put
+  Axioms: imap_delete
+  Axioms: imap_head
+  Axioms: imap_put
+  Axioms: parallel_map
+  Axioms: race
+  Axioms: rclone_delete
+  Axioms: rclone_head
+  Axioms: rclone_put
+  Axioms: s3_delete_object
+  Axioms: s3_head_object
   Axioms: s3_put_object
+  Axioms: sftp_delete
+  Axioms: sftp_head
+  Axioms: sftp_put
+  Axioms: timed
+  Axioms: write_file
+== LXR.Distribution.Distribution.get_chunks
+  Axioms: Cstdio.Cstdio.BufferEncrypted.buffer_t
+  Axioms: Cstdio.Cstdio.BufferEncrypted.calc_checksum
+  Axioms: Cstdio.Cstdio.BufferEncrypted.from_buffer
+  Axioms: Cstdio.Cstdio.cstdio_buffer
+  Axioms: Cstdio.Cstdio.fclose
+  Axioms: Cstdio.Cstdio.fopen
+  Axioms: Cstdio.Cstdio.fptr
+  Axioms: Cstdio.Cstdio.fread
+  Axioms: Cstdio.Cstdio.fseek
+  Axioms: Filesystem.Filesystem.Path.file_exists
+  Axioms: Filesystem.Filesystem.Path.file_size
+  Axioms: Filesystem.Filesystem.Path.from_string
+  Axioms: Filesystem.Filesystem.Path.is_directory
+  Axioms: Filesystem.Filesystem.Path.is_regular_file
+  Axioms: Filesystem.Filesystem.Path.parent
+  Axioms: Filesystem.Filesystem.copy_file
+  Axioms: Filesystem.Filesystem.create_directories
+  Axioms: Filesystem.Filesystem.path
+  Axioms: Filesystem.Filesystem.remove
+  Axioms: Filesystem.Filesystem.rename
+  Axioms: Utilities.Utilities.now_ms
+  Axioms: Utilities.Utilities.sha3_256
+  Axioms: Utilities.Utilities.sleep_until
+  Axioms: buffer_mac
+  Axioms: dav_get
+  Axioms: dav_head
+  Axioms: imap_get
+  Axioms: imap_head
+  Axioms: parallel_map
+  Axioms: race
+  Axioms: rclone_get
+  Axioms: rclone_head
+  Axioms: read_file
+  Axioms: s3_get_object
+  Axioms: s3_head_object
+  Axioms: sftp_get
+  Axioms: sftp_head
+  Axioms: timed
+== LXR.Distribution.Distribution.local_chunk
+  Axioms: Cstdio.Cstdio.BufferEncrypted.buffer_t
+  Axioms: Cstdio.Cstdio.BufferEncrypted.calc_checksum
+  Axioms: Cstdio.Cstdio.BufferEncrypted.from_buffer
+  Axioms: Cstdio.Cstdio.cstdio_buffer
+  Axioms: Cstdio.Cstdio.fclose
+  Axioms: Cstdio.Cstdio.fopen
+  Axioms: Cstdio.Cstdio.fptr
+  Axioms: Cstdio.Cstdio.fread
+  Axioms: Cstdio.Cstdio.fseek
+  Axioms: Filesystem.Filesystem.Path.file_exists
+  Axioms: Filesystem.Filesystem.Path.file_size
+  Axioms: Filesystem.Filesystem.Path.from_string
+  Axioms: Filesystem.Filesystem.path
+  Axioms: buffer_mac
+== LXR.Distribution.Distribution.repair
+  Axioms: Cstdio.Cstdio.BufferEncrypted.buffer_t
+  Axioms: Cstdio.Cstdio.BufferEncrypted.calc_checksum
+  Axioms: Cstdio.Cstdio.BufferEncrypted.from_buffer
+  Axioms: Cstdio.Cstdio.cstdio_buffer
+  Axioms: Cstdio.Cstdio.fclose
+  Axioms: Cstdio.Cstdio.fopen
+  Axioms: Cstdio.Cstdio.fptr
+  Axioms: Cstdio.Cstdio.fread
+  Axioms: Cstdio.Cstdio.fseek
+  Axioms: Filesystem.Filesystem.Path.file_exists
+  Axioms: Filesystem.Filesystem.Path.file_size
+  Axioms: Filesystem.Filesystem.Path.from_string
+  Axioms: Filesystem.Filesystem.Path.is_directory
+  Axioms: Filesystem.Filesystem.Path.is_regular_file
+  Axioms: Filesystem.Filesystem.Path.parent
+  Axioms: Filesystem.Filesystem.copy_file
+  Axioms: Filesystem.Filesystem.create_directories
+  Axioms: Filesystem.Filesystem.path
+  Axioms: Filesystem.Filesystem.remove
+  Axioms: Filesystem.Filesystem.rename
+  Axioms: Utilities.Utilities.now_ms
+  Axioms: Utilities.Utilities.sha3_256
+  Axioms: Utilities.Utilities.sleep_until
+  Axioms: buffer_mac
+  Axioms: dav_delete
+  Axioms: dav_head
+  Axioms: dav_put
+  Axioms: dav_range
+  Axioms: imap_delete
+  Axioms: imap_head
+  Axioms: imap_put
+  Axioms: imap_range
+  Axioms: parallel_map
+  Axioms: race
+  Axioms: rclone_delete
+  Axioms: rclone_head
+  Axioms: rclone_put
+  Axioms: rclone_range
+  Axioms: s3_delete_object
+  Axioms: s3_get_range
+  Axioms: s3_head_object
+  Axioms: s3_put_object
+  Axioms: sftp_delete
+  Axioms: sftp_head
+  Axioms: sftp_put
+  Axioms: sftp_range
+  Axioms: timed
+  Axioms: write_file
+== LXR.Distribution.Distribution.sink_remove
+  Axioms: Filesystem.Filesystem.Path.file_exists
+  Axioms: Filesystem.Filesystem.Path.from_string
+  Axioms: Filesystem.Filesystem.Path.is_directory
+  Axioms: Filesystem.Filesystem.path
+  Axioms: Filesystem.Filesystem.remove
+  Axioms: dav_delete
+  Axioms: dav_head
+  Axioms: imap_delete
+  Axioms: imap_head
+  Axioms: rclone_delete
+  Axioms: rclone_head
+  Axioms: s3_delete_object
+  Axioms: s3_head_object
+  Axioms: sftp_delete
+  Axioms: sftp_head
+== LXR.Distribution.Distribution.sink_size
+  Axioms: Filesystem.Filesystem.Path.file_size
+  Axioms: Filesystem.Filesystem.Path.from_string
+  Axioms: Filesystem.Filesystem.Path.is_directory
+  Axioms: Filesystem.Filesystem.Path.is_regular_file
+  Axioms: Filesystem.Filesystem.path
+  Axioms: dav_head
+  Axioms: imap_head
+  Axioms: rclone_head
+  Axioms: s3_head_object
+  Axioms: sftp_head
+== LXR.Distribution.Distribution.sink_hash_range
+  Axioms: Cstdio.Cstdio.BufferEncrypted.buffer_t
+  Axioms: Cstdio.Cstdio.BufferEncrypted.calc_checksum
+  Axioms: Cstdio.Cstdio.BufferEncrypted.from_buffer
+  Axioms: Cstdio.Cstdio.cstdio_buffer
+  Axioms: Cstdio.Cstdio.fclose
+  Axioms: Cstdio.Cstdio.fopen
+  Axioms: Cstdio.Cstdio.fptr
+  Axioms: Cstdio.Cstdio.fread
+  Axioms: Cstdio.Cstdio.fseek
+  Axioms: Filesystem.Filesystem.Path.from_string
+  Axioms: Filesystem.Filesystem.Path.is_directory
+  Axioms: Filesystem.Filesystem.Path.is_regular_file
+  Axioms: Filesystem.Filesystem.path
+  Axioms: buffer_mac
+  Axioms: dav_range
+  Axioms: imap_range
+  Axioms: rclone_range
+  Axioms: s3_get_range
+  Axioms: sftp_range
+== LXR.Distribution.Distribution.chunk_tag_key
+  Axioms: hmac_sha3_256
+== LXR.Distribution.Distribution.get_tags
+  Axioms: Filesystem.Filesystem.Path.file_exists
+  Axioms: Filesystem.Filesystem.Path.file_size
+  Axioms: Filesystem.Filesystem.Path.from_string
+  Axioms: Filesystem.Filesystem.Path.is_directory
+  Axioms: Filesystem.Filesystem.Path.is_regular_file
+  Axioms: Filesystem.Filesystem.Path.parent
+  Axioms: Filesystem.Filesystem.copy_file
+  Axioms: Filesystem.Filesystem.create_directories
+  Axioms: Filesystem.Filesystem.path
+  Axioms: Filesystem.Filesystem.remove
+  Axioms: dav_get
+  Axioms: dav_head
+  Axioms: imap_get
+  Axioms: imap_head
+  Axioms: rclone_get
+  Axioms: rclone_head
+  Axioms: read_file
+  Axioms: s3_get_object
+  Axioms: s3_head_object
+  Axioms: sftp_get
+  Axioms: sftp_head
+== LXR.Distribution.Distribution.probe
+  (closed under the global context)
 == all assumptions
   Axioms: Conversion.Conversion.i2s
   Axioms: Conversion.Conversion.n2i
@@ -373,6 +985,7 @@
   Axioms: Cstdio.Cstdio.BufferEncrypted.buffer_create
   Axioms: Cstdio.Cstdio.BufferEncrypted.buffer_len
   Axioms: Cstdio.Cstdio.BufferEncrypted.buffer_t
+  Axioms: Cstdio.Cstdio.BufferEncrypted.calc_checksum
   Axioms: Cstdio.Cstdio.BufferEncrypted.copy_sz_pos
   Axioms: Cstdio.Cstdio.BufferEncrypted.from_buffer
   Axioms: Cstdio.Cstdio.BufferEncrypted.to_buffer
@@ -402,6 +1015,7 @@
   Axioms: Filesystem.Filesystem.Path.file_size
   Axioms: Filesystem.Filesystem.Path.from_string
   Axioms: Filesystem.Filesystem.Path.is_directory
+  Axioms: Filesystem.Filesystem.Path.is_regular_file
   Axioms: Filesystem.Filesystem.Path.parent
   Axioms: Filesystem.Filesystem.Path.to_string
   Axioms: Filesystem.Filesystem.copy_file
@@ -410,22 +1024,58 @@
   Axioms: Filesystem.Filesystem.list_directory
   Axioms: Filesystem.Filesystem.path
   Axioms: Filesystem.Filesystem.remove
+  Axioms: Filesystem.Filesystem.rename
   Axioms: ProofIrrelevance.proof_irrelevance
   Axioms: Utilities.Utilities.now_ms
   Axioms: Utilities.Utilities.rnd256
+  Axioms: Utilities.Utilities.sha3_256
   Axioms: Utilities.Utilities.sleep_until
   Axioms: adopt_sealed
   Axioms: assembly_add_content
   Axioms: assembly_get_content
+  Axioms: buffer_mac
   Axioms: chunk_identifier_path
   Axioms: cpp_mk_key128
   Axioms: cpp_mk_key256
+  Axioms: dav_delete
+  Axioms: dav_get
+  Axioms: dav_head
+  Axioms: dav_put
+  Axioms: dav_range
+  Axioms: hmac_sha3_256
   Axioms: id_assembly_enc_buffer_t_from_buf
   Axioms: id_assembly_full_ainfo_from_writable
   Axioms: id_assembly_full_buffer_from_writable
   Axioms: id_buffer_t_from_enc
   Axioms: id_buffer_t_from_full
   Axioms: id_enc_from_buffer_t
+  Axioms: imap_delete
+  Axioms: imap_get
+  Axioms: imap_head
+  Axioms: imap_put
+  Axioms: imap_range
+  Axioms: parallel_map
+  Axioms: parallel_map_spec
+  Axioms: race
+  Axioms: race_spec
+  Axioms: rclone_delete
+  Axioms: rclone_get
+  Axioms: rclone_head
+  Axioms: rclone_put
+  Axioms: rclone_range
+  Axioms: read_file
+  Axioms: s3_delete_object
   Axioms: s3_get_object
+  Axioms: s3_get_range
+  Axioms: s3_head_object
   Axioms: s3_put_object
   Axioms: sealed_slot
+  Axioms: sftp_delete
+  Axioms: sftp_get
+  Axioms: sftp_head
+  Axioms: sftp_put
+  Axioms: sftp_range
+  Axioms: source_chunks
+  Axioms: timed
+  Axioms: timed_spec
+  Axioms: write_file

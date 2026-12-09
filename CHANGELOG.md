@@ -1,5 +1,49 @@
 # Changelog
 
+## [0.11.0] - 2026-12-08
+
+### Add
+
+- remote challenges (`doc/11_Sinks_and_Sources.md` §7.4): new program "lxr_respond", run next to the data
+  through the new `"respond"` command of a sink. `PUT -D` keeps 16 challenges per chunk in `relchunks`;
+  "lxr_audit" uses them instead of downloading data, so it now also writes to the meta data database.
+  After restoring an old copy of the database, run `lxr_audit --discard-challenges`
+- tags next to the chunks (`doc/11_Sinks_and_Sources.md` §7.3): `PUT` and `--repair` store 17 HMAC-SHA3-256
+  tags of every chunk as `<chunk>.tag`, with keys derived from the assembly id. Where no hash is recorded,
+  `GET` and `lxr_audit` verify against them, so a damaged copy is found without a record. Chunks without
+  tags stay valid; run `PUT` again to add them. A `PUT` takes one more upload per chunk (and one more
+  message per chunk in IMAP); `--dry-run` counts it
+- new sinks, types `WebDAV`, `SFTP`, `rclone` and `IMAP` in the sink configuration (`doc/11_Sinks_and_Sources.md` §4, §9).
+  They share one proved implementation with the S3 sink (`ObjectSink`); the low-level access is in
+  `elykseer-base` (`davaccess`, `sftpaccess`, `imapaccess`, `rcloneaccess`). Values that reach a command
+  or an argument vector are checked in the configuration. SMB and NFS are not added: mount the share
+  and use an FS sink
+- "lxr_audit": new option `--repair`: a lost copy is written again, a damaged one removed and written
+  again, from a healthy copy that has the recorded hash. Nothing on a sink is touched without such a chunk
+  (proved)
+- "lxr_distribute", "lxr_restore": `GET` asks a second sink for a chunk that takes longer than twice
+  the 95th percentile of the transfers of its sink (needs `-m`), and the first verified result wins;
+  the other transfer is cancelled. A cancelled transfer lowers the estimate of its sink but is no failure
+- "lxr_restore --sources": the chunks of an assembly are fetched when the assembly cache reads it
+  (`Assembly.recall`), not all before the restore. A file that is not restored fetches nothing
+- conformance tests of the sinks (`test/test_sinks.sh`): against local stand-ins in `dune test`, against
+  the real servers with `docker/sinks/run.sh` and in the CI job `Sinks`
+
+### Fix
+
+- IMAP: only messages with exactly the wanted subject are used. The search of Dovecot 2.4 also returns
+  messages with a similar one
+- S3: the region that signs a request was taken from the host name also for IP addresses and hosts
+  that do not name one (`s3.example.com` gave region `s3`), so servers that check it refused every request;
+  now a label that looks like a region (`eu-west-3`) or `us-east-1`
+
+### Change
+
+- needs `elykseer_crypto` >= 3.0.3, the first with HMAC-SHA3-256; the base image is now version 7
+- building needs a libcurl with SFTP (libssh2) for the SFTP sink: on macOS build `curl` (ocurl) against
+  Homebrew curl, see the README
+- `elykseer_base` depends on `base64` and `yojson`
+
 ## [0.10.4] - 2026-12-04
 
 ### Change
@@ -15,6 +59,34 @@
   failures are retried with exponential backoff, configurable per sink (`retry`: `max_attempts`,
   `base_delay_ms`, `max_delay_ms`, `deadline_ms`); GET succeeds if every chunk was restored from at least
   one sink
+- "lxr_distribute": new option `-D <db>`: `PUT` records which sink holds which chunk, with the SHA3 of the
+  encrypted chunk and of its 16 KiB segments (new relation `relchunks`); `GET` without weights fetches the
+  chunks from the recorded sinks. Sink names must be unique, a name used twice is a configuration error
+- logs and reports show only the first 8 characters of assembly ids; "lxr_distribute", "lxr_audit" and
+  "lxr_chunks" read the id from stdin with `-a -`
+- new tools "lxr_audit" and "lxr_probe": check that the sinks still hold the recorded chunks, by size, by one
+  16 KiB segment (`--sample`) or in full (`--full`), and report lost or damaged copies, assemblies at risk
+  and, with `cost` in the sink configuration, costs. The results are kept in their own repository
+  (new relation `relmetrics`, `-m`). The verdict and the selection are proved Coq code
+- "lxr_distribute": `-d GET -D` without weights asks the sinks which chunks they hold if the assembly has
+  no record, and records the answer if every sink gave one
+- "lxr_distribute": a sink configuration that cannot be read is reported as an error (exit code 2)
+- "lxr_distribute": `-d GET` fetches every chunk from one sink, chosen by measured latency and bandwidth,
+  recent failures and price, checks it against the recorded hash and falls back to the other sinks; the
+  sinks transfer in parallel. The selection is proved Coq code
+- a fetched chunk is received into a temporary file, verified, and only then moved to its place. A local
+  chunk that differs from the record is fetched again, and kept as `*.corrupt` once replaced
+- "lxr_distribute": a `GET` that finds an assembly without a record records the copies without hashes
+  (it took them from the local chunk directory, where a chunk may be damaged); a `PUT -D` adds them
+- "lxr_distribute": new options `-m <metrics>` (transfer measurements, in relation `relmetrics`) and
+  `--dry-run` (plan and cost)
+- "lxr_restore": new option `--sources sinks.json` (with `-m`, `--insecure`): missing chunks are fetched
+  from the sinks before restoring
+- sink configuration: new optional keys `roles`, `hints`, `cost.put-per-1000` and `defaults.time-value`;
+  an unknown sink `type` is named in the error
+- filesystem sinks: a chunk is written to a temporary file and renamed
+- **breaking:** "lxr_distribute" without `-D` requires `-n`; it defaulted to 16, which silently left out
+  chunks of larger assemblies. With `-D` the number comes from the database
 - format: no random header in new assemblies, data starts at apos 0 (leftover from AES-CBC; with
   AES-256-GCM and a fresh key/nonce per assembly it added nothing). Existing assemblies restore
   unchanged since each block stores its own `blockapos`.
@@ -47,6 +119,10 @@
   `unstripe_stripe`, `stripe_unstripe`, `stripe_injective`)
 - Distribution: proofs on the plan (every chunk is covered, group sizes follow the weights) and on the
   retry schedule (bounded attempts and delays, deadline respected, one result per planned copy)
+- Distribution: proofs on replication: the exact number of sinks that hold a chunk (`copies_exact`);
+  weights summing to `k` times the number of chunks give at least `k` copies (`plan_replicas`)
+- Distribution: the plan of a `GET` from the record only asks a sink for a chunk it holds, and plans every
+  chunk that a configured sink holds (`plan_get_only_holders`, `plan_get_covers`)
 - trust base (`Assumptions.expected`): axiom `adopt_sealed` and type `sealed_slot` replace the identity
   cast `id_assembly_plain_buffer_t_from_buf`
 

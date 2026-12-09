@@ -6,5 +6,5 @@
  (foreign_stubs (language cxx) (names slot_stubs slot_core) (extra_deps slot_core.hpp)
   (flags :standard -O3 -std=c++20 -pthread))
  (c_library_flags :standard -std=c++20 -lstdc++ -pthread)
- (libraries unix mlcpp_chrono mlcpp_filesystem mlcpp_cstdio elykseer_crypto ezcurl curl)
+ (libraries unix mlcpp_chrono mlcpp_filesystem mlcpp_cstdio elykseer_crypto ezcurl curl base64 yojson threads.posix)
 )

@@ -3,6 +3,8 @@
 
 (name elykseer)
 
+(version 0.11.0)
+
 (generate_opam_files true)
 
 (using coq 0.2)
@@ -26,7 +28,7 @@
    (ocaml (>= 5.1.1))
    dune
    yojson
-   (elykseer_crypto (and (>= 3.0.1) (< 4.0.0)))
+   (elykseer_crypto (and (>= 3.0.3) (< 4.0.0)))
    (mlcpp_chrono (and (>= 0.9.0) (< 0.10.0)))
    (alcotest :with-test)
    (alcotest-lwt :with-test)
@@ -47,7 +49,7 @@
   (depends
     (ocaml (>= 5.1.1))
     (elykseer (= :version))
-    mlcpp_cstdio mlcpp_filesystem mlcpp_chrono ezcurl (elykseer_crypto (>= 2.2.0)))
+    mlcpp_cstdio mlcpp_filesystem mlcpp_chrono ezcurl base64 yojson (elykseer_crypto (and (>= 3.0.3) (< 4.0.0))))
 )
 
 (package
@@ -56,5 +58,5 @@
   (depends
     (ocaml (>= 5.1.1))
     (elykseer (= :version))
-    yojson mlcpp_cstdio mlcpp_filesystem (elykseer_crypto (>= 2.2.0)))
+    yojson mlcpp_cstdio mlcpp_filesystem (elykseer_crypto (and (>= 3.0.3) (< 4.0.0))))
 )

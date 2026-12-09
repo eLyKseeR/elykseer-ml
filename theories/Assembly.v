@@ -41,6 +41,10 @@ Definition mkaid (c : configuration) : aid_t :=
 Axiom aid_collision_resistance : forall c1 c2,
   mkaid c1 = mkaid c2 -> my_id c1 = my_id c2.
 
+(* logs and reports show only the start of an identifier *)
+Definition short_aid (a : aid_t) : string := substring 0 8 a.
+Example short_aid_8 : short_aid "0123456789abcdef" = "01234567". Proof. reflexivity. Qed.
+
 Definition snapshot_t := positive.
 
 Definition RecordAssemblyInformation := Set.
@@ -285,8 +289,15 @@ Axiom id_enc_from_buffer_t : BufferEncrypted.buffer_t -> AssemblyEncrypted.B.
 Axiom id_enc_from_buffer_spec : forall (b : BufferEncrypted.buffer_t),
   AssemblyEncrypted.buffer_len (id_enc_from_buffer_t b) = BufferEncrypted.buffer_len b.
 
+(** The chunks of an assembly may first have to be brought to the chunk path
+    (elykseer-base/source_hook.ml, which [lxr_restore --sources] sets to fetch them
+    from the sinks). [recall] reads the chunks this returns, so that the extracted code
+    cannot drop the call. *)
+Axiom source_chunks : configuration -> aid_t -> list positive -> list positive.
+Axiom source_chunks_spec : forall c a l, source_chunks c a l = l.
+
 Program Definition recall (c : configuration) (a : assemblyinformation) : option (assemblyinformation * AssemblyEncrypted.B) :=
-    let cidlist := Utilities.make_list (nchunks a) in
+    let cidlist := source_chunks c (aid a) (Utilities.make_list (nchunks a)) in
     let b := BufferEncrypted.buffer_create (Conversion.pos2N (nchunks a) * chunksize_N) in
     let aid := aid a in
     let blen := BufferEncrypted.buffer_len b in

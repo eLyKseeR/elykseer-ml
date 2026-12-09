@@ -30,3 +30,7 @@ val note_new_db : string -> unit
 
 (* warns on stderr if the default identifier is used *)
 val warn_default_myid : string -> unit
+
+(* the value of "-a": "-" stands for the first line of stdin, which keeps the
+   identifier out of the process list; a usage error if that line is empty *)
+val read_aid : (Arg.key * Arg.spec * Arg.doc) list -> string -> string -> string

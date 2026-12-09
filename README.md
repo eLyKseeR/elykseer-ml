@@ -28,7 +28,7 @@ _eLyKseeR_ keeps backups confidential and tamper-evident on storage you do not t
 It does **not** protect:
 
 - the meta data database (`-d`): it holds the encryption keys in plain text and must stay on trusted storage; whoever has it and the chunks can read the backup, whoever loses it cannot
-- availability: deleted or lost chunks make the affected files unrecoverable; distribute chunks to several sinks with `lxr_distribute`
+- availability: deleted or lost chunks make the affected files unrecoverable; distribute chunks to several sinks with `lxr_distribute`, and check them with `lxr_audit`
 - the machine running the backup, and data before it is encrypted
 
 [License](LICENSE): [GNU General Public License v3 or later](https://www.gnu.org/licenses)
@@ -57,6 +57,26 @@ applications). It is the same for all eLyKseeR repositories. See [CONTRIBUTING.m
 `opam repo add coq-released https://coq.inria.fr/opam/released`
 
 see [docker/Dockerfile.base](docker/Dockerfile.base) and [docker/Dockerfile](docker/Dockerfile) which other packages are installed.
+
+### libcurl with SFTP (macOS)
+
+The SFTP sink needs a libcurl that was built with libssh2 (and IMAP for the IMAP sink). The one in macOS has
+neither SFTP nor a recent SMB. Build ocurl and ezcurl against Homebrew's curl:
+
+```sh
+brew install curl
+PKG_CONFIG_PATH=/opt/homebrew/opt/curl/lib/pkgconfig opam reinstall curl
+# ezcurl is installed with dune: rebuild it after the reinstall
+```
+
+Debian's `libcurl4-gnutls-dev` (the base image) has SFTP. The `rclone` sink runs the `rclone` program, which
+has to be installed.
+
+### Tests of the sinks
+
+`dune test` runs the conformance tests (`test/test_sinks.sh`) of every sink against local stand-ins
+(Python servers, a user mode `sshd`, rclone's local backend; skipped if the program is missing).
+`docker/sinks/run.sh` runs them against the real servers (Apache, OpenSSH, Dovecot, an S3 gateway) as containers.
 
 ## Code generation
 
@@ -121,8 +141,8 @@ Both images in one step, without pushing the base image first ([docker/docker-ba
 
 ```sh
 cd docker/
-export BASE_VERSION=6
-export VERSION=v0.10.4
+export BASE_VERSION=7
+export VERSION=v0.11.0
 
 # Build for both platforms (linux/amd64, linux/arm64) locally
 docker buildx bake --allow=fs.read=../.git
@@ -139,8 +159,8 @@ Use different VERSION values or tags for each leg, then combine:
 
 ```sh
 cd docker/
-export BASE_VERSION=6
-export IMG_VERSION=v0.10.4
+export BASE_VERSION=7
+export IMG_VERSION=v0.11.0
 
 # Build amd64 leg
 PLATFORMS=linux/amd64 VERSION=${IMG_VERSION}-amd64 docker buildx bake --allow=fs.read=../.git --push
@@ -166,7 +186,7 @@ in one step, both architectures:
 
 ```sh
 cd docker/
-BASE_VERSION=6  # increment on every upgrade
+BASE_VERSION=7  # increment on every upgrade
 
 docker buildx build -f Dockerfile.base --platform linux/amd64,linux/arm64 \
   --build-context ext=../ext \
@@ -179,7 +199,7 @@ or, in two separate steps (each on a native builder, which avoids slow emulation
 
 ```sh
 cd docker/
-BASE_VERSION=6
+BASE_VERSION=7
 
 # amd64 leg
 docker buildx build -f Dockerfile.base --platform linux/amd64 \
@@ -209,8 +229,8 @@ in one step, both architectures:
 
 ```sh
 cd docker/
-VERSION="v0.10.4"  # adapt
-BASE_VERSION=6
+VERSION="v0.11.0"  # adapt
+BASE_VERSION=7
 
 docker buildx build --build-context elykseer-ml-git=../.git \
   --build-arg BASE_VERSION=${BASE_VERSION} \
@@ -224,8 +244,8 @@ or, in two separate steps, then combined (the legs pull `base_${BASE_VERSION}` f
 
 ```sh
 cd docker/
-VERSION="v0.10.4"  # adapt
-BASE_VERSION=6
+VERSION="v0.11.0"  # adapt
+BASE_VERSION=7
 
 # inspect base image
 docker buildx imagetools inspect codieplusplus/elykseer-ml:base_${BASE_VERSION}
@@ -338,8 +358,8 @@ lists:
 ### lxr_restore - restore file(s) from LXR
 
 ```
-lxr_restore -x chunkpath -d dbpath [-o outpath] [-v] [-i myid] <file1> [<file2>] ...
-       lxr_restore --verify -x chunkpath -d dbpath [-v] [-i myid] [<file1> ...]
+lxr_restore -x chunkpath -d dbpath [-o outpath] [-v] [-i myid] [--sources sinks.json [-m metricspath]] <file1> [<file2>] ...
+       lxr_restore --verify -x chunkpath -d dbpath [-v] [-i myid] [--sources sinks.json] [<file1> ...]
   -v verbose output
   -x sets path for encrypted chunks
   -o sets output path for restored files (default: temp directory)
@@ -347,6 +367,9 @@ lxr_restore -x chunkpath -d dbpath [-o outpath] [-v] [-i myid] <file1> [<file2>]
   -n sets number of chunks (16-256) per assembly
   -i sets own identifier
   --verify restores into a temporary directory, compares each file with its checksum from the meta data, and removes it; without file names: all files of the identifier
+  --sources sets path of a sink configuration: the missing chunks of an assembly are fetched from the sinks into the chunk directory when it is read
+  -m sets path of the repository for transfer measurements (with --sources)
+  --insecure with --sources: allows http to non-local hosts and a sink configuration with inline secrets that is readable by group or others
   -help  Display this list of options
   --help  Display this list of options
 ```

@@ -3,7 +3,8 @@
 *)
 
 (**
- Property tests of the pure parts of Distribution.v (plan, delay, schedule).
+ Property tests of the pure parts of Distribution.v (plan, delay, schedule,
+ probe, selection).
 
  Each property states a theorem of Distribution.v on random inputs, so a wrongly
  stated theorem shows up before the proof work. The scheduler runs with a fake
@@ -15,7 +16,7 @@
 
 From QuickChick Require Import QuickChick.
 From Stdlib Require Import ZArith NArith Lists.List Bool.
-From LXR Require Import Distribution.
+From LXR Require Import Distribution DistributionReplicas.
 Import ListNotations QcNotation.
 
 Open Scope nat_scope.
@@ -65,6 +66,15 @@ Definition prop_group_sizes :=
         then true else false)).
 QuickChick prop_group_sizes.
 
+(* copies_exact *)
+Definition prop_copies_exact :=
+    forAll genKeys (fun ks => forAll genWeights (fun ws =>
+        let gs := distribute_by_weight ks (Ns ws) in
+        forallb (fun i =>
+            Nat.eqb (length (filter (holds nat Nat.eq_dec i) gs))
+                    (copies (length ks) (total_weight (length ks) (Ns ws)) i)) ks)).
+QuickChick prop_copies_exact.
+
 (* plan_covers and plan_only_chunks *)
 Definition prop_plan_covers :=
     forAll genKeys (fun ks => forAll genWeights (fun ws =>
@@ -77,12 +87,191 @@ Definition prop_plan_covers :=
         end)).
 QuickChick prop_plan_covers.
 
+(** * Sourcing: sinks are their names "a" or "b" *)
+
+Definition genHolders : G (list String.string) :=
+    freq [ (1, returnGen []); (1, returnGen ["a"%string]); (1, returnGen ["b"%string]);
+           (1, returnGen ["a"%string; "b"%string]); (1, returnGen ["c"%string]) ].
+
+Definition genChunks : G (list (String.string * list String.string)) :=
+    fmap (combine ["k1"; "k2"; "k3"; "k4"; "k5"; "k6"]%string) (vectorOf 6 genHolders).
+
+(* a source as (samples, consecutive failures, age, bandwidth) *)
+Definition genSource : G (nat * nat * nat * nat) :=
+    bindGen (choose (0, 5)) (fun n => bindGen (choose (0, 4)) (fun c =>
+    bindGen (elems_ 0 [0; 301]) (fun a => bindGen (choose (1, 9)) (fun b => returnGen (n, c, a, b))))).
+
+Definition mk_source (nm : String.string) (x : nat * nat * nat * nat) : source :=
+    let '(n, c, a, b) := x in
+    mksource nm 100%N 1000000%N 0%N 0%N
+             (mkstats 100%N (N.of_nat b * 1000000)%N (N.of_nat n) 0%N 0%N (N.of_nat c) []) (N.of_nat a).
+
+Definition with_sources (f : list source -> list (String.string * list String.string) -> bool) :=
+    forAll genSource (fun x => forAll genSource (fun y => forAll genChunks (fun cs =>
+        f [mk_source "a" x; mk_source "b" y] cs))).
+
+Definition known (n : String.string) : bool := String.eqb n "a" || String.eqb n "b".
+
+(* assign_each_once, assign_only_holders, assign_covers, assign_breaker *)
+Definition assign_ok (explore : bool) (lot : N) (srcs : list source) cs : bool :=
+    let a := assign 3600%N explore (fun _ => lot) srcs cs in
+    (length a =? length cs)
+    && forallb (fun c => existsb (fun e => String.eqb (fst c) (fst (fst e))) a) cs
+    && forallb (fun e =>
+           let hs := snd (fst e) in
+           match snd e with
+           | None => negb (existsb known hs)
+           | Some n =>
+               existsb (String.eqb n) hs && known n
+               && forallb (fun s =>
+                      negb (String.eqb s.(src_name) n)
+                      || match breaker s.(src_age_s) s.(src_stats) with
+                         | Open => forallb (fun s' => negb (existsb (String.eqb s'.(src_name)) hs)
+                                       || match breaker s'.(src_age_s) s'.(src_stats) with Closed => false | _ => true end) srcs
+                         | _ => true
+                         end) srcs
+           end) a.
+
+Definition prop_assign :=
+    forAll (elems_ false [false; true]) (fun explore =>
+    forAll (choose (0, 3)) (fun l =>
+        with_sources (assign_ok explore (nth l [0; 49999; 50000; 3000000]%N 0%N)))).
+QuickChick prop_assign.
+
+(* fetch_complete: every chunk is fetched, or has failed on every known holder; bit i
+   of the script says whether copy i succeeds *)
+Definition works (script : list bool) (s k : String.string) : bool :=
+    let i := match index 0 k "k1k2k3k4k5k6" with Some p => p | None => 0 end in
+    nth (i + (if String.eqb s "a" then 0 else 1)) script false.
+
+(* some runs ask a second sink as well: its results are added to those of the plan *)
+Definition script_round (script : list bool) (second : bool) (_ : list hedge)
+    (p : list (String.string * list String.string)) :=
+    let result s k := mkfinal _ _ s k 1 (if works script s k then Copied else Failed 1%Z) in
+    let planned := flat_map (fun sg => List.map (fun k => result (fst sg) k) (snd sg)) p in
+    let extra := if second
+                 then List.map (fun f => result (if String.eqb f.(f_sink) "a" then "b" else "a")%string f.(f_key)) planned
+                 else [] in
+    let fs := (planned ++ extra)%list in
+    (fs, List.map (fun f => mkmeasurement f.(f_sink) f.(f_result) 1000%N 0%N) fs).
+
+Definition prop_fetch :=
+    forAll (elems_ false [false; true]) (fun second =>
+    forAll (vectorOf 12 (elems_ false [false; true])) (fun script =>
+        with_sources (fun srcs cs =>
+            let fs := fst (fetch _ (fun s => s) (script_round script second) ["a"; "b"]%string 3600%N false
+                                 (fun _ => 0%N) (S (weight cs)) srcs cs [] []) in
+            forallb (fun c =>
+                fetched _ fs (fst c)
+                || forallb (fun n => negb (known n)
+                       || existsb (fun f => String.eqb f.(f_key) (fst c) && String.eqb f.(f_sink) n
+                                            && negb (is_ok f.(f_result))) fs) (snd c)) cs
+            && forallb (fun f => negb (is_ok f.(f_result)) || works script f.(f_sink) f.(f_key)) fs))).
+QuickChick prop_fetch.
+
+(* backup_other: the second source is another holder of the chunk *)
+Definition prop_backup :=
+    with_sources (fun srcs cs =>
+        let a := assign 3600%N false (fun _ => 0%N) srcs cs in
+        forallb (fun e => match snd e with
+            | None => true
+            | Some n => match backup_of 3600%N srcs a (fst e) n with
+                        | None => true
+                        | Some m => negb (String.eqb m n) && existsb (String.eqb m) (snd (fst e)) && known m
+                        end
+            end) a).
+QuickChick prop_backup.
+
+
 (* a plan exists exactly for the weights the CLI accepts: one per sink, summing up to the chunks *)
 Definition prop_valid_weights :=
     forAll genKeys (fun ks => forAll genWeights (fun ws => forAll (choose (0, 4)) (fun nsinks =>
         Bool.eqb (match plan (seq 0 nsinks) (Ns ws) ks with Some _ => true | None => false end)
                  ((length ws =? nsinks) && (length ks <=? sum ws))))).
 QuickChick prop_valid_weights.
+
+(* p95_measured, and: at least 95 % of the recent durations are not longer *)
+Definition prop_p95 :=
+    forAll (bindGen (choose (0, 20)) (fun n => vectorOf n (genSmallNat 9))) (fun ds =>
+        match p95 (mkstats 0%N 0%N 0%N 0%N 0%N 0%N (Ns ds)) with
+        | None => length ds <? 5
+        | Some v => existsb (N.eqb v) (Ns ds)
+                    && (95 * length ds <=? 100 * length (filter (fun d => (d <=? v)%N) (Ns ds)))
+        end).
+QuickChick prop_p95.
+
+(** * Probe: answers and modes are generated as numbers *)
+
+Definition answer {A : Set} (found other : A) (n : nat) : lookup A :=
+    match n with 0 => Found found | 1 => Found other | 2 => Missing | _ => Unreachable 503%Z end.
+
+Definition mode_of (n : nat) : probe_mode :=
+    match n with 0 => ProbeExists | 1 => ProbeRange 3%N "h" | _ => ProbeFull "h" end.
+
+(* probe_healthy, probe_damaged, probe_no_answer *)
+Definition prop_probe :=
+    forAll (choose (0, 3)) (fun s => forAll (choose (0, 3)) (fun d => forAll (choose (0, 2)) (fun m =>
+        let size := answer chunk_size 10%N s in
+        let data := answer "h"%string "x"%string d in
+        match probe size (fun _ _ => data) (mode_of m) with
+        | Healthy => (s =? 0) && ((m =? 0) || (d =? 0))
+        | Damaged => (s =? 0) && negb (m =? 0) && (d =? 1)
+        | WrongSize => s =? 1
+        | Lost => (s =? 2) || ((s =? 0) && negb (m =? 0) && (d =? 2))
+        | NoAnswer _ => (s =? 3) || ((s =? 0) && negb (m =? 0) && (d =? 3))
+        end))).
+QuickChick prop_probe.
+
+(* not_at_risk_healthy and at_risk_not_healthy: a chunk is at risk iff no copy is healthy *)
+Definition prop_at_risk :=
+    forAll (vectorOf 4 (choose (0, 3))) (fun ns =>
+        let results n := match n with 0 => [] | 1 => [Lost] | 2 => [Damaged; Healthy] | _ => [Healthy] end in
+        let cs := combine ["k1"; "k2"; "k3"; "k4"]%string (List.map results ns) in
+        forallb (fun e => Bool.eqb (existsb (String.eqb (fst e)) (at_risk cs))
+                                   (negb (existsb is_healthy (snd e)))) cs).
+QuickChick prop_at_risk.
+
+(* holders_have_chunk, and all_answered *)
+Definition prop_discovery :=
+    forAll (vectorOf 6 (choose (0, 3))) (fun ns =>
+        let at_ (s k : string) := (if String.eqb s "a" then 0 else 3)
+                                  + (if String.eqb k "k1" then 0 else if String.eqb k "k2" then 1 else 2) in
+        let size s k := answer chunk_size 10%N (nth (at_ s k) ns 0) in
+        let a := ask _ size ["a"; "b"]%string ["k1"; "k2"; "k3"]%string in
+        forallb (fun e => forallb (fun s =>
+                    Bool.eqb (existsb (String.eqb s) (snd e)) (nth (at_ s (fst e)) ns 0 =? 0))
+                    ["a"; "b"]%string) (holders _ (fun s => s) a)
+        && Bool.eqb (all_answered _ a) (forallb (fun n => negb (n =? 3)) ns)).
+QuickChick prop_discovery.
+
+(** * Selection: a copy is (hashed, damaged, sampled, full, lot) as numbers *)
+
+Definition genCopy : G (nat * nat * nat * nat * nat) :=
+    bindGen (choose (0, 3)) (fun h => bindGen (choose (0, 3)) (fun d =>
+    bindGen (genSmallNat 5) (fun s => bindGen (genSmallNat 5) (fun f =>
+    bindGen (genSmallNat 1000) (fun l => returnGen (h, d, s, f, l)))))).
+
+Definition candidates (cs : list (nat * nat * nat * nat * nat)) : list candidate :=
+    List.map (fun ic => let '(i, (h, d, s, f, l)) := ic in
+        mkcandidate (N.of_nat i) (negb (h =? 0)) (d =? 0) (N.of_nat s) (N.of_nat f) (N.of_nat l))
+        (combine (seq 0 (length cs)) cs).
+
+(* select_each_once, select_reads_hashed, select_damaged_full, select_all_full *)
+Definition prop_select :=
+    forAll (bindGen (choose (0, 30)) (fun n => vectorOf n genCopy)) (fun gs =>
+    forAll (choose (0, 4)) (fun fp => forAll (choose (0, 4)) (fun rp =>
+        let cs := candidates gs in
+        let sel := select (N.of_nat fp * 250000) (N.of_nat rp * 250000) cs in
+        (length sel =? length cs)
+        && forallb (fun c => length (filter (fun cd => (c_id (fst cd) =? c_id c)%N) sel) =? 1) cs
+        && forallb (fun cd =>
+               let c := fst cd in
+               match snd cd with
+               | ByExists => negb (c_hashed c && (c_damaged c || (fp =? 4)))
+               | ByRange => c_hashed c && negb (c_damaged c) && negb (fp =? 4)
+               | ByFull => c_hashed c
+               end) sel))).
+QuickChick prop_select.
 
 (** * Delay *)
 

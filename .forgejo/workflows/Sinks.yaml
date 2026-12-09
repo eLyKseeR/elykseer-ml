@@ -1,0 +1,87 @@
+name: Sinks
+
+# Conformance tests of the sinks (doc/11_Sinks_and_Sources.md §11) against the real
+# servers of docker/sinks/compose.yaml: WebDAV (Apache), SFTP (OpenSSH), IMAP
+# (Dovecot), S3 (Versity gateway) and rclone through it.
+on:
+  push:
+    branches: [ main ]
+    paths:
+      - 'docker/sinks/**'
+      - 'elykseer-base/**'
+      - 'elykseer-utils/**'
+      - 'lxr.ml'
+      - 'lxr.mli'
+      - 'test/**'
+      - 'bin/**'
+  pull_request:
+    branches: [ main ]
+    paths:
+      - 'docker/sinks/**'
+      - 'elykseer-base/**'
+      - 'elykseer-utils/**'
+      - 'lxr.ml'
+      - 'lxr.mli'
+      - 'test/**'
+      - 'bin/**'
+  workflow_dispatch: {}
+
+jobs:
+  sink-conformance:
+    # the job container is a plain image with a docker CLI installed below; the runner
+    # (docker_host: automount) mounts the host socket at /var/run/docker.sock. The
+    # daemon is the host's, and does not see the files of the job: no bind mounts, no
+    # published ports. The servers (their config files are copied in) and a test
+    # container with a copy of the checkout share a network
+    runs-on: ubuntu-latest
+    container:
+      image: node:22-bookworm
+      env:
+        DOCKER_HOST: tcp://localhost:2375
+    timeout-minutes: 60
+    env:
+      # keep the tag in sync with ARG BASE_VERSION in docker/Dockerfile
+      BASE_IMAGE: ghcr.io/elykseer/elykseer-ml-base:7
+    steps:
+      - name: Checkout
+        uses: https://code.sbclab.net/actions/forgejo_checkout@v4
+
+      - name: Install the docker CLI and compose
+        run: |
+          apt-get update -q && apt-get install -y -q docker.io
+          mkdir -p /usr/local/lib/docker/cli-plugins
+          curl -fsSL -o /usr/local/lib/docker/cli-plugins/docker-compose \
+            "https://github.com/docker/compose/releases/latest/download/docker-compose-linux-$(uname -m)"
+          chmod +x /usr/local/lib/docker/cli-plugins/docker-compose
+          docker version
+          docker compose version
+
+      - name: Start the servers
+        run: docker/sinks/up.sh
+
+      - name: Build, and run the conformance tests in the base image
+        run: |
+          # a job that timed out leaves its container: the daemon is the host's
+          docker rm -f lxr-test || true
+          docker run -d --name lxr-test --network lxr-sinks_default --user root "${BASE_IMAGE}" sleep infinity
+          docker cp . lxr-test:/work
+          docker exec lxr-test bash -ec '
+            apt-get update -q && apt-get install -y -q rclone openssh-client
+            chown -R coq:coq /work
+            runuser -u coq -- bash -ec "
+              export HOME=/home/coq OPAMROOT=/home/coq/.opam OPAMSWITCH=lxr OPAMROOTISOK=1
+              cd /work
+              eval \$(opam env)
+              dune build
+              EXTERNAL=1 SINK_NET=1 docker/sinks/run.sh
+            "'
+
+      - name: Server logs on failure
+        if: failure()
+        run: docker compose -f docker/sinks/compose.yaml logs --no-color
+
+      - name: Stop the servers
+        if: always()
+        run: |
+          docker rm -f lxr-test || true
+          docker compose -f docker/sinks/compose.yaml down -v

@@ -26,6 +26,13 @@ let require argspec usage opts =
          (if List.length missing > 1 then "s" else "")
          (String.concat ", " (List.map fst missing)))
 
+let read_aid argspec usage = function
+  | "-" ->
+    (match Option.map String.trim (In_channel.input_line stdin) with
+     | Some aid when aid <> "" -> aid
+     | _ -> usage_error argspec usage "-a -: no assembly id on stdin")
+  | aid -> aid
+
 let db_exists dbpath =
   Sys.file_exists dbpath && Sys.is_directory dbpath
   && Sys.file_exists (Filename.concat dbpath ".git")

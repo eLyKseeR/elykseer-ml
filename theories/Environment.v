@@ -54,27 +54,27 @@ Module EnvironmentWritable <: ENV.
         let a0 := e0.(cur_assembly AB) in
         let apos := Assembly.apos a0 in
         conditionalTrace e0.(econfig AB).(trace) (N.ltb 0 apos) (* apos > 0 *)
-        (Tracer.info) (Some ("finalising assembly " ++ a0.(aid) ++ " with apos = " ++ i2s (n2i apos))%string)
+        (Tracer.info) (Some ("finalising assembly " ++ short_aid a0.(aid) ++ " with apos = " ++ i2s (n2i apos))%string)
         (fun _ =>
             let (a,b) := Assembly.finish a0 e0.(cur_buffer AB) in
             let ki := {| pkey := cpp_mk_key256 tt
                        ; ivec := cpp_mk_key128 tt
                        ; localnchunks := Nchunks.to_positive (e0.(econfig AB).(Configuration.config_nchunks)) |} in
             optionalTrace e0.(econfig AB).(trace) (Assembly.encrypt a b ki)
-            (Tracer.warning) (Some ("failed to encrypt assembly: " ++ a.(aid))%string)
+            (Tracer.warning) (Some ("failed to encrypt assembly: " ++ short_aid a.(aid))%string)
             (fun _ => None)
-            (Tracer.info) (Some ("encrypted assembly: " ++ a.(aid))%string)
+            (Tracer.info) (Some ("encrypted assembly: " ++ short_aid a.(aid))%string)
             (fun '(a',b') =>
                 let n := Assembly.extract e0.(econfig AB) a' b' in
                 (* every chunk must be written, else the assembly cannot be recalled *)
                 conditionalTrace e0.(econfig AB).(trace) (N.eqb n (Assembly.assemblysize (nchunks a')))
                 (Tracer.info) None
                 (fun _ => Some (a.(aid), ki))
-                (Tracer.warning) (Some ("failed to write all chunks of assembly " ++ a.(aid) ++ ": " ++ i2s (n2i n) ++ " bytes written")%string)
+                (Tracer.warning) (Some ("failed to write all chunks of assembly " ++ short_aid a.(aid) ++ ": " ++ i2s (n2i n) ++ " bytes written")%string)
                 (fun _ => None)
             )
         )
-        (Tracer.info) (Some ("not finalising empty assembly " ++ a0.(aid) ++ " with apos = "  ++ i2s (n2i apos))%string)
+        (Tracer.info) (Some ("not finalising empty assembly " ++ short_aid a0.(aid) ++ " with apos = "  ++ i2s (n2i apos))%string)
         (fun _ => None).
     
     Definition finalise_and_recreate_assembly (e0 : environment AB) : option (environment AB * (aid_t * keyinformation)) :=

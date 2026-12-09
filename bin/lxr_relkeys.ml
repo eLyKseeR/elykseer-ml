@@ -42,7 +42,7 @@ let csv_output_keys fns relfiles relkeys =
   let li = List.fold_left (fun acc (aid,e) -> match e with
                             | None ->
                                 let () = if !arg_verbose
-                                  then Format.printf "missing key for aid ='%s'\n" aid else () in
+                                  then Format.printf "missing key for aid ='%s'\n" (Assembly.short_aid aid) else () in
                                 acc
                             | Some e' -> (aid,e') :: acc) [] lk in
   match li with
@@ -61,7 +61,7 @@ let xml_output_keys fns relfiles relkeys =
   let li = List.fold_left (fun acc (aid,e) -> match e with
                             | None ->
                                 let () = if !arg_verbose
-                                  then Format.printf "missing key for aid ='%s'\n" aid else () in
+                                  then Format.printf "missing key for aid ='%s'\n" (Assembly.short_aid aid) else () in
                                 acc
                             | Some e' -> (aid,e') :: acc) [] lk in
   match li with

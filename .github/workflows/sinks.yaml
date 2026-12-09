@@ -1,0 +1,73 @@
+name: Sinks
+
+# Conformance tests of the sinks (doc/11_Sinks_and_Sources.md §11) against the real
+# servers of docker/sinks/compose.yaml: WebDAV (Apache), SFTP (OpenSSH), IMAP
+# (Dovecot), S3 (Versity gateway) and rclone through it.
+# The same tests as .forgejo/workflows/Sinks.yaml, which has no docker on the host.
+
+on:
+  push:
+    branches: [ main ]
+    paths:
+      - 'docker/sinks/**'
+      - 'elykseer-base/**'
+      - 'elykseer-utils/**'
+      - 'lxr.ml'
+      - 'lxr.mli'
+      - 'test/**'
+      - 'bin/**'
+  pull_request:
+    branches: [ main ]
+    paths:
+      - 'docker/sinks/**'
+      - 'elykseer-base/**'
+      - 'elykseer-utils/**'
+      - 'lxr.ml'
+      - 'lxr.mli'
+      - 'test/**'
+      - 'bin/**'
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+  # pull the base image from ghcr.io
+  packages: read
+
+jobs:
+  sink-conformance:
+    # the servers run as containers next to the build container, on the host network
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Start the servers
+        run: docker/sinks/up.sh
+
+      - name: Log in to pull the base image
+        run: echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+
+      # keep the tag in sync with ARG BASE_VERSION in docker/Dockerfile
+      - name: Build, and run the conformance tests in the base image
+        run: |
+          docker run --rm --network host --user root -v "$PWD:/work" -w /work \
+            ghcr.io/elykseer/elykseer-ml-base:7 bash -ec '
+              apt-get update -q && apt-get install -y -q rclone openssh-client
+              chown -R coq:coq /work
+              runuser -u coq -- bash -ec "
+                export HOME=/home/coq OPAMROOT=/home/coq/.opam OPAMSWITCH=lxr OPAMROOTISOK=1
+                eval \$(opam env)
+                dune build
+                EXTERNAL=1 docker/sinks/run.sh
+              "'
+
+      - name: Server logs on failure
+        if: failure()
+        run: docker compose -f docker/sinks/compose.yaml logs --no-color
+
+      - name: Stop the servers
+        if: always()
+        run: docker compose -f docker/sinks/compose.yaml down -v

@@ -10,8 +10,19 @@
  (alias runtest)
  (deps
   test_cli.sh
+  test_sinks.sh
+  (glob_files servers/*)
+  %{exe:sinkctl.exe}
   %{exe:../bin/lxr_backup.exe}
   %{exe:../bin/lxr_restore.exe}
   %{exe:../bin/lxr_relfiles.exe}
-  %{exe:../bin/lxr_distribute.exe})
+  %{exe:../bin/lxr_distribute.exe}
+  %{exe:../bin/lxr_probe.exe}
+  %{exe:../bin/lxr_audit.exe}
+  %{exe:../bin/lxr_respond.exe})
  (action (run bash %{dep:test_cli.sh} ../bin)))
+
+(executable
+ (name sinkctl)
+ (modules sinkctl)
+ (libraries elykseer elykseer_utils))

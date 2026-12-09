@@ -9,6 +9,12 @@ type nat =
 | O
 | S of nat
 
+(** val option_map : ('a1 -> 'a2) -> 'a1 option -> 'a2 option **)
+
+let option_map f = function
+| Some a -> Some (f a)
+| None -> None
+
 (** val fst : ('a1 * 'a2) -> 'a1 **)
 
 let fst = function
@@ -59,6 +65,13 @@ module Coq__1 = struct
 end
 include Coq__1
 
+(** val mul : nat -> nat -> nat **)
+
+let rec mul n0 m =
+  match n0 with
+  | O -> O
+  | S p -> add m (mul p m)
+
 (** val sub : nat -> nat -> nat **)
 
 let rec sub n0 m =
@@ -105,6 +118,13 @@ type z =
 module type EqLtLe =
  sig
   type t
+ end
+
+module type TotalLeBool' =
+ sig
+  type t
+
+  val leb : t -> t -> bool
  end
 
 module MakeOrderTac =
@@ -158,6 +178,22 @@ module Nat =
     | S n' -> (match m with
                | O -> O
                | S m' -> S (min n' m'))
+
+  (** val divmod : nat -> nat -> nat -> nat -> nat * nat **)
+
+  let rec divmod x y q u =
+    match x with
+    | O -> (q, u)
+    | S x' ->
+      (match u with
+       | O -> divmod x' y (S q) y
+       | S u' -> divmod x' y q u')
+
+  (** val div : nat -> nat -> nat **)
+
+  let div x y = match y with
+  | O -> y
+  | S y' -> fst (divmod x y' O y')
  end
 
 module Pos =
@@ -234,6 +270,13 @@ module Pos =
        | XO q -> succ_double_mask (sub_mask_carry p q)
        | XH -> double_pred_mask p)
     | XH -> IsNeg
+
+  (** val iter : ('a1 -> 'a1) -> 'a1 -> positive -> 'a1 **)
+
+  let rec iter f x = function
+  | XI n' -> f (iter f (iter f x n') n')
+  | XO n' -> iter f (iter f x n') n'
+  | XH -> f x
 
   (** val compare_cont : comparison -> positive -> positive -> comparison **)
 
@@ -526,6 +569,22 @@ module N =
     | Gt -> n'
     | _ -> n0
 
+  (** val max : n -> n -> n **)
+
+  let max n0 n' =
+    match compare n0 n' with
+    | Gt -> n0
+    | _ -> n'
+
+  (** val div2 : n -> n **)
+
+  let div2 = function
+  | N0 -> N0
+  | Npos p0 -> (match p0 with
+                | XI p -> Npos p
+                | XO p -> Npos p
+                | XH -> N0)
+
   (** val pow : n -> n -> n **)
 
   let pow n0 = function
@@ -552,6 +611,12 @@ module N =
 
   let modulo a b =
     snd (div_eucl a b)
+
+  (** val shiftr : n -> n -> n **)
+
+  let shiftr a = function
+  | N0 -> a
+  | Npos p -> Pos.iter div2 a p
 
   (** val to_nat : n -> nat **)
 
@@ -642,6 +707,34 @@ let rec nth n0 l default =
             | [] -> default
             | _ :: l' -> nth m l' default)
 
+(** val firstn : nat -> 'a1 list -> 'a1 list **)
+
+let rec firstn n0 l =
+  match n0 with
+  | O -> []
+  | S n1 -> (match l with
+             | [] -> []
+             | a :: l0 -> a :: (firstn n1 l0))
+
+(** val skipn : nat -> 'a1 list -> 'a1 list **)
+
+let rec skipn n0 l =
+  match n0 with
+  | O -> l
+  | S n1 -> (match l with
+             | [] -> []
+             | _ :: l0 -> skipn n1 l0)
+
+(** val nth_error : 'a1 list -> nat -> 'a1 option **)
+
+let rec nth_error l = function
+| O -> (match l with
+        | [] -> None
+        | x :: _ -> Some x)
+| S n1 -> (match l with
+           | [] -> None
+           | _ :: l' -> nth_error l' n1)
+
 (** val removelast : 'a1 list -> 'a1 list **)
 
 let rec removelast = function
@@ -698,6 +791,12 @@ let rec forallb f = function
 let rec filter f = function
 | [] -> []
 | x :: l0 -> if f x then x :: (filter f l0) else filter f l0
+
+(** val find : ('a1 -> bool) -> 'a1 list -> 'a1 option **)
+
+let rec find f = function
+| [] -> None
+| x :: tl -> if f x then Some x else find f tl
 
 (** val combine : 'a1 list -> 'a2 list -> ('a1 * 'a2) list **)
 
@@ -1670,6 +1769,11 @@ module Assembly =
   let mkaid c =
     Utilities.rnd256 c.Configuration.my_id
 
+  (** val short_aid : aid_t -> string **)
+
+  let short_aid a =
+    substring O (S (S (S (S (S (S (S (S O)))))))) a
+
   type snapshot_t = positive
 
   type assemblyinformation = { nchunks : Nchunks.t; aid : aid_t; apos : n }
@@ -2036,12 +2140,17 @@ module Assembly =
 
   let id_enc_from_buffer_t = fun b -> Elykseer_base.Helper.cpp_buffer_id b
 
+  (** val source_chunks :
+      Configuration.configuration -> aid_t -> positive list -> positive list **)
+
+  let source_chunks = fun _ aid chunks -> Elykseer_base.Source_hook.source aid chunks
+
   (** val recall :
       Configuration.configuration -> assemblyinformation ->
       (assemblyinformation * AssemblyEncrypted.coq_B) option **)
 
   let recall c a =
-    let cidlist = Utilities.make_list a.nchunks in
+    let cidlist = source_chunks c a.aid (Utilities.make_list a.nchunks) in
     let b =
       Cstdio.BufferEncrypted.buffer_create
         (N.mul (Conversion.pos2N a.nchunks) chunksize_N)
@@ -2394,7 +2503,7 @@ module Environment =
       Tracer.conditionalTrace e0.econfig.Configuration.trace (N.ltb N0 apos0)
         Tracer.Coq_info (Some
         ((^) "finalising assembly "
-          ((^) a0.Assembly.aid
+          ((^) (Assembly.short_aid a0.Assembly.aid)
             ((^) " with apos = " (Conversion.i2s (Conversion.n2i apos0))))))
         (fun _ ->
         let (a, b) = Assembly.finish a0 e0.cur_buffer in
@@ -2404,9 +2513,11 @@ module Environment =
         in
         Tracer.optionalTrace e0.econfig.Configuration.trace
           (Assembly.encrypt a b ki) Tracer.Coq_warning (Some
-          ((^) "failed to encrypt assembly: " a.Assembly.aid)) (fun _ ->
-          None) Tracer.Coq_info (Some
-          ((^) "encrypted assembly: " a.Assembly.aid)) (fun pat ->
+          ((^) "failed to encrypt assembly: "
+            (Assembly.short_aid a.Assembly.aid)))
+          (fun _ -> None) Tracer.Coq_info (Some
+          ((^) "encrypted assembly: " (Assembly.short_aid a.Assembly.aid)))
+          (fun pat ->
           let (a', b') = pat in
           let n0 = Assembly.extract e0.econfig a' b' in
           Tracer.conditionalTrace e0.econfig.Configuration.trace
@@ -2414,13 +2525,13 @@ module Environment =
             Tracer.Coq_info None (fun _ -> Some (a.Assembly.aid, ki))
             Tracer.Coq_warning (Some
             ((^) "failed to write all chunks of assembly "
-              ((^) a.Assembly.aid
+              ((^) (Assembly.short_aid a.Assembly.aid)
                 ((^) ": "
                   ((^) (Conversion.i2s (Conversion.n2i n0)) " bytes written")))))
             (fun _ -> None)))
         Tracer.Coq_info (Some
         ((^) "not finalising empty assembly "
-          ((^) a0.Assembly.aid
+          ((^) (Assembly.short_aid a0.Assembly.aid)
             ((^) " with apos = " (Conversion.i2s (Conversion.n2i apos0))))))
         (fun _ -> None)
 
@@ -2642,8 +2753,8 @@ module AssemblyCache =
   (** val prepare_assemblycache :
       Configuration.configuration -> positive -> assemblycache **)
 
-  let prepare_assemblycache c size =
-    { acenvs = []; acsize = (Coq_Pos.to_nat size); acwriteenv =
+  let prepare_assemblycache c size0 =
+    { acenvs = []; acsize = (Coq_Pos.to_nat size0); acwriteenv =
       (Environment.EnvironmentWritable.initial_environment c); acconfig = c;
       acwriteq = []; acreadq = []; acfbstore =
       (Store.FBlockListStore.init c); ackstore = (Store.KeyListStore.init c);
@@ -3256,6 +3367,63 @@ module Make =
     Raw.equal
  end
 
+module Sort =
+ functor (X:TotalLeBool') ->
+ struct
+  (** val merge : X.t list -> X.t list -> X.t list **)
+
+  let rec merge l1 l2 =
+    let rec merge_aux l3 =
+      match l1 with
+      | [] -> l3
+      | a1 :: l1' ->
+        (match l3 with
+         | [] -> l1
+         | a2 :: l2' ->
+           if X.leb a1 a2 then a1 :: (merge l1' l3) else a2 :: (merge_aux l2'))
+    in merge_aux l2
+
+  (** val merge_list_to_stack :
+      X.t list option list -> X.t list -> X.t list option list **)
+
+  let rec merge_list_to_stack stack l =
+    match stack with
+    | [] -> (Some l) :: []
+    | y :: stack' ->
+      (match y with
+       | Some l' -> None :: (merge_list_to_stack stack' (merge l' l))
+       | None -> (Some l) :: stack')
+
+  (** val merge_stack : X.t list option list -> X.t list **)
+
+  let rec merge_stack = function
+  | [] -> []
+  | y :: stack' ->
+    (match y with
+     | Some l -> merge l (merge_stack stack')
+     | None -> merge_stack stack')
+
+  (** val iter_merge : X.t list option list -> X.t list -> X.t list **)
+
+  let rec iter_merge stack = function
+  | [] -> merge_stack stack
+  | a :: l' -> iter_merge (merge_list_to_stack stack (a :: [])) l'
+
+  (** val sort : X.t list -> X.t list **)
+
+  let sort =
+    iter_merge []
+
+  (** val flatten_stack : X.t list option list -> X.t list **)
+
+  let rec flatten_stack = function
+  | [] -> []
+  | o :: stack' ->
+    (match o with
+     | Some l -> app l (flatten_stack stack')
+     | None -> flatten_stack stack')
+ end
+
 module Distribution =
  struct
   module SMap = Make(String_as_OT)
@@ -3290,6 +3458,27 @@ module Distribution =
   | Copied -> true
   | Present -> true
   | _ -> false
+
+  type 'a lookup =
+  | Found of 'a
+  | Missing
+  | Unreachable of z
+
+  (** val lookup_rect :
+      ('a1 -> 'a2) -> 'a2 -> (z -> 'a2) -> 'a1 lookup -> 'a2 **)
+
+  let lookup_rect f f0 f1 = function
+  | Found a -> f a
+  | Missing -> f0
+  | Unreachable code -> f1 code
+
+  (** val lookup_rec :
+      ('a1 -> 'a2) -> 'a2 -> (z -> 'a2) -> 'a1 lookup -> 'a2 **)
+
+  let lookup_rec f f0 f1 = function
+  | Found a -> f a
+  | Missing -> f0
+  | Unreachable code -> f1 code
 
   type direction =
   | PUT
@@ -3378,9 +3567,20 @@ module Distribution =
 
     val put : coq_K -> coq_Sink -> coq_Sink * copy_result
 
-    val get : coq_K -> coq_Sink -> coq_Sink * copy_result
+    val get : coq_K -> string -> coq_Sink -> coq_Sink * copy_result
 
     val list_n : n -> coq_Sink -> coq_Sink * coq_K list
+
+    val size : coq_K -> coq_Sink -> coq_Sink * n lookup
+
+    val hash_range :
+      coq_K -> string -> n -> n -> coq_Sink -> coq_Sink * string lookup
+
+    val remove : coq_K -> coq_Sink -> coq_Sink * copy_result
+
+    val put_side : coq_K -> string -> coq_Sink -> coq_Sink * copy_result
+
+    val get_side : coq_K -> n -> string -> coq_Sink -> coq_Sink * bool lookup
    end
 
   (** val no_sink_dir : z **)
@@ -3413,6 +3613,26 @@ module Distribution =
   let remove_failed =
     Zneg (XO (XI (XI (XI (XO (XI (XI (XI (XI XH)))))))))
 
+  (** val read_failed : z **)
+
+  let read_failed =
+    Zneg (XO (XO (XO (XO (XI (XI (XI (XI (XI XH)))))))))
+
+  (** val no_result : z **)
+
+  let no_result =
+    Zneg (XI (XO (XO (XO (XI (XI (XI (XI (XI XH)))))))))
+
+  (** val bad_hash : z **)
+
+  let bad_hash =
+    Zneg (XO (XI (XO (XO (XI (XI (XI (XI (XI XH)))))))))
+
+  (** val hedged_out : z **)
+
+  let hedged_out =
+    Zneg (XI (XI (XO (XO (XI (XI (XI (XI (XI XH)))))))))
+
   (** val local_path : ('a1, 'a2) sink -> string -> string **)
 
   let local_path s k =
@@ -3436,6 +3656,57 @@ module Distribution =
     (||) (Filesystem.Path.is_directory dir)
       (Filesystem.create_directories dir)
 
+  (** val close_with : Cstdio.fptr -> string lookup -> string lookup **)
+
+  let close_with f r =
+    match Cstdio.fclose f with
+    | Some _ -> r
+    | None -> Unreachable read_failed
+
+  (** val hmac_sha3_256 : string -> string -> string **)
+
+  let hmac_sha3_256 = Elykseer_crypto.Hmac.Sha3_256.string
+
+  (** val buffer_mac :
+      string -> n -> n -> Cstdio.BufferEncrypted.buffer_t -> string **)
+
+  let buffer_mac = fun key offset len b ->
+   Elykseer_base.Curlio.mac ~key ~offset:(Conversion.n2i offset) ~length:(Conversion.n2i len)
+     (String.init (Mlcpp_cstdio.Cstdio.File.Buffer.size b) (Mlcpp_cstdio.Cstdio.File.Buffer.get b))
+
+  (** val buffer_digest :
+      string -> n -> n -> Cstdio.BufferEncrypted.buffer_t -> string **)
+
+  let buffer_digest key0 offset len b =
+    if (=) key0 ""
+    then Cstdio.BufferEncrypted.calc_checksum b
+    else buffer_mac key0 offset len b
+
+  (** val digest_file_range : string -> string -> n -> n -> string lookup **)
+
+  let digest_file_range key0 p offset len =
+    match Cstdio.fopen p Cstdio.read_mode with
+    | Some f ->
+      (match Cstdio.fseek f offset with
+       | Some f' ->
+         (match Cstdio.fread f' len with
+          | Some p0 ->
+            let (n0, b) = p0 in
+            close_with f
+              (if N.eqb n0 len
+               then Found
+                      (buffer_digest key0 offset len
+                        (Cstdio.BufferEncrypted.from_buffer b))
+               else Unreachable read_failed)
+          | None -> close_with f (Unreachable read_failed))
+       | None -> close_with f (Unreachable read_failed))
+    | None -> Unreachable read_failed
+
+  (** val hash_file_range : string -> n -> n -> string lookup **)
+
+  let hash_file_range p offset len =
+    digest_file_range "" p offset len
+
   (** val sample : (n -> n) -> nat -> 'a1 list -> 'a1 list **)
 
   let rec sample rand n0 ls =
@@ -3451,6 +3722,12 @@ module Distribution =
          (nth i ls x0) :: (sample rand n'
                             (app (Utilities.take_list i ls)
                               (Utilities.drop_list (S i) ls))))
+
+  (** val is_chunk_name : string -> bool **)
+
+  let is_chunk_name n0 =
+    (=) (substring (sub (length0 n0) (S (S (S (S O))))) (S (S (S (S O)))) n0)
+      ".lxr"
 
   type fssink =
     string
@@ -3509,12 +3786,34 @@ module Distribution =
     let sink_path s k =
       (^) s.connection ((^) "/" k)
 
+    (** val part_path : coq_Sink -> coq_K -> string **)
+
+    let part_path s k =
+      (^) (sink_path s k) ((^) "." ((^) (Utilities.sha3_256 s.name) ".part"))
+
+    (** val atomic_copy :
+        Filesystem.path -> Filesystem.path -> Filesystem.path -> copy_result **)
+
+    let atomic_copy src tgt part =
+      if negb (ensure_parent tgt)
+      then Retry mkdir_failed
+      else if negb (clear_partial part)
+           then Failed remove_failed
+           else if negb (Filesystem.copy_file src part)
+                then if clear_partial part
+                     then Retry copy_failed
+                     else Failed remove_failed
+                else if Filesystem.rename part tgt
+                     then Copied
+                     else Retry copy_failed
+
     (** val put : coq_K -> coq_Sink -> coq_Sink * copy_result **)
 
     let put k s =
       let base = Filesystem.Path.from_string s.connection in
       let src = Filesystem.Path.from_string (local_path s k) in
       let tgt = Filesystem.Path.from_string (sink_path s k) in
+      let part = Filesystem.Path.from_string (part_path s k) in
       (s,
       (if negb (Filesystem.Path.is_directory base)
        then Failed no_sink_dir
@@ -3522,20 +3821,14 @@ module Distribution =
             then Present
             else if negb (is_chunk_file src)
                  then Failed wrong_size
-                 else if negb (clear_partial tgt)
-                      then Failed remove_failed
-                      else if negb (ensure_parent tgt)
-                           then Retry mkdir_failed
-                           else if Filesystem.copy_file src tgt
-                                then Copied
-                                else Retry copy_failed))
+                 else atomic_copy src tgt part))
 
-    (** val get : coq_K -> coq_Sink -> coq_Sink * copy_result **)
+    (** val get : coq_K -> string -> coq_Sink -> coq_Sink * copy_result **)
 
-    let get k s =
+    let get k file s =
       let base = Filesystem.Path.from_string s.connection in
       let src = Filesystem.Path.from_string (sink_path s k) in
-      let tgt = Filesystem.Path.from_string (local_path s k) in
+      let tgt = Filesystem.Path.from_string file in
       (s,
       (if is_chunk_file tgt
        then Present
@@ -3573,7 +3866,8 @@ module Distribution =
                then acc2
                else Filesystem.list_directory
                       (Filesystem.Direntry.as_path d2) acc2 (fun d3 acc3 ->
-                      if Filesystem.Direntry.is_regular_file d3
+                      if (&&) (Filesystem.Direntry.is_regular_file d3)
+                           (is_chunk_name (fname0 d3))
                       then ((^) (fname0 d1)
                              ((^) "/" ((^) (fname0 d2) ((^) "/" (fname0 d3))))) :: acc3
                       else acc3)))
@@ -3582,6 +3876,352 @@ module Distribution =
 
     let list_n n0 s =
       (s, (sample Utilities.rnd (N.to_nat n0) (list_keys s)))
+
+    (** val size : coq_K -> coq_Sink -> coq_Sink * n lookup **)
+
+    let size k s =
+      let base = Filesystem.Path.from_string s.connection in
+      let p = Filesystem.Path.from_string (sink_path s k) in
+      (s,
+      (if negb (Filesystem.Path.is_directory base)
+       then Unreachable no_sink_dir
+       else if Filesystem.Path.is_regular_file p
+            then Found (Filesystem.Path.file_size p)
+            else Missing))
+
+    (** val hash_range :
+        coq_K -> string -> n -> n -> coq_Sink -> coq_Sink * string lookup **)
+
+    let hash_range k key0 offset len s =
+      let base = Filesystem.Path.from_string s.connection in
+      let p = Filesystem.Path.from_string (sink_path s k) in
+      (s,
+      (if negb (Filesystem.Path.is_directory base)
+       then Unreachable no_sink_dir
+       else if Filesystem.Path.is_regular_file p
+            then digest_file_range key0 (sink_path s k) offset len
+            else Missing))
+
+    (** val remove : coq_K -> coq_Sink -> coq_Sink * copy_result **)
+
+    let remove k s =
+      let base = Filesystem.Path.from_string s.connection in
+      let p = Filesystem.Path.from_string (sink_path s k) in
+      (s,
+      (if negb (Filesystem.Path.is_directory base)
+       then Failed no_sink_dir
+       else if negb (Filesystem.Path.file_exists p)
+            then Present
+            else if Filesystem.remove p then Copied else Failed remove_failed))
+
+    (** val put_side :
+        coq_K -> string -> coq_Sink -> coq_Sink * copy_result **)
+
+    let put_side k file s =
+      let base = Filesystem.Path.from_string s.connection in
+      (s,
+      (if negb (Filesystem.Path.is_directory base)
+       then Failed no_sink_dir
+       else atomic_copy (Filesystem.Path.from_string file)
+              (Filesystem.Path.from_string (sink_path s k))
+              (Filesystem.Path.from_string (part_path s k))))
+
+    (** val get_side :
+        coq_K -> n -> string -> coq_Sink -> coq_Sink * bool lookup **)
+
+    let get_side k len file s =
+      let base = Filesystem.Path.from_string s.connection in
+      let src = Filesystem.Path.from_string (sink_path s k) in
+      let tgt = Filesystem.Path.from_string file in
+      (s,
+      (if negb (Filesystem.Path.is_directory base)
+       then Unreachable no_sink_dir
+       else if negb (Filesystem.Path.is_regular_file src)
+            then Missing
+            else if negb (N.eqb (Filesystem.Path.file_size src) len)
+                 then Found false
+                 else if negb (clear_partial tgt)
+                      then Unreachable remove_failed
+                      else if negb (ensure_parent tgt)
+                           then Unreachable mkdir_failed
+                           else if Filesystem.copy_file src tgt
+                                then Found true
+                                else Unreachable copy_failed))
+   end
+
+  (** val is_2xx : z -> bool **)
+
+  let is_2xx code =
+    (&&) (Z.leb (Zpos (XO (XO (XO (XI (XO (XO (XI XH)))))))) code)
+      (Z.ltb code (Zpos (XO (XO (XI (XI (XO (XI (XO (XO XH))))))))))
+
+  (** val s3_result : z -> copy_result **)
+
+  let s3_result code =
+    if is_2xx code
+    then Copied
+    else if (||)
+              ((||)
+                ((||) (Z.ltb code Z0)
+                  (Z.leb (Zpos (XO (XO (XI (XO (XI (XI (XI (XI XH)))))))))
+                    code))
+                (Z.eqb code (Zpos (XI (XO (XI (XI (XO (XI (XO (XI XH)))))))))))
+              (Z.eqb code (Zpos (XO (XO (XO (XI (XI (XO (XO (XI XH))))))))))
+         then Retry code
+         else Failed code
+
+  (** val http_absent : z -> bool **)
+
+  let http_absent code =
+    Z.eqb code (Zpos (XO (XO (XI (XO (XI (XO (XO (XI XH)))))))))
+
+  (** val curl_permanent : z list **)
+
+  let curl_permanent =
+    (Zneg XH) :: ((Zneg (XI XH)) :: ((Zneg (XI (XO (XO XH)))) :: ((Zneg (XI
+      (XI (XO (XO (XI XH)))))) :: ((Zneg (XO (XO (XI (XI (XI
+      XH)))))) :: ((Zneg (XI (XI (XO (XO (XO (XO XH))))))) :: ((Zneg (XO (XI
+      (XI (XI (XO (XO XH))))))) :: []))))))
+
+  (** val curl_result : z -> copy_result **)
+
+  let curl_result code =
+    if existsb (Z.eqb code) curl_permanent
+    then Failed code
+    else s3_result code
+
+  (** val curl_absent : z -> bool **)
+
+  let curl_absent code =
+    (||) (Z.eqb code (Zpos (XO (XO (XI (XO (XI (XO (XO (XI XH))))))))))
+      (Z.eqb code (Zneg (XO (XI (XI (XI (XO (XO XH))))))))
+
+  (** val rclone_permanent : z list **)
+
+  let rclone_permanent =
+    (Zpos (XO XH)) :: ((Zpos (XI XH)) :: ((Zpos (XO (XO XH))) :: ((Zpos (XO
+      (XI XH))) :: ((Zpos (XI (XI XH))) :: ((Zpos (XO (XO (XO
+      XH)))) :: ((Zpos (XO (XI (XO XH)))) :: ((Zpos (XI (XI (XI (XI (XI (XI
+      XH))))))) :: [])))))))
+
+  (** val rclone_result : z -> copy_result **)
+
+  let rclone_result code =
+    if Z.eqb code Z0
+    then Copied
+    else if existsb (Z.eqb code) rclone_permanent
+         then Failed code
+         else Retry code
+
+  (** val rclone_absent : z -> bool **)
+
+  let rclone_absent code =
+    (||) (Z.eqb code (Zpos (XI XH))) (Z.eqb code (Zpos (XO (XO XH))))
+
+  (** val object_lookup :
+      (z -> copy_result) -> (z -> bool) -> z -> 'a1 -> 'a1 lookup **)
+
+  let object_lookup result0 absent0 code a =
+    if is_ok (result0 code)
+    then Found a
+    else if absent0 code then Missing else Unreachable code
+
+  (** val s3_lookup : z -> 'a1 -> 'a1 lookup **)
+
+  let s3_lookup code a =
+    object_lookup s3_result http_absent code a
+
+  (** val s3_default_retry : retrypolicy **)
+
+  let s3_default_retry =
+    { max_attempts = (S (S (S (S (S O))))); base_delay_ms = (Npos (XO (XO (XI
+      (XO (XI (XI (XI (XI XH))))))))); max_delay_ms = (Npos (XO (XO (XO (XO
+      (XI (XI (XO (XO (XI (XO (XI (XO (XI (XI XH)))))))))))))));
+      deadline_ms = (Npos (XO (XO (XO (XO (XO (XO (XI (XI (XI (XI (XI (XO (XO
+      (XI (XO (XO (XI (XO (XO XH)))))))))))))))))))) }
+
+  module type TRANSPORT =
+   sig
+    type coq_CONN
+
+    type coq_CREDS
+
+    val init :
+      Configuration.configuration -> string SMap.t -> (coq_CONN, coq_CREDS)
+      sink option
+
+    val resource : coq_CONN -> string -> string
+
+    val put : coq_CONN -> coq_CREDS -> string -> string -> string -> z
+
+    val get : coq_CONN -> coq_CREDS -> string -> string -> z
+
+    val head : coq_CONN -> coq_CREDS -> string -> z * n
+
+    val range :
+      coq_CONN -> coq_CREDS -> string -> string -> n -> n -> z * (n * string)
+
+    val delete : coq_CONN -> coq_CREDS -> string -> z
+
+    val list : coq_CONN -> coq_CREDS -> string list
+
+    val result : z -> copy_result
+
+    val absent : z -> bool
+
+    val skip_present : bool
+   end
+
+  module ObjectSink =
+   functor (T:TRANSPORT) ->
+   struct
+    type coq_K = string
+
+    type coq_CONN = T.coq_CONN
+
+    type coq_CREDS = T.coq_CREDS
+
+    type coq_Sink = (coq_CONN, coq_CREDS) sink
+
+    (** val init :
+        Configuration.configuration -> string SMap.t -> (T.coq_CONN,
+        T.coq_CREDS) sink option **)
+
+    let init =
+      T.init
+
+    (** val resource : coq_Sink -> coq_K -> string **)
+
+    let resource s k =
+      T.resource s.connection k
+
+    (** val part_resource : coq_Sink -> coq_K -> string **)
+
+    let part_resource s k =
+      (^) (resource s k) ((^) "." ((^) (Utilities.sha3_256 s.name) ".part"))
+
+    (** val size : coq_K -> coq_Sink -> coq_Sink * n lookup **)
+
+    let size k s =
+      let (code, n0) = T.head s.connection s.creds (resource s k) in
+      (s, (object_lookup T.result T.absent code n0))
+
+    (** val held : coq_K -> coq_Sink -> bool **)
+
+    let held k s =
+      match snd (size k s) with
+      | Found n0 -> N.eqb n0 chunk_size
+      | _ -> false
+
+    (** val upload : coq_K -> coq_Sink -> copy_result **)
+
+    let upload k s =
+      T.result
+        (T.put s.connection s.creds (resource s k) (part_resource s k)
+          (local_path s k))
+
+    (** val put : coq_K -> coq_Sink -> coq_Sink * copy_result **)
+
+    let put k s =
+      (s,
+        (if negb
+              (is_chunk_file (Filesystem.Path.from_string (local_path s k)))
+         then Failed wrong_size
+         else if T.skip_present
+              then if held k s then Present else upload k s
+              else upload k s))
+
+    (** val get : coq_K -> string -> coq_Sink -> coq_Sink * copy_result **)
+
+    let get k file s =
+      let p = Filesystem.Path.from_string file in
+      (s,
+      (if is_chunk_file p
+       then Present
+       else if negb (clear_partial p)
+            then Failed remove_failed
+            else (match T.result
+                          (T.get s.connection s.creds (resource s k) file) with
+                  | Copied ->
+                    if N.eqb (Filesystem.Path.file_size p) chunk_size
+                    then Copied
+                    else if Filesystem.remove p
+                         then Retry copy_failed
+                         else Failed remove_failed
+                  | x -> x)))
+
+    (** val list_n : n -> coq_Sink -> coq_Sink * coq_K list **)
+
+    let list_n n0 s =
+      (s, (sample Utilities.rnd (N.to_nat n0) (T.list s.connection s.creds)))
+
+    (** val hash_range :
+        coq_K -> string -> n -> n -> coq_Sink -> coq_Sink * string lookup **)
+
+    let hash_range k key0 offset len s =
+      let (code, p) =
+        T.range s.connection s.creds (resource s k) key0 offset len
+      in
+      let (n0, h) = p in
+      (s,
+      (match object_lookup T.result T.absent code h with
+       | Found h' ->
+         if N.eqb n0 len then Found h' else Unreachable read_failed
+       | x -> x))
+
+    (** val delete_result : z -> copy_result **)
+
+    let delete_result code =
+      if is_ok (T.result code)
+      then Copied
+      else if T.absent code then Present else T.result code
+
+    (** val remove : coq_K -> coq_Sink -> coq_Sink * copy_result **)
+
+    let remove k s =
+      (s,
+        (match snd (size k s) with
+         | Found _ ->
+           delete_result (T.delete s.connection s.creds (resource s k))
+         | Missing -> Present
+         | Unreachable c ->
+           (match T.result c with
+            | Retry x -> Retry x
+            | _ -> Failed c)))
+
+    (** val send_side : coq_K -> string -> coq_Sink -> copy_result **)
+
+    let send_side k file s =
+      T.result
+        (T.put s.connection s.creds (resource s k) (part_resource s k) file)
+
+    (** val put_side :
+        coq_K -> string -> coq_Sink -> coq_Sink * copy_result **)
+
+    let put_side k file s =
+      (s,
+        (if negb T.skip_present
+         then send_side k file s
+         else (match snd (remove k s) with
+               | Copied -> send_side k file s
+               | Present -> send_side k file s
+               | x -> x)))
+
+    (** val get_side :
+        coq_K -> n -> string -> coq_Sink -> coq_Sink * bool lookup **)
+
+    let get_side k len file s =
+      (s,
+        (match snd (size k s) with
+         | Found n0 ->
+           if negb (N.eqb n0 len)
+           then Found false
+           else if negb (clear_partial (Filesystem.Path.from_string file))
+                then Unreachable remove_failed
+                else object_lookup T.result T.absent
+                       (T.get s.connection s.creds (resource s k) file) true
+         | Missing -> Missing
+         | Unreachable c -> Unreachable c))
    end
 
   type s3sink = { s3protocol : string; s3host : string; s3port : string;
@@ -3643,137 +4283,768 @@ module Distribution =
    Elykseer_base.S3access.list_objects ~protocol:c.s3protocol ~host:c.s3host ~port:c.s3port
      ~user:cr.s3user ~password:cr.s3password ~prefix
 
-  (** val s3_result : z -> copy_result **)
+  (** val s3_head_object : s3sink -> s3credentials -> string -> z * n **)
 
-  let s3_result code =
-    if (&&) (Z.leb (Zpos (XO (XO (XO (XI (XO (XO (XI XH)))))))) code)
-         (Z.ltb code (Zpos (XO (XO (XI (XI (XO (XI (XO (XO XH))))))))))
-    then Copied
-    else if (||)
-              ((||)
-                ((||) (Z.ltb code Z0)
-                  (Z.leb (Zpos (XO (XO (XI (XO (XI (XI (XI (XI XH)))))))))
-                    code))
-                (Z.eqb code (Zpos (XI (XO (XI (XI (XO (XI (XO (XI XH)))))))))))
-              (Z.eqb code (Zpos (XO (XO (XO (XI (XI (XO (XO (XI XH))))))))))
-         then Retry code
-         else Failed code
+  let s3_head_object = fun c cr res ->
+   let code, n = Elykseer_base.S3access.head_object ~protocol:c.s3protocol ~host:c.s3host ~port:c.s3port
+     ~user:cr.s3user ~password:cr.s3password ~resource:res in
+   (Conversion.i2z code, Conversion.i2n n)
 
-  (** val s3_default_retry : retrypolicy **)
+  (** val s3_get_range :
+      s3sink -> s3credentials -> string -> string -> n -> n ->
+      z * (n * string) **)
 
-  let s3_default_retry =
-    { max_attempts = (S (S (S (S (S O))))); base_delay_ms = (Npos (XO (XO (XI
-      (XO (XI (XI (XI (XI XH))))))))); max_delay_ms = (Npos (XO (XO (XO (XO
-      (XI (XI (XO (XO (XI (XO (XI (XO (XI (XI XH)))))))))))))));
-      deadline_ms = (Npos (XO (XO (XO (XO (XO (XO (XI (XI (XI (XI (XI (XO (XO
-      (XI (XO (XO (XI (XO (XO XH)))))))))))))))))))) }
+  let s3_get_range = fun c cr res key offset len ->
+   let code, n, h = Elykseer_base.S3access.get_range ~protocol:c.s3protocol ~host:c.s3host ~port:c.s3port
+     ~user:cr.s3user ~password:cr.s3password ~resource:res
+     ~key ~offset:(Conversion.n2i offset) ~length:(Conversion.n2i len) in
+   (Conversion.i2z code, (Conversion.i2n n, h))
 
-  module S3Sink =
+  (** val s3_delete_object : s3sink -> s3credentials -> string -> z **)
+
+  let s3_delete_object = fun c cr res ->
+   Elykseer_base.S3access.delete_object ~protocol:c.s3protocol ~host:c.s3host ~port:c.s3port
+     ~user:cr.s3user ~password:cr.s3password ~resource:res |> Conversion.i2z
+
+  (** val make_sink :
+      Configuration.configuration -> string SMap.t -> retrypolicy -> 'a1
+      option -> 'a2 option -> ('a1, 'a2) sink option **)
+
+  let make_sink c s policy conn cred =
+    match SMap.find "name" s with
+    | Some n0 ->
+      (match conn with
+       | Some x ->
+         (match cred with
+          | Some y ->
+            Some { name = n0; creds = y; connection = x; localchunks =
+              c.Configuration.path_chunks; retry = policy }
+          | None -> None)
+       | None -> None)
+    | None -> None
+
+  (** val field :
+      string SMap.t -> string -> (string -> 'a1 option) -> 'a1 option **)
+
+  let field s k f =
+    match SMap.find k s with
+    | Some v -> f v
+    | None -> None
+
+  module S3Transport =
    struct
-    type coq_K = string
-
     type coq_CONN = s3sink
 
     type coq_CREDS = s3credentials
 
-    type coq_Sink = (coq_CONN, coq_CREDS) sink
-
     (** val init :
-        Configuration.configuration -> string SMap.t -> coq_Sink option **)
+        Configuration.configuration -> string SMap.t -> (coq_CONN, coq_CREDS)
+        sink option **)
 
     let init c s =
-      match SMap.find "access" s with
-      | Some u ->
-        (match SMap.find "secret" s with
-         | Some p ->
-           let creds0 = { s3user = u; s3password = p } in
-           (match SMap.find "bucket" s with
-            | Some b ->
-              (match SMap.find "prefix" s with
-               | Some prefix ->
-                 (match SMap.find "host" s with
-                  | Some h ->
-                    (match SMap.find "protocol" s with
-                     | Some prot ->
-                       (match SMap.find "port" s with
-                        | Some p0 ->
-                          let s3 = { s3protocol = prot; s3host = h; s3port =
-                            p0; s3bucket = b; s3prefix = prefix }
-                          in
-                          (match SMap.find "name" s with
-                           | Some n0 ->
-                             Some { name = n0; creds = creds0; connection =
-                               s3; localchunks = c.Configuration.path_chunks;
-                               retry = s3_default_retry }
-                           | None -> None)
-                        | None -> None)
-                     | None -> None)
-                  | None -> None)
-               | None -> None)
-            | None -> None)
-         | None -> None)
-      | None -> None
+      make_sink c s s3_default_retry
+        (field s "protocol" (fun prot ->
+          field s "host" (fun h ->
+            field s "port" (fun port ->
+              field s "bucket" (fun b ->
+                field s "prefix" (fun prefix -> Some { s3protocol = prot;
+                  s3host = h; s3port = port; s3bucket = b; s3prefix =
+                  prefix }))))))
+        (field s "access" (fun u ->
+          field s "secret" (fun p -> Some { s3user = u; s3password = p })))
 
-    (** val resource : coq_Sink -> coq_K -> string **)
+    (** val resource : coq_CONN -> string -> string **)
 
-    let resource s k =
-      (^) "/" ((^) s.connection.s3prefix ((^) "/" k))
+    let resource c k =
+      (^) "/" ((^) c.s3prefix ((^) "/" k))
 
-    (** val put : coq_K -> coq_Sink -> coq_Sink * copy_result **)
+    (** val put : coq_CONN -> coq_CREDS -> string -> string -> string -> z **)
 
-    let put k s =
-      let lp = local_path s k in
-      (s,
-      (if negb (is_chunk_file (Filesystem.Path.from_string lp))
-       then Failed wrong_size
-       else s3_result (s3_put_object s.connection s.creds (resource s k) lp)))
+    let put c d r _ file =
+      s3_put_object c d r file
 
-    (** val get : coq_K -> coq_Sink -> coq_Sink * copy_result **)
+    (** val get : s3sink -> s3credentials -> string -> string -> z **)
 
-    let get k s =
-      let lp = local_path s k in
-      let p = Filesystem.Path.from_string lp in
-      (s,
-      (if is_chunk_file p
-       then Present
-       else if negb (clear_partial p)
-            then Failed remove_failed
-            else (match s3_result
-                          (s3_get_object s.connection s.creds (resource s k)
-                            lp) with
-                  | Copied ->
-                    if N.eqb (Filesystem.Path.file_size p) chunk_size
-                    then Copied
-                    else if Filesystem.remove p
-                         then Retry copy_failed
-                         else Failed remove_failed
-                  | x -> x)))
+    let get =
+      s3_get_object
 
-    (** val list_n : n -> coq_Sink -> coq_Sink * coq_K list **)
+    (** val head : s3sink -> s3credentials -> string -> z * n **)
 
-    let list_n n0 s =
-      (s,
-        (sample Utilities.rnd (N.to_nat n0)
-          (s3_list_objects s.connection s.creds s.connection.s3prefix)))
+    let head =
+      s3_head_object
+
+    (** val range :
+        s3sink -> s3credentials -> string -> string -> n -> n ->
+        z * (n * string) **)
+
+    let range =
+      s3_get_range
+
+    (** val delete : s3sink -> s3credentials -> string -> z **)
+
+    let delete =
+      s3_delete_object
+
+    (** val list : coq_CONN -> coq_CREDS -> string list **)
+
+    let list c d =
+      s3_list_objects c d c.s3prefix
+
+    (** val result : z -> copy_result **)
+
+    let result =
+      s3_result
+
+    (** val absent : z -> bool **)
+
+    let absent =
+      http_absent
+
+    (** val skip_present : bool **)
+
+    let skip_present =
+      false
    end
+
+  module S3Sink = ObjectSink(S3Transport)
+
+  type davsink = { davprotocol : string; davhost : string; davport : 
+                   string; davbase : string }
+
+  (** val davprotocol : davsink -> string **)
+
+  let davprotocol d =
+    d.davprotocol
+
+  (** val davhost : davsink -> string **)
+
+  let davhost d =
+    d.davhost
+
+  (** val davport : davsink -> string **)
+
+  let davport d =
+    d.davport
+
+  (** val davbase : davsink -> string **)
+
+  let davbase d =
+    d.davbase
+
+  type davcredentials = { davuser : string; davpassword : string }
+
+  (** val davuser : davcredentials -> string **)
+
+  let davuser d =
+    d.davuser
+
+  (** val davpassword : davcredentials -> string **)
+
+  let davpassword d =
+    d.davpassword
+
+  (** val dav_put :
+      davsink -> davcredentials -> string -> string -> string -> z **)
+
+  let dav_put = fun c cr res part lp ->
+   Elykseer_base.Davaccess.put { Elykseer_base.Davaccess.protocol = c.davprotocol; host = c.davhost; port = c.davport; user = cr.davuser; password = cr.davpassword } ~resource:res ~part ~file:lp |> Conversion.i2z
+
+  (** val dav_get : davsink -> davcredentials -> string -> string -> z **)
+
+  let dav_get = fun c cr res lp ->
+   Elykseer_base.Davaccess.get { Elykseer_base.Davaccess.protocol = c.davprotocol; host = c.davhost; port = c.davport; user = cr.davuser; password = cr.davpassword } ~resource:res ~file:lp |> Conversion.i2z
+
+  (** val dav_head : davsink -> davcredentials -> string -> z * n **)
+
+  let dav_head = fun c cr res ->
+   let code, n = Elykseer_base.Davaccess.head { Elykseer_base.Davaccess.protocol = c.davprotocol; host = c.davhost; port = c.davport; user = cr.davuser; password = cr.davpassword } ~resource:res in
+   (Conversion.i2z code, Conversion.i2n n)
+
+  (** val dav_range :
+      davsink -> davcredentials -> string -> string -> n -> n ->
+      z * (n * string) **)
+
+  let dav_range = fun c cr res key offset len ->
+   let code, n, h = Elykseer_base.Davaccess.range { Elykseer_base.Davaccess.protocol = c.davprotocol; host = c.davhost; port = c.davport; user = cr.davuser; password = cr.davpassword } ~resource:res
+     ~key ~offset:(Conversion.n2i offset) ~length:(Conversion.n2i len) in
+   (Conversion.i2z code, (Conversion.i2n n, h))
+
+  (** val dav_delete : davsink -> davcredentials -> string -> z **)
+
+  let dav_delete = fun c cr res ->
+   Elykseer_base.Davaccess.delete { Elykseer_base.Davaccess.protocol = c.davprotocol; host = c.davhost; port = c.davport; user = cr.davuser; password = cr.davpassword } ~resource:res |> Conversion.i2z
+
+  (** val dav_list : davsink -> davcredentials -> string list **)
+
+  let dav_list = fun c cr ->
+   Elykseer_base.Davaccess.list { Elykseer_base.Davaccess.protocol = c.davprotocol; host = c.davhost; port = c.davport; user = cr.davuser; password = cr.davpassword } ~base:c.davbase
+
+  module DavTransport =
+   struct
+    type coq_CONN = davsink
+
+    type coq_CREDS = davcredentials
+
+    (** val init :
+        Configuration.configuration -> string SMap.t -> (coq_CONN, coq_CREDS)
+        sink option **)
+
+    let init c s =
+      make_sink c s s3_default_retry
+        (field s "protocol" (fun prot ->
+          field s "host" (fun h ->
+            field s "port" (fun port ->
+              field s "basepath" (fun b -> Some { davprotocol = prot;
+                davhost = h; davport = port; davbase = b })))))
+        (field s "user" (fun u ->
+          field s "password" (fun p -> Some { davuser = u; davpassword = p })))
+
+    (** val resource : coq_CONN -> string -> string **)
+
+    let resource c k =
+      (^) c.davbase ((^) "/" k)
+
+    (** val put :
+        davsink -> davcredentials -> string -> string -> string -> z **)
+
+    let put =
+      dav_put
+
+    (** val get : davsink -> davcredentials -> string -> string -> z **)
+
+    let get =
+      dav_get
+
+    (** val head : davsink -> davcredentials -> string -> z * n **)
+
+    let head =
+      dav_head
+
+    (** val range :
+        davsink -> davcredentials -> string -> string -> n -> n ->
+        z * (n * string) **)
+
+    let range =
+      dav_range
+
+    (** val delete : davsink -> davcredentials -> string -> z **)
+
+    let delete =
+      dav_delete
+
+    (** val list : davsink -> davcredentials -> string list **)
+
+    let list =
+      dav_list
+
+    (** val result : z -> copy_result **)
+
+    let result =
+      s3_result
+
+    (** val absent : z -> bool **)
+
+    let absent =
+      http_absent
+
+    (** val skip_present : bool **)
+
+    let skip_present =
+      false
+   end
+
+  module DavSink = ObjectSink(DavTransport)
+
+  type sftpsink = { sftphost : string; sftpport : string; sftpbase : 
+                    string; sftpknownhosts : string }
+
+  (** val sftphost : sftpsink -> string **)
+
+  let sftphost s =
+    s.sftphost
+
+  (** val sftpport : sftpsink -> string **)
+
+  let sftpport s =
+    s.sftpport
+
+  (** val sftpbase : sftpsink -> string **)
+
+  let sftpbase s =
+    s.sftpbase
+
+  (** val sftpknownhosts : sftpsink -> string **)
+
+  let sftpknownhosts s =
+    s.sftpknownhosts
+
+  type sftpcredentials = { sftpuser : string; sftpkeyfile : string;
+                           sftppassphrase : string; sftppassword : string }
+
+  (** val sftpuser : sftpcredentials -> string **)
+
+  let sftpuser s =
+    s.sftpuser
+
+  (** val sftpkeyfile : sftpcredentials -> string **)
+
+  let sftpkeyfile s =
+    s.sftpkeyfile
+
+  (** val sftppassphrase : sftpcredentials -> string **)
+
+  let sftppassphrase s =
+    s.sftppassphrase
+
+  (** val sftppassword : sftpcredentials -> string **)
+
+  let sftppassword s =
+    s.sftppassword
+
+  (** val sftp_put :
+      sftpsink -> sftpcredentials -> string -> string -> string -> z **)
+
+  let sftp_put = fun c cr res part lp ->
+   Elykseer_base.Sftpaccess.put { Elykseer_base.Sftpaccess.host = c.sftphost; port = c.sftpport; known_hosts = c.sftpknownhosts; user = cr.sftpuser; keyfile = cr.sftpkeyfile; passphrase = cr.sftppassphrase; password = cr.sftppassword } ~resource:res ~part ~file:lp |> Conversion.i2z
+
+  (** val sftp_get : sftpsink -> sftpcredentials -> string -> string -> z **)
+
+  let sftp_get = fun c cr res lp ->
+   Elykseer_base.Sftpaccess.get { Elykseer_base.Sftpaccess.host = c.sftphost; port = c.sftpport; known_hosts = c.sftpknownhosts; user = cr.sftpuser; keyfile = cr.sftpkeyfile; passphrase = cr.sftppassphrase; password = cr.sftppassword } ~resource:res ~file:lp |> Conversion.i2z
+
+  (** val sftp_head : sftpsink -> sftpcredentials -> string -> z * n **)
+
+  let sftp_head = fun c cr res ->
+   let code, n = Elykseer_base.Sftpaccess.head { Elykseer_base.Sftpaccess.host = c.sftphost; port = c.sftpport; known_hosts = c.sftpknownhosts; user = cr.sftpuser; keyfile = cr.sftpkeyfile; passphrase = cr.sftppassphrase; password = cr.sftppassword } ~resource:res in
+   (Conversion.i2z code, Conversion.i2n n)
+
+  (** val sftp_range :
+      sftpsink -> sftpcredentials -> string -> string -> n -> n ->
+      z * (n * string) **)
+
+  let sftp_range = fun c cr res key offset len ->
+   let code, n, h = Elykseer_base.Sftpaccess.range { Elykseer_base.Sftpaccess.host = c.sftphost; port = c.sftpport; known_hosts = c.sftpknownhosts; user = cr.sftpuser; keyfile = cr.sftpkeyfile; passphrase = cr.sftppassphrase; password = cr.sftppassword } ~resource:res
+     ~key ~offset:(Conversion.n2i offset) ~length:(Conversion.n2i len) in
+   (Conversion.i2z code, (Conversion.i2n n, h))
+
+  (** val sftp_delete : sftpsink -> sftpcredentials -> string -> z **)
+
+  let sftp_delete = fun c cr res ->
+   Elykseer_base.Sftpaccess.delete { Elykseer_base.Sftpaccess.host = c.sftphost; port = c.sftpport; known_hosts = c.sftpknownhosts; user = cr.sftpuser; keyfile = cr.sftpkeyfile; passphrase = cr.sftppassphrase; password = cr.sftppassword } ~resource:res |> Conversion.i2z
+
+  (** val sftp_list : sftpsink -> sftpcredentials -> string list **)
+
+  let sftp_list = fun c cr ->
+   Elykseer_base.Sftpaccess.list { Elykseer_base.Sftpaccess.host = c.sftphost; port = c.sftpport; known_hosts = c.sftpknownhosts; user = cr.sftpuser; keyfile = cr.sftpkeyfile; passphrase = cr.sftppassphrase; password = cr.sftppassword } ~base:c.sftpbase
+
+  module SftpTransport =
+   struct
+    type coq_CONN = sftpsink
+
+    type coq_CREDS = sftpcredentials
+
+    (** val init :
+        Configuration.configuration -> string SMap.t -> (coq_CONN, coq_CREDS)
+        sink option **)
+
+    let init c s =
+      make_sink c s s3_default_retry
+        (field s "host" (fun h ->
+          field s "port" (fun port ->
+            field s "basepath" (fun b ->
+              field s "known-hosts" (fun kh -> Some { sftphost = h;
+                sftpport = port; sftpbase = b; sftpknownhosts = kh })))))
+        (field s "user" (fun u ->
+          field s "identity-file" (fun i ->
+            field s "passphrase" (fun pp ->
+              field s "password" (fun p -> Some { sftpuser = u; sftpkeyfile =
+                i; sftppassphrase = pp; sftppassword = p })))))
+
+    (** val resource : coq_CONN -> string -> string **)
+
+    let resource c k =
+      (^) c.sftpbase ((^) "/" k)
+
+    (** val put :
+        sftpsink -> sftpcredentials -> string -> string -> string -> z **)
+
+    let put =
+      sftp_put
+
+    (** val get : sftpsink -> sftpcredentials -> string -> string -> z **)
+
+    let get =
+      sftp_get
+
+    (** val head : sftpsink -> sftpcredentials -> string -> z * n **)
+
+    let head =
+      sftp_head
+
+    (** val range :
+        sftpsink -> sftpcredentials -> string -> string -> n -> n ->
+        z * (n * string) **)
+
+    let range =
+      sftp_range
+
+    (** val delete : sftpsink -> sftpcredentials -> string -> z **)
+
+    let delete =
+      sftp_delete
+
+    (** val list : sftpsink -> sftpcredentials -> string list **)
+
+    let list =
+      sftp_list
+
+    (** val result : z -> copy_result **)
+
+    let result =
+      curl_result
+
+    (** val absent : z -> bool **)
+
+    let absent =
+      curl_absent
+
+    (** val skip_present : bool **)
+
+    let skip_present =
+      false
+   end
+
+  module SftpSink = ObjectSink(SftpTransport)
+
+  type rclonesink = { rcremote : string; rcpath : string; rcconfig : string }
+
+  (** val rcremote : rclonesink -> string **)
+
+  let rcremote r =
+    r.rcremote
+
+  (** val rcpath : rclonesink -> string **)
+
+  let rcpath r =
+    r.rcpath
+
+  (** val rcconfig : rclonesink -> string **)
+
+  let rcconfig r =
+    r.rcconfig
+
+  (** val rclone_put :
+      rclonesink -> unit -> string -> string -> string -> z **)
+
+  let rclone_put = fun c _ res part lp ->
+   Elykseer_base.Rcloneaccess.put { Elykseer_base.Rcloneaccess.config = c.rcconfig } ~resource:res ~part ~file:lp |> Conversion.i2z
+
+  (** val rclone_get : rclonesink -> unit -> string -> string -> z **)
+
+  let rclone_get = fun c _ res lp ->
+   Elykseer_base.Rcloneaccess.get { Elykseer_base.Rcloneaccess.config = c.rcconfig } ~resource:res ~file:lp |> Conversion.i2z
+
+  (** val rclone_head : rclonesink -> unit -> string -> z * n **)
+
+  let rclone_head = fun c _ res ->
+   let code, n = Elykseer_base.Rcloneaccess.head { Elykseer_base.Rcloneaccess.config = c.rcconfig } ~resource:res in
+   (Conversion.i2z code, Conversion.i2n n)
+
+  (** val rclone_range :
+      rclonesink -> unit -> string -> string -> n -> n -> z * (n * string) **)
+
+  let rclone_range = fun c _ res key offset len ->
+   let code, n, h = Elykseer_base.Rcloneaccess.range { Elykseer_base.Rcloneaccess.config = c.rcconfig } ~resource:res
+     ~key ~offset:(Conversion.n2i offset) ~length:(Conversion.n2i len) in
+   (Conversion.i2z code, (Conversion.i2n n, h))
+
+  (** val rclone_delete : rclonesink -> unit -> string -> z **)
+
+  let rclone_delete = fun c _ res ->
+   Elykseer_base.Rcloneaccess.delete { Elykseer_base.Rcloneaccess.config = c.rcconfig } ~resource:res |> Conversion.i2z
+
+  (** val rclone_list : rclonesink -> unit -> string list **)
+
+  let rclone_list = fun c _ ->
+   Elykseer_base.Rcloneaccess.list { Elykseer_base.Rcloneaccess.config = c.rcconfig } ~base:(c.rcremote ^ ":" ^ c.rcpath)
+
+  module RcloneTransport =
+   struct
+    type coq_CONN = rclonesink
+
+    type coq_CREDS = unit
+
+    (** val init :
+        Configuration.configuration -> string SMap.t -> (coq_CONN, coq_CREDS)
+        sink option **)
+
+    let init c s =
+      make_sink c s s3_default_retry
+        (field s "remote" (fun r ->
+          field s "path" (fun p ->
+            field s "config" (fun f -> Some { rcremote = r; rcpath = p;
+              rcconfig = f }))))
+        (Some ())
+
+    (** val resource : coq_CONN -> string -> string **)
+
+    let resource c k =
+      (^) c.rcremote
+        ((^) ":" (if (=) c.rcpath "" then k else (^) c.rcpath ((^) "/" k)))
+
+    (** val put : rclonesink -> unit -> string -> string -> string -> z **)
+
+    let put =
+      rclone_put
+
+    (** val get : rclonesink -> unit -> string -> string -> z **)
+
+    let get =
+      rclone_get
+
+    (** val head : rclonesink -> unit -> string -> z * n **)
+
+    let head =
+      rclone_head
+
+    (** val range :
+        rclonesink -> unit -> string -> string -> n -> n -> z * (n * string) **)
+
+    let range =
+      rclone_range
+
+    (** val delete : rclonesink -> unit -> string -> z **)
+
+    let delete =
+      rclone_delete
+
+    (** val list : rclonesink -> unit -> string list **)
+
+    let list =
+      rclone_list
+
+    (** val result : z -> copy_result **)
+
+    let result =
+      rclone_result
+
+    (** val absent : z -> bool **)
+
+    let absent =
+      rclone_absent
+
+    (** val skip_present : bool **)
+
+    let skip_present =
+      false
+   end
+
+  module RcloneSink = ObjectSink(RcloneTransport)
+
+  type imapsink = { imapprotocol : string; imaphost : string;
+                    imapport : string; imapmailbox : string;
+                    imapprefix : string }
+
+  (** val imapprotocol : imapsink -> string **)
+
+  let imapprotocol i =
+    i.imapprotocol
+
+  (** val imaphost : imapsink -> string **)
+
+  let imaphost i =
+    i.imaphost
+
+  (** val imapport : imapsink -> string **)
+
+  let imapport i =
+    i.imapport
+
+  (** val imapmailbox : imapsink -> string **)
+
+  let imapmailbox i =
+    i.imapmailbox
+
+  (** val imapprefix : imapsink -> string **)
+
+  let imapprefix i =
+    i.imapprefix
+
+  type imapcredentials = { imapuser : string; imappassword : string }
+
+  (** val imapuser : imapcredentials -> string **)
+
+  let imapuser i =
+    i.imapuser
+
+  (** val imappassword : imapcredentials -> string **)
+
+  let imappassword i =
+    i.imappassword
+
+  (** val imap_put : imapsink -> imapcredentials -> string -> string -> z **)
+
+  let imap_put = fun c cr res lp ->
+   Elykseer_base.Imapaccess.put { Elykseer_base.Imapaccess.protocol = c.imapprotocol; host = c.imaphost; port = c.imapport; mailbox = c.imapmailbox; user = cr.imapuser; password = cr.imappassword } ~subject:res ~file:lp |> Conversion.i2z
+
+  (** val imap_get : imapsink -> imapcredentials -> string -> string -> z **)
+
+  let imap_get = fun c cr res lp ->
+   Elykseer_base.Imapaccess.get { Elykseer_base.Imapaccess.protocol = c.imapprotocol; host = c.imaphost; port = c.imapport; mailbox = c.imapmailbox; user = cr.imapuser; password = cr.imappassword } ~subject:res ~file:lp |> Conversion.i2z
+
+  (** val imap_head : imapsink -> imapcredentials -> string -> z * n **)
+
+  let imap_head = fun c cr res ->
+   let code, n = Elykseer_base.Imapaccess.head { Elykseer_base.Imapaccess.protocol = c.imapprotocol; host = c.imaphost; port = c.imapport; mailbox = c.imapmailbox; user = cr.imapuser; password = cr.imappassword } ~subject:res in
+   (Conversion.i2z code, Conversion.i2n n)
+
+  (** val imap_range :
+      imapsink -> imapcredentials -> string -> string -> n -> n ->
+      z * (n * string) **)
+
+  let imap_range = fun c cr res key offset len ->
+   let code, n, h = Elykseer_base.Imapaccess.range { Elykseer_base.Imapaccess.protocol = c.imapprotocol; host = c.imaphost; port = c.imapport; mailbox = c.imapmailbox; user = cr.imapuser; password = cr.imappassword } ~subject:res
+     ~key ~offset:(Conversion.n2i offset) ~length:(Conversion.n2i len) in
+   (Conversion.i2z code, (Conversion.i2n n, h))
+
+  (** val imap_delete : imapsink -> imapcredentials -> string -> z **)
+
+  let imap_delete = fun c cr res ->
+   Elykseer_base.Imapaccess.delete { Elykseer_base.Imapaccess.protocol = c.imapprotocol; host = c.imaphost; port = c.imapport; mailbox = c.imapmailbox; user = cr.imapuser; password = cr.imappassword } ~subject:res |> Conversion.i2z
+
+  (** val imap_list : imapsink -> imapcredentials -> string list **)
+
+  let imap_list = fun c cr ->
+   Elykseer_base.Imapaccess.list { Elykseer_base.Imapaccess.protocol = c.imapprotocol; host = c.imaphost; port = c.imapport; mailbox = c.imapmailbox; user = cr.imapuser; password = cr.imappassword } ~prefix:c.imapprefix
+
+  module ImapTransport =
+   struct
+    type coq_CONN = imapsink
+
+    type coq_CREDS = imapcredentials
+
+    (** val init :
+        Configuration.configuration -> string SMap.t -> (coq_CONN, coq_CREDS)
+        sink option **)
+
+    let init c s =
+      make_sink c s { max_attempts = (S (S (S (S O)))); base_delay_ms = (Npos
+        (XO (XO (XO (XI (XO (XI (XI (XI (XI XH)))))))))); max_delay_ms =
+        (Npos (XO (XO (XO (XO (XI (XI (XO (XO (XI (XO (XI (XO (XI (XI
+        XH))))))))))))))); deadline_ms = (Npos (XO (XO (XO (XO (XO (XI (XO
+        (XI (XI (XI (XO (XI (XI (XI (XO (XI (XI (XO (XI
+        XH)))))))))))))))))))) }
+        (field s "protocol" (fun prot ->
+          field s "host" (fun h ->
+            field s "port" (fun port ->
+              field s "mailbox" (fun m ->
+                field s "prefix" (fun prefix -> Some { imapprotocol = prot;
+                  imaphost = h; imapport = port; imapmailbox = m;
+                  imapprefix = prefix }))))))
+        (field s "user" (fun u ->
+          field s "password" (fun p -> Some { imapuser = u; imappassword =
+            p })))
+
+    (** val resource : coq_CONN -> string -> string **)
+
+    let resource c k =
+      (^) "[" ((^) c.imapprefix ((^) "/" ((^) k "]")))
+
+    (** val put : coq_CONN -> coq_CREDS -> string -> string -> string -> z **)
+
+    let put c d r _ file =
+      imap_put c d r file
+
+    (** val get : imapsink -> imapcredentials -> string -> string -> z **)
+
+    let get =
+      imap_get
+
+    (** val head : imapsink -> imapcredentials -> string -> z * n **)
+
+    let head =
+      imap_head
+
+    (** val range :
+        imapsink -> imapcredentials -> string -> string -> n -> n ->
+        z * (n * string) **)
+
+    let range =
+      imap_range
+
+    (** val delete : imapsink -> imapcredentials -> string -> z **)
+
+    let delete =
+      imap_delete
+
+    (** val list : imapsink -> imapcredentials -> string list **)
+
+    let list =
+      imap_list
+
+    (** val result : z -> copy_result **)
+
+    let result =
+      curl_result
+
+    (** val absent : z -> bool **)
+
+    let absent =
+      curl_absent
+
+    (** val skip_present : bool **)
+
+    let skip_present =
+      true
+   end
+
+  module ImapSink = ObjectSink(ImapTransport)
 
   type sink_type =
   | S3 of S3Sink.coq_Sink
   | FS of FSSink.coq_Sink
+  | DAV of DavSink.coq_Sink
+  | SFTP of SftpSink.coq_Sink
+  | RCLONE of RcloneSink.coq_Sink
+  | IMAP of ImapSink.coq_Sink
 
   (** val sink_type_rect :
-      (S3Sink.coq_Sink -> 'a1) -> (FSSink.coq_Sink -> 'a1) -> sink_type -> 'a1 **)
+      (S3Sink.coq_Sink -> 'a1) -> (FSSink.coq_Sink -> 'a1) ->
+      (DavSink.coq_Sink -> 'a1) -> (SftpSink.coq_Sink -> 'a1) ->
+      (RcloneSink.coq_Sink -> 'a1) -> (ImapSink.coq_Sink -> 'a1) -> sink_type
+      -> 'a1 **)
 
-  let sink_type_rect f f0 = function
+  let sink_type_rect f f0 f1 f2 f3 f4 = function
   | S3 s0 -> f s0
   | FS s0 -> f0 s0
+  | DAV s0 -> f1 s0
+  | SFTP s0 -> f2 s0
+  | RCLONE s0 -> f3 s0
+  | IMAP s0 -> f4 s0
 
   (** val sink_type_rec :
-      (S3Sink.coq_Sink -> 'a1) -> (FSSink.coq_Sink -> 'a1) -> sink_type -> 'a1 **)
+      (S3Sink.coq_Sink -> 'a1) -> (FSSink.coq_Sink -> 'a1) ->
+      (DavSink.coq_Sink -> 'a1) -> (SftpSink.coq_Sink -> 'a1) ->
+      (RcloneSink.coq_Sink -> 'a1) -> (ImapSink.coq_Sink -> 'a1) -> sink_type
+      -> 'a1 **)
 
-  let sink_type_rec f f0 = function
+  let sink_type_rec f f0 f1 f2 f3 f4 = function
   | S3 s0 -> f s0
   | FS s0 -> f0 s0
+  | DAV s0 -> f1 s0
+  | SFTP s0 -> f2 s0
+  | RCLONE s0 -> f3 s0
+  | IMAP s0 -> f4 s0
+
+  (** val sink_name : sink_type -> string **)
+
+  let sink_name = function
+  | S3 x -> x.name
+  | FS x -> x.name
+  | DAV x -> x.name
+  | SFTP x -> x.name
+  | RCLONE x -> x.name
+  | IMAP x -> x.name
 
   (** val chunk_key_of_cid : string -> string **)
 
@@ -3819,6 +5090,54 @@ module Distribution =
     if valid_weights (length sinks) (N.of_nat (length ks)) ws
     then Some (combine sinks (distribute_by_weight ks ws))
     else None
+
+  (** val held_by : string -> (string * string list) -> bool **)
+
+  let held_by n0 e =
+    existsb ((=) n0) (snd e)
+
+  (** val unheld :
+      ('a1 -> string) -> 'a1 list -> (string * string list) list -> string
+      list **)
+
+  let unheld sname sinks hs =
+    map fst
+      (filter (fun e -> negb (existsb (fun s -> held_by (sname s) e) sinks))
+        hs)
+
+  (** val is_chunk_answer : n lookup -> bool **)
+
+  let is_chunk_answer = function
+  | Found n0 -> N.eqb n0 chunk_size
+  | _ -> false
+
+  (** val answered : n lookup -> bool **)
+
+  let answered = function
+  | Unreachable _ -> false
+  | _ -> true
+
+  (** val ask :
+      ('a1 -> string -> n lookup) -> 'a1 list -> string list ->
+      (string * ('a1 * n lookup) list) list **)
+
+  let ask size0 sinks ks =
+    map (fun k -> (k, (map (fun s -> (s, (size0 s k))) sinks))) ks
+
+  (** val holders :
+      ('a1 -> string) -> (string * ('a1 * n lookup) list) list ->
+      (string * string list) list **)
+
+  let holders sname a =
+    map (fun e -> ((fst e),
+      (map (fun sa -> sname (fst sa))
+        (filter (fun sa -> is_chunk_answer (snd sa)) (snd e)))))
+      a
+
+  (** val all_answered : (string * ('a1 * n lookup) list) list -> bool **)
+
+  let all_answered a =
+    forallb (fun e -> forallb (fun sa -> answered (snd sa)) (snd e)) a
 
   (** val delay : retrypolicy -> nat -> n **)
 
@@ -4047,30 +5366,243 @@ module Distribution =
   let sink_policy = function
   | S3 x -> x.retry
   | FS x -> x.retry
+  | DAV x -> x.retry
+  | SFTP x -> x.retry
+  | RCLONE x -> x.retry
+  | IMAP x -> x.retry
 
-  (** val copy_chunk : direction -> sink_type -> string -> copy_result **)
+  (** val put_chunk : sink_type -> string -> copy_result **)
 
-  let copy_chunk d s k =
-    match d with
-    | PUT ->
-      (match s with
-       | S3 x -> snd (S3Sink.put k x)
-       | FS x -> snd (FSSink.put k x))
-    | GET ->
-      (match s with
-       | S3 x -> snd (S3Sink.get k x)
-       | FS x -> snd (FSSink.get k x))
+  let put_chunk s k =
+    match s with
+    | S3 x -> snd (S3Sink.put k x)
+    | FS x -> snd (FSSink.put k x)
+    | DAV x -> snd (DavSink.put k x)
+    | SFTP x -> snd (SftpSink.put k x)
+    | RCLONE x -> snd (RcloneSink.put k x)
+    | IMAP x -> snd (ImapSink.put k x)
 
-  (** val run :
-      direction -> (sink_type * string list) list -> (sink_type, string)
-      final list **)
+  (** val get_file : sink_type -> string -> string -> copy_result **)
 
-  let run d p =
-    snd
-      (fst
-        (run_plan sink_policy (fun _ s k -> ((), (copy_chunk d s k)))
-          (fun _ -> ((), (Utilities.now_ms ()))) (fun _ due -> ((),
-          (Utilities.sleep_until due))) () p))
+  let get_file s k file =
+    match s with
+    | S3 x -> snd (S3Sink.get k file x)
+    | FS x -> snd (FSSink.get k file x)
+    | DAV x -> snd (DavSink.get k file x)
+    | SFTP x -> snd (SftpSink.get k file x)
+    | RCLONE x -> snd (RcloneSink.get k file x)
+    | IMAP x -> snd (ImapSink.get k file x)
+
+  type measurement = { m_sink : string; m_result : copy_result; m_us : 
+                       n; m_lat_us : n }
+
+  (** val m_sink : measurement -> string **)
+
+  let m_sink m =
+    m.m_sink
+
+  (** val m_result : measurement -> copy_result **)
+
+  let m_result m =
+    m.m_result
+
+  (** val m_us : measurement -> n **)
+
+  let m_us m =
+    m.m_us
+
+  (** val m_lat_us : measurement -> n **)
+
+  let m_lat_us m =
+    m.m_lat_us
+
+  (** val timed : (unit -> 'a1) -> 'a1 * (n * n) **)
+
+  let timed = fun f -> Elykseer_base.Parallel.timed Conversion.i2n f
+
+  (** val parallel_map : ('a1 -> 'a2) -> 'a1 list -> 'a2 list **)
+
+  let parallel_map = fun f l -> Elykseer_base.Parallel.map f l
+
+  (** val race :
+      n -> ('a1 -> bool) -> (n -> 'a1) -> (unit -> 'a1) -> (unit -> 'a1) ->
+      'a1 * 'a1 option **)
+
+  let race = fun after ok cancelled f g ->
+   Elykseer_base.Parallel.race (Conversion.n2i after) ok (fun us -> cancelled (Conversion.i2n us)) f g
+
+  (** val is_hedged_out : copy_result -> bool **)
+
+  let is_hedged_out = function
+  | Failed c -> Z.eqb c hedged_out
+  | _ -> false
+
+  (** val settled : copy_result -> copy_result **)
+
+  let settled r = match r with
+  | Retry c -> Failed c
+  | _ -> r
+
+  type world = measurement list * (sink_type, string) final list
+
+  (** val attempt :
+      (sink_type -> string -> copy_result) -> sink_type -> string -> unit ->
+      copy_result * (n * n) **)
+
+  let attempt copy0 s k _ =
+    timed (fun _ -> copy0 s k)
+
+  (** val given_up : n -> copy_result * (n * n) **)
+
+  let given_up us =
+    ((Failed hedged_out), (us, N0))
+
+  (** val note :
+      sink_type -> (copy_result * (n * n)) -> measurement list -> measurement
+      list **)
+
+  let note s x ms =
+    { m_sink = (sink_name s); m_result = (fst x); m_us = (fst (snd x));
+      m_lat_us = (snd (snd x)) } :: ms
+
+  (** val measured :
+      (sink_type -> string -> copy_result) -> (sink_type -> string ->
+      (n * sink_type) option) -> world -> sink_type -> string ->
+      world * copy_result **)
+
+  let measured copy0 hedge_for w s k =
+    match hedge_for s k with
+    | Some p ->
+      let (after, b) = p in
+      let (x, other) =
+        race after (fun x -> is_ok (fst x)) given_up (attempt copy0 s k)
+          (attempt copy0 b k)
+      in
+      (match other with
+       | Some y ->
+         if is_hedged_out (fst y)
+         then (((note s x (fst w)), (snd w)), (fst x))
+         else (((note b y (note s x (fst w))), ({ f_sink = b; f_key = k;
+                f_attempts = (S O); f_result =
+                (settled (fst y)) } :: (snd w))), (fst x))
+       | None -> (((note s x (fst w)), (snd w)), (fst x)))
+    | None ->
+      let x = attempt copy0 s k () in (((note s x (fst w)), (snd w)), (fst x))
+
+  (** val run_group :
+      (sink_type -> string -> copy_result) -> (sink_type -> string ->
+      (n * sink_type) option) -> (sink_type * string list) -> (sink_type,
+      string) final list * measurement list **)
+
+  let run_group copy0 hedge_for sg =
+    let (p, _) =
+      run_plan sink_policy (measured copy0 hedge_for) (fun w -> (w,
+        (Utilities.now_ms ()))) (fun w due -> (w,
+        (Utilities.sleep_until due))) ([], []) (sg :: [])
+    in
+    let (w, fs) = p in ((app fs (rev (snd w))), (rev (fst w)))
+
+  (** val has_work : (sink_type * string list) -> bool **)
+
+  let has_work sg =
+    match snd sg with
+    | [] -> false
+    | _ :: _ -> true
+
+  (** val run_all :
+      (sink_type -> string -> copy_result) -> (sink_type -> string ->
+      (n * sink_type) option) -> (sink_type * string list) list ->
+      (sink_type, string) final list * measurement list **)
+
+  let run_all copy0 hedge_for p =
+    let rs = parallel_map (run_group copy0 hedge_for) (filter has_work p) in
+    ((flat_map fst rs), (flat_map snd rs))
+
+  (** val planned :
+      (sink_type * string list) list -> (sink_type * string) list **)
+
+  let planned p =
+    flat_map (fun sg -> map (fun k -> ((fst sg), k)) (snd sg)) p
+
+  (** val no_hedge : sink_type -> string -> (n * sink_type) option **)
+
+  let no_hedge _ _ =
+    None
+
+  (** val sink_size : sink_type -> string -> n lookup **)
+
+  let sink_size s k =
+    match s with
+    | S3 x -> snd (S3Sink.size k x)
+    | FS x -> snd (FSSink.size k x)
+    | DAV x -> snd (DavSink.size k x)
+    | SFTP x -> snd (SftpSink.size k x)
+    | RCLONE x -> snd (RcloneSink.size k x)
+    | IMAP x -> snd (ImapSink.size k x)
+
+  (** val sink_digest :
+      sink_type -> string -> string -> n -> n -> string lookup **)
+
+  let sink_digest s k key0 offset len =
+    match s with
+    | S3 x -> snd (S3Sink.hash_range k key0 offset len x)
+    | FS x -> snd (FSSink.hash_range k key0 offset len x)
+    | DAV x -> snd (DavSink.hash_range k key0 offset len x)
+    | SFTP x -> snd (SftpSink.hash_range k key0 offset len x)
+    | RCLONE x -> snd (RcloneSink.hash_range k key0 offset len x)
+    | IMAP x -> snd (ImapSink.hash_range k key0 offset len x)
+
+  (** val sink_hash_range : sink_type -> string -> n -> n -> string lookup **)
+
+  let sink_hash_range s k offset len =
+    sink_digest s k "" offset len
+
+  (** val sink_put_side : sink_type -> string -> string -> copy_result **)
+
+  let sink_put_side s k file =
+    match s with
+    | S3 x -> snd (S3Sink.put_side k file x)
+    | FS x -> snd (FSSink.put_side k file x)
+    | DAV x -> snd (DavSink.put_side k file x)
+    | SFTP x -> snd (SftpSink.put_side k file x)
+    | RCLONE x -> snd (RcloneSink.put_side k file x)
+    | IMAP x -> snd (ImapSink.put_side k file x)
+
+  (** val sink_get_side :
+      sink_type -> string -> n -> string -> bool lookup **)
+
+  let sink_get_side s k len file =
+    match s with
+    | S3 x -> snd (S3Sink.get_side k len file x)
+    | FS x -> snd (FSSink.get_side k len file x)
+    | DAV x -> snd (DavSink.get_side k len file x)
+    | SFTP x -> snd (SftpSink.get_side k len file x)
+    | RCLONE x -> snd (RcloneSink.get_side k len file x)
+    | IMAP x -> snd (ImapSink.get_side k len file x)
+
+  (** val sink_transient : sink_type -> z -> bool **)
+
+  let sink_transient s code =
+    match match s with
+          | S3 _ -> S3Transport.result code
+          | FS _ -> Retry code
+          | DAV _ -> DavTransport.result code
+          | SFTP _ -> SftpTransport.result code
+          | RCLONE _ -> RcloneTransport.result code
+          | IMAP _ -> ImapTransport.result code with
+    | Retry _ -> true
+    | _ -> false
+
+  (** val sink_remove : sink_type -> string -> copy_result **)
+
+  let sink_remove s k =
+    match s with
+    | S3 x -> snd (S3Sink.remove k x)
+    | FS x -> snd (FSSink.remove k x)
+    | DAV x -> snd (DavSink.remove k x)
+    | SFTP x -> snd (SftpSink.remove k x)
+    | RCLONE x -> snd (RcloneSink.remove k x)
+    | IMAP x -> snd (ImapSink.remove k x)
 
   (** val restore_ok : string list -> ('a1, string) final list -> bool **)
 
@@ -4078,13 +5610,1213 @@ module Distribution =
     forallb (fun k ->
       existsb (fun f -> (&&) ((=) f.f_key k) (is_ok f.f_result)) fs) ks
 
-  (** val run_ok :
-      direction -> string list -> (sink_type, string) final list -> bool **)
+  (** val segment_size : n **)
 
-  let run_ok d ks fs =
-    match d with
-    | PUT -> distribution_ok fs
-    | GET -> restore_ok ks fs
+  let segment_size =
+    Npos (XO (XO (XO (XO (XO (XO (XO (XO (XO (XO (XO (XO (XO (XO
+      XH))))))))))))))
+
+  (** val segments : n **)
+
+  let segments =
+    Npos (XO (XO (XO (XO XH))))
+
+  type probe_mode =
+  | ProbeExists
+  | ProbeRange of n * string
+  | ProbeFull of string
+
+  (** val probe_mode_rect :
+      'a1 -> (n -> string -> 'a1) -> (string -> 'a1) -> probe_mode -> 'a1 **)
+
+  let probe_mode_rect f f0 f1 = function
+  | ProbeExists -> f
+  | ProbeRange (segment, sha3) -> f0 segment sha3
+  | ProbeFull sha3 -> f1 sha3
+
+  (** val probe_mode_rec :
+      'a1 -> (n -> string -> 'a1) -> (string -> 'a1) -> probe_mode -> 'a1 **)
+
+  let probe_mode_rec f f0 f1 = function
+  | ProbeExists -> f
+  | ProbeRange (segment, sha3) -> f0 segment sha3
+  | ProbeFull sha3 -> f1 sha3
+
+  type probe_result =
+  | Healthy
+  | Lost
+  | WrongSize
+  | Damaged
+  | NoAnswer of z
+
+  (** val probe_result_rect :
+      'a1 -> 'a1 -> 'a1 -> 'a1 -> (z -> 'a1) -> probe_result -> 'a1 **)
+
+  let probe_result_rect f f0 f1 f2 f3 = function
+  | Healthy -> f
+  | Lost -> f0
+  | WrongSize -> f1
+  | Damaged -> f2
+  | NoAnswer code -> f3 code
+
+  (** val probe_result_rec :
+      'a1 -> 'a1 -> 'a1 -> 'a1 -> (z -> 'a1) -> probe_result -> 'a1 **)
+
+  let probe_result_rec f f0 f1 f2 f3 = function
+  | Healthy -> f
+  | Lost -> f0
+  | WrongSize -> f1
+  | Damaged -> f2
+  | NoAnswer code -> f3 code
+
+  (** val probe_data : probe_mode -> ((n * n) * string) option **)
+
+  let probe_data = function
+  | ProbeExists -> None
+  | ProbeRange (i, h) -> Some (((N.mul i segment_size), segment_size), h)
+  | ProbeFull h -> Some ((N0, chunk_size), h)
+
+  (** val probe :
+      n lookup -> (n -> n -> string lookup) -> probe_mode -> probe_result **)
+
+  let probe size0 hash m =
+    match size0 with
+    | Found n0 ->
+      if negb (N.eqb n0 chunk_size)
+      then WrongSize
+      else (match probe_data m with
+            | Some p ->
+              let (p0, expected) = p in
+              let (offset, len) = p0 in
+              (match hash offset len with
+               | Found h -> if (=) h expected then Healthy else Damaged
+               | Missing -> Lost
+               | Unreachable c -> NoAnswer c)
+            | None -> Healthy)
+    | Missing -> Lost
+    | Unreachable c -> NoAnswer c
+
+  (** val probe_bytes : probe_mode -> probe_result -> n **)
+
+  let probe_bytes m = function
+  | Healthy ->
+    (match probe_data m with
+     | Some p -> let (p0, _) = p in let (_, len) = p0 in len
+     | None -> N0)
+  | Damaged ->
+    (match probe_data m with
+     | Some p -> let (p0, _) = p in let (_, len) = p0 in len
+     | None -> N0)
+  | _ -> N0
+
+  (** val remember : probe_result -> probe_result -> probe_result **)
+
+  let remember old new0 =
+    match old with
+    | Damaged -> (match new0 with
+                  | NoAnswer _ -> Damaged
+                  | _ -> new0)
+    | _ -> new0
+
+  (** val is_healthy : probe_result -> bool **)
+
+  let is_healthy = function
+  | Healthy -> true
+  | _ -> false
+
+  (** val at_risk : (string * probe_result list) list -> string list **)
+
+  let at_risk cs =
+    map fst (filter (fun e -> negb (existsb is_healthy (snd e))) cs)
+
+  (** val chunk_tag_key : string -> string -> string **)
+
+  let chunk_tag_key aid0 k =
+    hmac_sha3_256 aid0 ((^) "lxr chunk tag v1" k)
+
+  (** val tag_name : string -> string **)
+
+  let tag_name k =
+    (^) k ".tag"
+
+  (** val tag_ranges : (n * n) list **)
+
+  let tag_ranges =
+    (N0,
+      chunk_size) :: (map (fun i -> ((N.mul (N.of_nat i) segment_size),
+                       segment_size)) (seq O (N.to_nat segments)))
+
+  (** val tags_size : n **)
+
+  let tags_size =
+    Npos (XO (XO (XO (XO (XO (XO (XI (XO (XO (XO XH))))))))))
+
+  (** val tag_at : string -> nat -> string **)
+
+  let tag_at tags i =
+    substring
+      (mul (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S
+        (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S
+        (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S
+        O)))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))) i)
+      (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S
+      (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S
+      (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S
+      O)))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))) tags
+
+  (** val make_tags : string -> string -> (n * n) list -> string option **)
+
+  let rec make_tags key0 p = function
+  | [] -> Some ""
+  | p0 :: r ->
+    let (offset, len) = p0 in
+    (match digest_file_range key0 p offset len with
+     | Found t0 ->
+       (match make_tags key0 p r with
+        | Some ts -> Some ((^) t0 ts)
+        | None -> None)
+     | _ -> None)
+
+  (** val write_file : string -> string -> bool **)
+
+  let write_file = Elykseer_base.Curlio.write_new
+
+  (** val read_file : string -> string option **)
+
+  let read_file = Elykseer_base.Curlio.read_file
+
+  (** val discard : string -> copy_result -> copy_result **)
+
+  let discard tmp r =
+    if clear_partial (Filesystem.Path.from_string tmp)
+    then r
+    else Failed remove_failed
+
+  (** val sink_local : sink_type -> string -> string **)
+
+  let sink_local s k =
+    match s with
+    | S3 x -> local_path x k
+    | FS x -> local_path x k
+    | DAV x -> local_path x k
+    | SFTP x -> local_path x k
+    | RCLONE x -> local_path x k
+    | IMAP x -> local_path x k
+
+  (** val put_tags : sink_type -> string -> string -> copy_result **)
+
+  let put_tags s k key0 =
+    let local = sink_local s k in
+    let tmp =
+      (^) local ((^) "." ((^) (Utilities.sha3_256 (sink_name s)) ".tag.part"))
+    in
+    (match make_tags key0 local tag_ranges with
+     | Some tags ->
+       if negb (clear_partial (Filesystem.Path.from_string tmp))
+       then Failed remove_failed
+       else if negb (write_file tmp tags)
+            then Failed copy_failed
+            else discard tmp (sink_put_side s (tag_name k) tmp)
+     | None -> Failed read_failed)
+
+  (** val get_tags : sink_type -> string -> string -> string lookup **)
+
+  let get_tags s k tmp =
+    match sink_get_side s (tag_name k) tags_size tmp with
+    | Found a ->
+      if a
+      then (match read_file tmp with
+            | Some tags ->
+              if clear_partial (Filesystem.Path.from_string tmp)
+              then Found tags
+              else Unreachable remove_failed
+            | None -> Unreachable read_failed)
+      else Found ""
+    | Missing -> Missing
+    | Unreachable c -> if sink_transient s c then Unreachable c else Missing
+
+  (** val tag_mode : n option -> string -> probe_mode **)
+
+  let tag_mode segment tags =
+    match segment with
+    | Some i -> ProbeRange (i, (tag_at tags (S (N.to_nat i))))
+    | None -> ProbeFull (tag_at tags O)
+
+  (** val probe_tagged :
+      n lookup -> (unit -> string lookup) -> (n -> n -> string lookup) -> n
+      option -> probe_result * bool **)
+
+  let probe_tagged size0 tags hash segment =
+    match probe size0 hash ProbeExists with
+    | Healthy ->
+      (match tags () with
+       | Found t0 -> ((probe size0 hash (tag_mode segment t0)), true)
+       | Missing -> (Healthy, false)
+       | Unreachable c -> ((NoAnswer c), false))
+    | x -> (x, false)
+
+  (** val has_hash : string -> string -> bool **)
+
+  let has_hash p sha3 =
+    match hash_file_range p N0 chunk_size with
+    | Found h -> (=) h sha3
+    | _ -> false
+
+  (** val taggable : string -> string -> string -> bool **)
+
+  let taggable key0 sha3 local =
+    (&&)
+      ((&&) (negb ((=) key0 ""))
+        (is_chunk_file (Filesystem.Path.from_string local)))
+      ((||) ((=) sha3 "") (has_hash local sha3))
+
+  (** val put_tagged :
+      (string -> string) -> (string -> string) -> sink_type -> string ->
+      copy_result **)
+
+  let put_tagged tagkey expected s k =
+    match put_chunk s k with
+    | Copied ->
+      let r = Copied in
+      if negb (taggable (tagkey k) (expected k) (sink_local s k))
+      then r
+      else (match put_tags s k (tagkey k) with
+            | Copied -> r
+            | Present -> r
+            | x -> x)
+    | Present ->
+      let r = Present in
+      if negb (taggable (tagkey k) (expected k) (sink_local s k))
+      then r
+      else (match put_tags s k (tagkey k) with
+            | Copied -> r
+            | Present -> r
+            | x -> x)
+    | x -> x
+
+  (** val run :
+      (string -> string) -> (string -> string) -> (sink_type * string list)
+      list -> (sink_type, string) final list * measurement list **)
+
+  let run tagkey expected p =
+    run_all (put_tagged tagkey expected) no_hedge p
+
+  (** val chunk_challenge_key : string -> string -> string -> string **)
+
+  let chunk_challenge_key aid0 k i =
+    hmac_sha3_256 aid0 ((^) "lxr challenge v1" ((^) k i))
+
+  (** val challenges_kept : n **)
+
+  let challenges_kept =
+    Npos (XO (XO (XO (XO XH))))
+
+  (** val new_challenges : n -> n -> n -> n list **)
+
+  let new_challenges last now unused =
+    map (fun j -> N.add (N.max (N.add last (Npos XH)) now) (N.of_nat j))
+      (seq O (N.to_nat (N.sub challenges_kept unused)))
+
+  (** val make_challenges :
+      string -> string -> string -> string -> string list ->
+      (string * string) list **)
+
+  let make_challenges aid0 k sha3 local numbers = match numbers with
+  | [] -> []
+  | _ :: _ ->
+    if negb (has_hash local sha3)
+    then []
+    else flat_map (fun i ->
+           match digest_file_range (chunk_challenge_key aid0 k i) local N0
+                   chunk_size with
+           | Found t0 -> (i, t0) :: []
+           | _ -> []) numbers
+
+  (** val respond : sink_type -> string -> string -> n lookup * string **)
+
+  let respond s k key0 =
+    match sink_size s k with
+    | Found n0 ->
+      if negb (N.eqb n0 chunk_size)
+      then ((Found n0), "")
+      else (match sink_digest s k key0 N0 chunk_size with
+            | Found t0 -> ((Found n0), t0)
+            | Missing -> (Missing, "")
+            | Unreachable c -> ((Unreachable c), ""))
+    | x -> (x, "")
+
+  (** val challenge_verdict : n lookup -> string -> string -> probe_result **)
+
+  let challenge_verdict size0 mac expected =
+    probe size0 (fun _ _ -> Found mac) (ProbeFull expected)
+
+  type candidate = { c_id : n; c_hashed : bool; c_damaged : bool;
+                     c_sampled : n; c_full : n; c_lot : n }
+
+  (** val c_id : candidate -> n **)
+
+  let c_id c =
+    c.c_id
+
+  (** val c_hashed : candidate -> bool **)
+
+  let c_hashed c =
+    c.c_hashed
+
+  (** val c_damaged : candidate -> bool **)
+
+  let c_damaged c =
+    c.c_damaged
+
+  (** val c_sampled : candidate -> n **)
+
+  let c_sampled c =
+    c.c_sampled
+
+  (** val c_full : candidate -> n **)
+
+  let c_full c =
+    c.c_full
+
+  (** val c_lot : candidate -> n **)
+
+  let c_lot c =
+    c.c_lot
+
+  type depth =
+  | ByExists
+  | ByRange
+  | ByFull
+
+  (** val depth_rect : 'a1 -> 'a1 -> 'a1 -> depth -> 'a1 **)
+
+  let depth_rect f f0 f1 = function
+  | ByExists -> f
+  | ByRange -> f0
+  | ByFull -> f1
+
+  (** val depth_rec : 'a1 -> 'a1 -> 'a1 -> depth -> 'a1 **)
+
+  let depth_rec f f0 f1 = function
+  | ByExists -> f
+  | ByRange -> f0
+  | ByFull -> f1
+
+  module KeyOrder =
+   struct
+    type t = n * candidate
+
+    (** val leb : t -> t -> bool **)
+
+    let leb x y =
+      N.leb (fst x) (fst y)
+   end
+
+  module KeySort = Sort(KeyOrder)
+
+  (** val by_key : (candidate -> n) -> candidate list -> candidate list **)
+
+  let by_key key0 cs =
+    map snd (KeySort.sort (map (fun c -> ((key0 c), c)) cs))
+
+  (** val quota : n -> n -> nat **)
+
+  let quota ppm n0 =
+    N.to_nat
+      (N.min n0
+        (N.div
+          (N.add (N.mul ppm n0) (Npos (XI (XI (XI (XI (XI (XI (XO (XO (XO (XI
+            (XO (XO (XO (XO (XI (XO (XI (XI (XI XH)))))))))))))))))))))
+          (Npos (XO (XO (XO (XO (XO (XO (XI (XO (XO (XI (XO (XO (XO (XO (XI
+          (XO (XI (XI (XI XH))))))))))))))))))))))
+
+  (** val first_by :
+      (candidate -> n) -> nat -> candidate list -> candidate list * candidate
+      list **)
+
+  let first_by key0 k cs =
+    let s = by_key key0 cs in ((firstn k s), (skipn k s))
+
+  (** val pick_some :
+      (candidate -> n) -> nat -> candidate list -> candidate list * candidate
+      list **)
+
+  let pick_some age k cs =
+    let (old, r) = first_by age k cs in
+    let (drawn, others) =
+      first_by (fun c -> c.c_lot)
+        (quota (Npos (XO (XO (XO (XO (XO (XI (XO (XI (XO (XI (XI (XO (XO (XO
+          (XO (XI XH))))))))))))))))) (N.of_nat k))
+        r
+    in
+    ((app old drawn), others)
+
+  (** val select : n -> n -> candidate list -> (candidate * depth) list **)
+
+  let select full_ppm range_ppm cs =
+    let hashed = filter (fun c -> c.c_hashed) cs in
+    let n0 = N.of_nat (length hashed) in
+    let (f, r) =
+      pick_some (fun c -> c.c_full) (quota full_ppm n0)
+        (filter (fun c -> negb c.c_damaged) hashed)
+    in
+    let (g, s) = pick_some (fun c -> c.c_sampled) (quota range_ppm n0) r in
+    app
+      (map (fun c -> (c, ByFull))
+        (app (filter (fun c -> c.c_damaged) hashed) f))
+      (app (map (fun c -> (c, ByRange)) g)
+        (map (fun c -> (c, ByExists))
+          (app s (filter (fun c -> negb c.c_hashed) cs))))
+
+  (** val segment_of : candidate -> n **)
+
+  let segment_of c =
+    N.modulo c.c_lot segments
+
+  type local_state =
+  | LocalReady
+  | LocalAbsent
+  | LocalDiffers of string
+  | LocalUnreadable
+
+  (** val local_state_rect :
+      'a1 -> 'a1 -> (string -> 'a1) -> 'a1 -> local_state -> 'a1 **)
+
+  let local_state_rect f f0 f1 f2 = function
+  | LocalReady -> f
+  | LocalAbsent -> f0
+  | LocalDiffers h -> f1 h
+  | LocalUnreadable -> f2
+
+  (** val local_state_rec :
+      'a1 -> 'a1 -> (string -> 'a1) -> 'a1 -> local_state -> 'a1 **)
+
+  let local_state_rec f f0 f1 f2 = function
+  | LocalReady -> f
+  | LocalAbsent -> f0
+  | LocalDiffers h -> f1 h
+  | LocalUnreadable -> f2
+
+  (** val local_chunk : string -> string -> local_state **)
+
+  let local_chunk p sha3 =
+    if negb (is_chunk_file (Filesystem.Path.from_string p))
+    then LocalAbsent
+    else if (=) sha3 ""
+         then LocalReady
+         else (match hash_file_range p N0 chunk_size with
+               | Found h -> if (=) h sha3 then LocalReady else LocalDiffers h
+               | _ -> LocalUnreadable)
+
+  (** val part_file : string -> sink_type -> string -> string **)
+
+  let part_file tag s target =
+    (^) target
+      ((^) "."
+        ((^) tag ((^) "." ((^) (Utilities.sha3_256 (sink_name s)) ".part"))))
+
+  (** val install : string -> string -> string -> copy_result **)
+
+  let install tmp target sha3 =
+    let src = Filesystem.Path.from_string tmp in
+    let tgt = Filesystem.Path.from_string target in
+    (match local_chunk target sha3 with
+     | LocalReady -> discard tmp Present
+     | LocalAbsent ->
+       if Filesystem.rename src tgt
+       then Copied
+       else discard tmp (Failed copy_failed)
+     | LocalDiffers h ->
+       if negb
+            (Filesystem.rename tgt
+              (Filesystem.Path.from_string
+                ((^) target ((^) "." ((^) h ".corrupt")))))
+       then discard tmp (Failed copy_failed)
+       else if Filesystem.rename src tgt
+            then Copied
+            else discard tmp (Failed copy_failed)
+     | LocalUnreadable -> discard tmp (Failed read_failed))
+
+  (** val check_tags :
+      sink_type -> string -> string -> string -> copy_result **)
+
+  let check_tags s k key0 tmp =
+    if (=) key0 ""
+    then Copied
+    else (match get_tags s k ((^) tmp ".tag.part") with
+          | Found tags ->
+            (match digest_file_range key0 tmp N0 chunk_size with
+             | Found t0 ->
+               if (=) t0 (tag_at tags O) then Copied else Failed bad_hash
+             | _ -> Failed read_failed)
+          | Missing -> Copied
+          | Unreachable c -> Retry c)
+
+  (** val check_received :
+      string -> string -> sink_type -> string -> string -> copy_result **)
+
+  let check_received sha3 key0 s k tmp =
+    if (=) sha3 ""
+    then check_tags s k key0 tmp
+    else if has_hash tmp sha3 then Copied else Failed bad_hash
+
+  (** val get_verified :
+      string -> (string -> string) -> (string -> string) -> sink_type ->
+      string -> copy_result **)
+
+  let get_verified tag expected tagkey s k =
+    let target = sink_local s k in
+    let tmp = part_file tag s target in
+    (match get_file s k tmp with
+     | Copied ->
+       (match check_received (expected k) (tagkey k) s k tmp with
+        | Copied -> install tmp target (expected k)
+        | Present -> install tmp target (expected k)
+        | x -> discard tmp x)
+     | Present ->
+       (match check_received (expected k) (tagkey k) s k tmp with
+        | Copied -> install tmp target (expected k)
+        | Present -> install tmp target (expected k)
+        | x -> discard tmp x)
+     | x -> discard tmp x)
+
+  (** val needs_repair : probe_result -> bool **)
+
+  let needs_repair = function
+  | Healthy -> false
+  | NoAnswer _ -> false
+  | _ -> true
+
+  (** val probe_full : sink_type -> string -> string -> probe_result **)
+
+  let probe_full s k sha3 =
+    probe (sink_size s k) (sink_hash_range s k) (ProbeFull sha3)
+
+  (** val rewrite : sink_type -> string -> string -> string -> copy_result **)
+
+  let rewrite s k sha3 key0 =
+    match put_chunk s k with
+    | Copied ->
+      (match probe_full s k sha3 with
+       | Healthy ->
+         if (=) key0 ""
+         then Copied
+         else (match put_tags s k key0 with
+               | Present -> Copied
+               | x -> x)
+       | NoAnswer c -> Retry c
+       | _ -> Retry bad_hash)
+    | Present ->
+      (match probe_full s k sha3 with
+       | Healthy ->
+         if (=) key0 ""
+         then Copied
+         else (match put_tags s k key0 with
+               | Present -> Copied
+               | x -> x)
+       | NoAnswer c -> Retry c
+       | _ -> Retry bad_hash)
+    | x -> x
+
+  (** val repair_copy :
+      (string -> string) -> (string -> string) -> sink_type -> string ->
+      copy_result **)
+
+  let repair_copy expected tagkey s k =
+    let sha3 = expected k in
+    if (=) sha3 ""
+    then Failed bad_hash
+    else if negb (has_hash (sink_local s k) sha3)
+         then Failed bad_hash
+         else (match probe_full s k sha3 with
+               | Healthy -> Present
+               | Lost -> rewrite s k sha3 (tagkey k)
+               | NoAnswer c -> Retry c
+               | _ ->
+                 (match sink_remove s k with
+                  | Copied -> rewrite s k sha3 (tagkey k)
+                  | Present -> rewrite s k sha3 (tagkey k)
+                  | x -> x))
+
+  (** val repair :
+      (string -> string) -> (string -> string) -> (sink_type * string list)
+      list -> (sink_type, string) final list * measurement list **)
+
+  let repair expected tagkey p =
+    run_all (repair_copy expected tagkey) no_hedge p
+
+  module DurationOrder =
+   struct
+    type t = n
+
+    (** val leb : t -> t -> bool **)
+
+    let leb =
+      N.leb
+   end
+
+  module DurationSort = Sort(DurationOrder)
+
+  type stats = { st_lat_us : n; st_bw : n; st_samples : n; st_ok : n;
+                 st_failed : n; st_consec : n; st_recent : n list }
+
+  (** val st_lat_us : stats -> n **)
+
+  let st_lat_us s =
+    s.st_lat_us
+
+  (** val st_bw : stats -> n **)
+
+  let st_bw s =
+    s.st_bw
+
+  (** val st_samples : stats -> n **)
+
+  let st_samples s =
+    s.st_samples
+
+  (** val st_ok : stats -> n **)
+
+  let st_ok s =
+    s.st_ok
+
+  (** val st_failed : stats -> n **)
+
+  let st_failed s =
+    s.st_failed
+
+  (** val st_consec : stats -> n **)
+
+  let st_consec s =
+    s.st_consec
+
+  (** val st_recent : stats -> n list **)
+
+  let st_recent s =
+    s.st_recent
+
+  (** val no_stats : stats **)
+
+  let no_stats =
+    { st_lat_us = N0; st_bw = N0; st_samples = N0; st_ok = N0; st_failed =
+      N0; st_consec = N0; st_recent = [] }
+
+  (** val ewma : n -> n -> n **)
+
+  let ewma old new0 =
+    N.div (N.add (N.mul (Npos (XO (XO XH))) old) new0) (Npos (XI (XO XH)))
+
+  (** val bandwidth : n -> n -> n **)
+
+  let bandwidth us lat =
+    N.div
+      (N.mul chunk_size (Npos (XO (XO (XO (XO (XO (XO (XI (XO (XO (XI (XO (XO
+        (XO (XO (XI (XO (XI (XI (XI XH)))))))))))))))))))))
+      (N.max (Npos XH) (N.sub us lat))
+
+  (** val recent_max : nat **)
+
+  let recent_max =
+    S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S
+      O)))))))))))))))))))
+
+  (** val recent : n -> n list -> n list **)
+
+  let recent us l =
+    firstn recent_max (us :: l)
+
+  (** val failure : stats -> stats **)
+
+  let failure s =
+    { st_lat_us = s.st_lat_us; st_bw = s.st_bw; st_samples = s.st_samples;
+      st_ok = s.st_ok; st_failed = (N.add s.st_failed (Npos XH)); st_consec =
+      (N.add s.st_consec (Npos XH)); st_recent = s.st_recent }
+
+  (** val observe_abandoned : stats -> n -> stats **)
+
+  let observe_abandoned s us =
+    let bw = bandwidth us N0 in
+    let first = N.eqb s.st_samples N0 in
+    { st_lat_us = s.st_lat_us; st_bw =
+    (if first
+     then bw
+     else if N.ltb bw s.st_bw then ewma s.st_bw bw else s.st_bw);
+    st_samples = (N.add s.st_samples (Npos XH)); st_ok = s.st_ok; st_failed =
+    s.st_failed; st_consec = s.st_consec; st_recent =
+    (recent us s.st_recent) }
+
+  (** val observe : stats -> measurement -> stats **)
+
+  let observe s m =
+    match m.m_result with
+    | Copied ->
+      let lat = N.min m.m_lat_us m.m_us in
+      let bw = bandwidth m.m_us lat in
+      let first = N.eqb s.st_samples N0 in
+      { st_lat_us = (if first then lat else ewma s.st_lat_us lat); st_bw =
+      (if first then bw else ewma s.st_bw bw); st_samples =
+      (N.add s.st_samples (Npos XH)); st_ok = (N.add s.st_ok (Npos XH));
+      st_failed = s.st_failed; st_consec = N0; st_recent =
+      (recent m.m_us s.st_recent) }
+    | Present -> s
+    | Retry _ -> failure s
+    | Failed c ->
+      if Z.eqb c hedged_out then observe_abandoned s m.m_us else failure s
+
+  (** val half_life_s : n **)
+
+  let half_life_s =
+    Npos (XO (XO (XO (XO (XO (XO (XO (XI (XO (XI (XO (XI (XI (XI (XO (XO (XI
+      (XO (XO XH)))))))))))))))))))
+
+  (** val aged : n -> stats -> stats **)
+
+  let aged age_s s =
+    { st_lat_us = s.st_lat_us; st_bw = s.st_bw; st_samples =
+      (N.shiftr s.st_samples (N.div age_s half_life_s)); st_ok = s.st_ok;
+      st_failed = s.st_failed; st_consec = s.st_consec; st_recent =
+      s.st_recent }
+
+  (** val p95_min : nat **)
+
+  let p95_min =
+    S (S (S (S (S O))))
+
+  (** val p95 : stats -> n option **)
+
+  let p95 s =
+    let l = DurationSort.sort s.st_recent in
+    let n0 = length l in
+    if Nat.ltb n0 p95_min
+    then None
+    else nth_error l
+           (sub
+             (Nat.div
+               (add
+                 (mul n0 (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S
+                   (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S
+                   (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S
+                   (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S
+                   (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S
+                   (S (S
+                   O))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))
+                 (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S
+                 (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S
+                 (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S
+                 (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S
+                 (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S
+                 O))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))
+               (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S
+               (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S
+               (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S
+               (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S
+               (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S
+               O)))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))
+             (S O))
+
+  (** val prior_weight : n **)
+
+  let prior_weight =
+    Npos (XI XH)
+
+  (** val blend : n -> n -> n -> n **)
+
+  let blend prior measured0 samples =
+    N.div (N.add (N.mul prior_weight prior) (N.mul samples measured0))
+      (N.add prior_weight samples)
+
+  type gate =
+  | Closed
+  | HalfOpen
+  | Open
+
+  (** val gate_rect : 'a1 -> 'a1 -> 'a1 -> gate -> 'a1 **)
+
+  let gate_rect f f0 f1 = function
+  | Closed -> f
+  | HalfOpen -> f0
+  | Open -> f1
+
+  (** val gate_rec : 'a1 -> 'a1 -> 'a1 -> gate -> 'a1 **)
+
+  let gate_rec f f0 f1 = function
+  | Closed -> f
+  | HalfOpen -> f0
+  | Open -> f1
+
+  (** val max_consecutive : n **)
+
+  let max_consecutive =
+    Npos (XI XH)
+
+  (** val backoff_s : n **)
+
+  let backoff_s =
+    Npos (XO (XO (XI (XI (XO (XI (XO (XO XH))))))))
+
+  (** val breaker : n -> stats -> gate **)
+
+  let breaker age_s s =
+    if N.ltb s.st_consec max_consecutive
+    then Closed
+    else if N.ltb age_s backoff_s then Open else HalfOpen
+
+  type source = { src_name : string; src_prior_lat_us : n; src_prior_bw : 
+                  n; src_egress : n; src_get : n; src_stats : stats;
+                  src_age_s : n }
+
+  (** val src_name : source -> string **)
+
+  let src_name s =
+    s.src_name
+
+  (** val src_prior_lat_us : source -> n **)
+
+  let src_prior_lat_us s =
+    s.src_prior_lat_us
+
+  (** val src_prior_bw : source -> n **)
+
+  let src_prior_bw s =
+    s.src_prior_bw
+
+  (** val src_egress : source -> n **)
+
+  let src_egress s =
+    s.src_egress
+
+  (** val src_get : source -> n **)
+
+  let src_get s =
+    s.src_get
+
+  (** val src_stats : source -> stats **)
+
+  let src_stats s =
+    s.src_stats
+
+  (** val src_age_s : source -> n **)
+
+  let src_age_s s =
+    s.src_age_s
+
+  (** val update_source : measurement list -> source -> source **)
+
+  let update_source ms s =
+    match filter (fun m -> (=) m.m_sink s.src_name) ms with
+    | [] -> s
+    | m :: l ->
+      { src_name = s.src_name; src_prior_lat_us = s.src_prior_lat_us;
+        src_prior_bw = s.src_prior_bw; src_egress = s.src_egress; src_get =
+        s.src_get; src_stats = (fold_left observe (m :: l) s.src_stats);
+        src_age_s = N0 }
+
+  (** val transfer_us : source -> n **)
+
+  let transfer_us s =
+    let st = s.src_stats in
+    N.add (blend s.src_prior_lat_us st.st_lat_us st.st_samples)
+      (N.div
+        (N.mul chunk_size (Npos (XO (XO (XO (XO (XO (XO (XI (XO (XO (XI (XO
+          (XO (XO (XO (XI (XO (XI (XI (XI XH)))))))))))))))))))))
+        (N.max (Npos XH) (blend s.src_prior_bw st.st_bw st.st_samples)))
+
+  (** val money_us : n -> source -> n **)
+
+  let money_us time_value s =
+    N.div
+      (N.mul time_value
+        (N.add (N.mul chunk_size s.src_egress)
+          (N.mul s.src_get (Npos (XO (XO (XO (XO (XO (XO (XI (XO (XO (XI (XO
+            (XO (XO (XO (XI (XO (XI (XI (XI XH)))))))))))))))))))))))
+      (Npos (XO (XO (XO (XO (XO (XO (XO (XO (XO (XI (XO (XI (XO (XO (XI (XI
+      (XO (XI (XO (XI (XI (XO (XO (XI (XI (XI (XO (XI (XI
+      XH))))))))))))))))))))))))))))))
+
+  (** val score : n -> source -> n -> n **)
+
+  let score time_value s load0 =
+    N.mul
+      (N.add (N.mul (N.add load0 (Npos XH)) (transfer_us s))
+        (money_us time_value s))
+      (N.add (Npos XH) s.src_stats.st_consec)
+
+  module CountOrder =
+   struct
+    type t = nat * (string * string list)
+
+    (** val leb : t -> t -> bool **)
+
+    let leb x y =
+      Nat.leb (fst x) (fst y)
+   end
+
+  module CountSort = Sort(CountOrder)
+
+  type hedge = { h_key : string; h_sink : string; h_after_us : n;
+                 h_backup : string }
+
+  (** val h_key : hedge -> string **)
+
+  let h_key h =
+    h.h_key
+
+  (** val h_sink : hedge -> string **)
+
+  let h_sink h =
+    h.h_sink
+
+  (** val h_after_us : hedge -> n **)
+
+  let h_after_us h =
+    h.h_after_us
+
+  (** val h_backup : hedge -> string **)
+
+  let h_backup h =
+    h.h_backup
+
+  (** val candidates_of :
+      source list -> (string * string list) -> source list **)
+
+  let candidates_of srcs c =
+    filter (fun s -> held_by s.src_name c) srcs
+
+  (** val load :
+      ((string * string list) * string option) list -> string -> n **)
+
+  let load a n0 =
+    N.of_nat
+      (length
+        (filter (fun e ->
+          match snd e with
+          | Some m -> (=) m n0
+          | None -> false) a))
+
+  (** val allowed :
+      ((string * string list) * string option) list -> source -> bool **)
+
+  let allowed a s =
+    match breaker s.src_age_s s.src_stats with
+    | Closed -> true
+    | HalfOpen -> N.eqb (load a s.src_name) N0
+    | Open -> false
+
+  (** val usable :
+      ((string * string list) * string option) list -> source list -> source
+      list **)
+
+  let usable a cs =
+    match filter (allowed a) cs with
+    | [] -> cs
+    | s :: l -> s :: l
+
+  (** val best :
+      n -> ((string * string list) * string option) list -> source list ->
+      source option **)
+
+  let rec best time_value a = function
+  | [] -> None
+  | s :: r ->
+    (match best time_value a r with
+     | Some b ->
+       if N.ltb (score time_value b (load a b.src_name))
+            (score time_value s (load a s.src_name))
+       then Some b
+       else Some s
+     | None -> Some s)
+
+  (** val min_samples : n **)
+
+  let min_samples =
+    Npos (XI XH)
+
+  (** val explore_ppm : n **)
+
+  let explore_ppm =
+    Npos (XO (XO (XO (XO (XI (XO (XI (XO (XI (XI (XO (XO (XO (XO (XI
+      XH)))))))))))))))
+
+  (** val select_source :
+      n -> bool -> ((string * string list) * string option) list -> n ->
+      source list -> source option **)
+
+  let select_source time_value explore a r u =
+    if negb explore
+    then best time_value a u
+    else (match find (fun s ->
+                  N.ltb (N.add s.src_stats.st_samples (load a s.src_name))
+                    min_samples)
+                  u with
+          | Some s -> Some s
+          | None ->
+            (match best time_value a u with
+             | Some b ->
+               let others =
+                 filter (fun s -> negb ((=) s.src_name b.src_name)) u
+               in
+               if N.ltb
+                    (N.modulo r (Npos (XO (XO (XO (XO (XO (XO (XI (XO (XO (XI
+                      (XO (XO (XO (XO (XI (XO (XI (XI (XI
+                      XH)))))))))))))))))))))
+                    explore_ppm
+               then (match nth_error others
+                             (N.to_nat
+                               (N.modulo
+                                 (N.div r (Npos (XO (XO (XO (XO (XO (XO (XI
+                                   (XO (XO (XI (XO (XO (XO (XO (XI (XO (XI
+                                   (XI (XI XH)))))))))))))))))))))
+                                 (N.of_nat (length others)))) with
+                     | Some o -> Some o
+                     | None -> Some b)
+               else Some b
+             | None -> None))
+
+  (** val assign_one :
+      n -> bool -> (string -> n) -> source list -> ((string * string
+      list) * string option) list -> (string * string list) ->
+      (string * string list) * string option **)
+
+  let assign_one time_value explore lot srcs a c =
+    (c,
+      (option_map (fun s -> s.src_name)
+        (select_source time_value explore a (lot (fst c))
+          (usable a (candidates_of srcs c)))))
+
+  (** val fewest_first :
+      source list -> (string * string list) list -> (string * string list)
+      list **)
+
+  let fewest_first srcs cs =
+    map snd
+      (CountSort.sort
+        (map (fun c -> ((length (candidates_of srcs c)), c)) cs))
+
+  (** val assign :
+      n -> bool -> (string -> n) -> source list -> (string * string list)
+      list -> ((string * string list) * string option) list **)
+
+  let assign time_value explore lot srcs cs =
+    fold_left (fun a c ->
+      app a ((assign_one time_value explore lot srcs a c) :: []))
+      (fewest_first srcs cs) []
+
+  (** val backup_of :
+      n -> source list -> ((string * string list) * string option) list ->
+      (string * string list) -> string -> string option **)
+
+  let backup_of time_value srcs a c primary =
+    option_map (fun s -> s.src_name)
+      (best time_value a
+        (filter (allowed a)
+          (filter (fun s -> negb ((=) s.src_name primary))
+            (candidates_of srcs c))))
+
+  (** val hedge_after : source -> n option **)
+
+  let hedge_after s =
+    option_map (N.mul (Npos (XO XH))) (p95 s.src_stats)
+
+  (** val hedges :
+      n -> source list -> ((string * string list) * string option) list ->
+      hedge list **)
+
+  let hedges time_value srcs a =
+    flat_map (fun e ->
+      match snd e with
+      | Some n0 ->
+        (match find (fun s -> (=) s.src_name n0) srcs with
+         | Some s ->
+           (match hedge_after s with
+            | Some t0 ->
+              (match backup_of time_value srcs a (fst e) n0 with
+               | Some b ->
+                 { h_key = (fst (fst e)); h_sink = n0; h_after_us = t0;
+                   h_backup = b } :: []
+               | None -> [])
+            | None -> [])
+         | None -> [])
+      | None -> []) a
+
+  (** val grouped :
+      ('a1 -> string) -> 'a1 list -> ((string * string list) * string option)
+      list -> ('a1 * string list) list **)
+
+  let grouped sname sinks a =
+    map (fun s -> (s,
+      (map (fun e -> fst (fst e))
+        (filter (fun e ->
+          match snd e with
+          | Some n0 -> (=) n0 (sname s)
+          | None -> false) a))))
+      sinks
+
+  (** val fetched : ('a1, string) final list -> string -> bool **)
+
+  let fetched fs k =
+    existsb (fun f -> (&&) ((=) f.f_key k) (is_ok f.f_result)) fs
+
+  (** val left_over :
+      ('a1, string) final list -> ((string * string list) * string option)
+      list -> (string * string list) list **)
+
+  let left_over fs a =
+    flat_map (fun e ->
+      match snd e with
+      | Some n0 ->
+        if fetched fs (fst (fst e))
+        then []
+        else ((fst (fst e)),
+               (filter (fun h -> negb ((=) h n0)) (snd (fst e)))) :: []
+      | None -> []) a
+
+  (** val fetch :
+      ('a1 -> string) -> (hedge list -> ('a1 * string list) list -> ('a1,
+      string) final list * measurement list) -> 'a1 list -> n -> bool ->
+      (string -> n) -> nat -> source list -> (string * string list) list ->
+      ('a1, string) final list -> measurement list -> ('a1, string) final
+      list * measurement list **)
+
+  let rec fetch sname round sinks time_value explore lot fuel srcs todo fs ms =
+    match fuel with
+    | O -> (fs, ms)
+    | S fuel' ->
+      (match todo with
+       | [] -> (fs, ms)
+       | _ :: _ ->
+         let a = assign time_value explore lot srcs todo in
+         let (fs1, ms1) =
+           round (hedges time_value srcs a) (grouped sname sinks a)
+         in
+         fetch sname round sinks time_value explore lot fuel'
+           (map (update_source ms1) srcs) (left_over fs1 a) (app fs fs1)
+           (app ms ms1))
+
+  (** val weight : (string * string list) list -> nat **)
+
+  let weight cs =
+    list_sum (map (fun c -> S (length (snd c))) cs)
+
+  (** val hedge_lookup :
+      sink_type list -> hedge list -> sink_type -> string -> (n * sink_type)
+      option **)
+
+  let hedge_lookup sinks h s k =
+    match find (fun x -> (&&) ((=) x.h_key k) ((=) x.h_sink (sink_name s))) h with
+    | Some x ->
+      option_map (fun b -> (x.h_after_us, b))
+        (find (fun b -> (=) (sink_name b) x.h_backup) sinks)
+    | None -> None
+
+  (** val get_chunks :
+      string -> n -> bool -> (string -> n) -> (string -> string) -> (string
+      -> string) -> sink_type list -> source list -> (string * string list)
+      list -> (sink_type, string) final list * measurement list **)
+
+  let get_chunks tag time_value explore lot expected tagkey sinks srcs todo =
+    fetch sink_name (fun h ->
+      run_all (get_verified tag expected tagkey) (hedge_lookup sinks h))
+      sinks time_value explore lot (S (weight todo)) srcs todo [] []
  end
 
 module Processor =
@@ -4469,12 +7201,12 @@ module Version =
   (** val minor : string **)
 
   let minor =
-    "10"
+    "11"
 
   (** val build : string **)
 
   let build =
-    "4"
+    "0"
 
   (** val version : string **)
 
