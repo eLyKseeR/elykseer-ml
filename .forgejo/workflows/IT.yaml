@@ -65,6 +65,13 @@ jobs:
           dune exec test/test.exe -- test PBT 2 -v  # Show benchmark timing
           dune test  # Run all tests
 
+      # skipped unless the runner gives the job container FUSE: /dev/fuse, SYS_ADMIN,
+      # and user_allow_other in /etc/fuse.conf (see .github/workflows/it.yaml)
+      - name: Mount tests (lxr_mount)
+        run: |
+          eval "$(opam env)"
+          bash test/test_mount.sh _build/default/bin
+
       - name: Test coverage (bisect_ppx)
         run: |
           eval "$(opam env)"

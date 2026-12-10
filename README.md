@@ -80,6 +80,14 @@ has to be installed.
 (Python servers, a user mode `sshd`, rclone's local backend; skipped if the program is missing).
 `docker/sinks/run.sh` runs them against the real servers (Apache, OpenSSH, Dovecot, an S3 gateway) as containers.
 
+### Tests of the mount (Linux)
+
+`test/test_mount.sh` mounts backups with `lxr_mount` and compares them with their sources; it is skipped without `/dev/fuse`. On other systems it runs in a container with `test/linux.sh`:
+
+```
+bash test/linux.sh 'dune build && bash test/test_mount.sh'
+```
+
 ## Code generation
 
 0. create _Coq_'s Makefile
