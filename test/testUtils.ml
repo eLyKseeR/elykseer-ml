@@ -956,7 +956,8 @@ let test_reader _ () =
     | Ok v -> Lwt.return v
     | Error msg -> Alcotest.fail msg in
   let reader = Reader.create ~cached:1 c keys in
-  let entry n = match%lwt Reldirs.find_entry ("src/" ^ n) view with
+  let lookup = Reldirs.lookup view in
+  let entry n = match%lwt lookup ("src/" ^ n) with
     | Some e -> Lwt.return e
     | None -> Alcotest.fail (n ^ " is not listed") in
   let opened r n =

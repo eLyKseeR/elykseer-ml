@@ -136,12 +136,22 @@ let find path db =
       | _ -> None)
     (Relfiles.value (repo_path path) db)
 
-let find_entry path db =
-  match norm path with
-  | None | Some "" -> Lwt.return None
-  | Some p ->
-    let parent, name = split p in
-    Lwt.map (fun l -> Option.bind l (List.find_opt (fun e -> e.name = name))) (find parent db)
+let lookup db =
+  let listings = Hashtbl.create 16 in
+  fun path ->
+    match norm path with
+    | None | Some "" -> Lwt.return None
+    | Some p ->
+      let parent, name = split p in
+      let%lwt names = match Hashtbl.find_opt listings parent with
+        | Some names -> Lwt.return names
+        | None ->
+          let%lwt entries = find parent db in
+          let names = Hashtbl.create 16 in
+          List.iter (fun e -> Hashtbl.replace names e.name e) (Option.value entries ~default:[]);
+          Hashtbl.replace listings parent names;
+          Lwt.return names in
+      Lwt.return (Hashtbl.find_opt names name)
 
 (* the directories above those that were seen must list them *)
 let add_parents (scan : scan) =

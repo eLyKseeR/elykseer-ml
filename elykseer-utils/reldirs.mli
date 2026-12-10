@@ -36,8 +36,10 @@ val saw_dir : scan -> string -> recursive:bool -> (unit, string) result
 (* the listing of a directory given by its normalised path *)
 val find : string -> Relfiles.t -> entry list option Lwt.t
 
-(* the entry of a file given as it was backed up *)
-val find_entry : string -> Relfiles.t -> entry option Lwt.t
+(* [lookup db] looks up the entries of files given as they were backed up. A
+   listing holds a whole directory: it is read once and kept, so make one lookup
+   for many files, of a repository that does not change meanwhile *)
+val lookup : Relfiles.t -> string -> entry option Lwt.t
 
 (* the changes of the repository that bring the listings up to date,
    for Relfiles.add_all *)
