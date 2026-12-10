@@ -933,6 +933,69 @@ let test_on_demand _ () =
   ignore (Sys.command (Filename.quote_command "rm" ["-rf"; dir]));
   Lwt.return ()
 
+(* Reader: any byte range of a backed up file, or an error *)
+let test_reader _ () =
+  let dir = Filename.temp_dir "lxr_test_reader" "" in
+  let path name = Filename.concat dir name in
+  let random n = String.init n (fun _ -> Char.chr (Random.int 256)) in
+  (* more than one assembly of 16 chunks, NUL bytes, and nothing *)
+  let files = [ "small", random 100; "zeros", String.make 70000 '\000'; "empty", "";
+                "big", random (6 * 1024 * 1024 + 123) ] in
+  Sys.mkdir (path "src") 0o700;
+  List.iter (fun (n, data) ->
+      Out_channel.with_open_bin (path ("src/" ^ n)) (fun oc -> output_string oc data)) files;
+  let backup = Filename.concat (Filename.dirname Sys.executable_name) "../bin/lxr_backup.exe" in
+  let backup = if Filename.is_relative backup then Filename.concat (Sys.getcwd ()) backup else backup in
+  let cmd = Printf.sprintf "cd %s && %s -x chunks -d db -n 16 -i 4242 -D src > backup.log 2>&1"
+      (Filename.quote dir) (Filename.quote backup) in
+  Alcotest.(check int) "backup" 0 (Sys.command cmd);
+  let c = { (config ~path_db:(path "db") ()) with path_chunks = path "chunks" } in
+  let%lwt db = Relfiles.new_map c in
+  let%lwt keys = Relkeys.new_map c in
+  let%lwt view = match%lwt Relfiles.at_snapshot db "latest" with
+    | Ok v -> Lwt.return v
+    | Error msg -> Alcotest.fail msg in
+  let reader = Reader.create ~cached:1 c keys in
+  let entry n = match%lwt Reldirs.find_entry ("src/" ^ n) view with
+    | Some e -> Lwt.return e
+    | None -> Alcotest.fail (n ^ " is not listed") in
+  let opened r n =
+    let%lwt e = entry n in
+    match%lwt Reader.open_file r view e with
+    | Ok f -> Lwt.return f
+    | Error msg -> Alcotest.fail msg in
+  let expect f data off len =
+    let n = max 0 (min len (String.length data - off)) in
+    let want = if n = 0 then "" else String.sub data off n in
+    match Reader.read reader f ~off ~len with
+    | Ok got -> if got <> want then Alcotest.failf "wrong data at %d, %d bytes" off len
+    | Error msg -> Alcotest.fail msg in
+  let%lwt () = Lwt_list.iter_s (fun (n, data) ->
+      let%lwt f = opened reader n in
+      let size = String.length data in
+      expect f data 0 (size + 10);
+      expect f data size 10;
+      expect f data (size + 100000) 10;
+      List.iter (fun off -> if off >= 0 then expect f data off 3)
+        [ 32767; 32768; 32769; 65535; size - 1 ];
+      for _ = 1 to 100 do expect f data (Random.int (size + 1)) (Random.int 200000) done;
+      Lwt.return ()) files in
+  let%lwt big = entry "big" in
+  let%lwt wrong = Reader.open_file reader view { big with fchecksum = "other" } in
+  Alcotest.(check bool) "meta data that does not agree" true (Result.is_error wrong);
+  (* without the chunks there is no data, and with them again there is *)
+  Sys.rename (path "chunks") (path "away");
+  let fresh = Reader.create ~cached:1 c keys in
+  let%lwt f = opened fresh "big" in
+  Alcotest.(check bool) "no chunks" true (Result.is_error (Reader.read fresh f ~off:0 ~len:10));
+  Sys.rename (path "away") (path "chunks");
+  Alcotest.(check (result string string)) "chunks are back"
+    (Ok (String.sub (List.assoc "big" files) 0 10)) (Reader.read fresh f ~off:0 ~len:10);
+  let%lwt () = Relkeys.close_map keys in
+  let%lwt () = Relfiles.close_map db in
+  ignore (Sys.command (Filename.quote_command "rm" ["-rf"; dir]));
+  Lwt.return ()
+
 let test_lwt =
   let open Alcotest_lwt in
   "LXR Relfiles",
@@ -941,6 +1004,7 @@ let test_lwt =
     test_case "name that is not UTF-8" `Quick test_relfiles_bytes;
     test_case "snapshots" `Quick test_snapshots;
     test_case "chunks on demand" `Quick test_on_demand;
+    test_case "read byte ranges" `Quick test_reader;
     test_case "chunk record add and find" `Quick test_relchunks_roundtrip;
     test_case "audit results add and find" `Quick test_relmetrics_roundtrip;
     test_case "transfer measurements add and find" `Quick test_transfers_roundtrip;
