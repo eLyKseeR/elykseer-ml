@@ -65,13 +65,6 @@ jobs:
           dune exec test/test.exe -- test PBT 2 -v  # Show benchmark timing
           dune test  # Run all tests
 
-      # skipped unless the runner gives the job container FUSE: /dev/fuse, SYS_ADMIN,
-      # and user_allow_other in /etc/fuse.conf (see .github/workflows/it.yaml)
-      - name: Mount tests (lxr_mount)
-        run: |
-          eval "$(opam env)"
-          bash test/test_mount.sh _build/default/bin
-
       - name: Test coverage (bisect_ppx)
         run: |
           eval "$(opam env)"
@@ -149,3 +142,25 @@ jobs:
       - name: Verify roundtrip checksums
         working-directory: it/temp
         run: md5sum -c ../md5sums
+
+  # a job of its own: it needs FUSE, and root to allow the user "coq" to mount
+  mount-tests:
+    runs-on: docker
+    container:
+      # keep the tag in sync with ARG BASE_VERSION in docker/Dockerfile
+      image: ghcr.io/elykseer/elykseer-ml-base:8
+      options: --user root --device /dev/fuse --cap-add SYS_ADMIN --security-opt apparmor:unconfined
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: https://code.sbclab.net/actions/forgejo_checkout@v4
+
+      - name: Build, and mount tests (lxr_mount) as "coq"
+        run: |
+          echo user_allow_other >> /etc/fuse.conf
+          chown -R coq:coq .
+          HOME=/home/coq LXR_REQUIRE_FUSE=1 runuser -u coq -- bash -ec '
+            eval "$(opam env)"
+            dune build
+            bash test/test_mount.sh _build/default/bin
+          '

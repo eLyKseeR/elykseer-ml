@@ -12,10 +12,16 @@ set -u
 BIN="$(cd "${1:-_build/default/bin}" && pwd)"
 HERE="$(cd "$(dirname "$0")" && pwd)"
 
-if [ ! -e /dev/fuse ] || [ ! -x "${BIN}/lxr_mount.exe" ]; then
-  echo "skip: lxr_mount tests need Linux with /dev/fuse"
+skip() {
+  echo "skip: lxr_mount tests need $1"
   [ "${LXR_REQUIRE_FUSE:-0}" = 1 ] && exit 1
   exit 0
+}
+if [ ! -e /dev/fuse ] || [ ! -x "${BIN}/lxr_mount.exe" ]; then
+  skip "Linux with /dev/fuse"
+fi
+if [ "$(id -u)" -ne 0 ] && ! grep -qsx 'user_allow_other' /etc/fuse.conf; then
+  skip "user_allow_other in /etc/fuse.conf, or to run as root"
 fi
 
 WORK="$(mktemp -d)"
