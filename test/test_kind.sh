@@ -38,10 +38,19 @@ diagnose() {
   docker info --format 'version {{.ServerVersion}}, cgroup v{{.CgroupVersion}} ({{.CgroupDriver}}), {{.NCPU}} cpus, {{.MemTotal}} bytes of memory, {{.ContainersRunning}} containers running'
   echo "--- node"
   docker exec "${NODE}" sh -c '
-    uname -r; uptime; df -h /var | tail -n 1; grep -E "MemAvailable|SwapFree" /proc/meminfo
+    uname -r; df -h /var | tail -n 1; grep -E "MemAvailable|SwapFree" /proc/meminfo
     grep . /proc/sys/fs/inotify/max_user_*
-    echo "--- containers"; crictl ps -a
-    echo "--- kubelet"; systemctl is-active kubelet; journalctl -u kubelet --no-pager | grep -E "^.{16}.*kubelet.*(E[0-9]{4}|[Ff]ailed)" | tail -n 25
+    echo "filesystem of /var/lib/containerd: $(stat -f -c %T /var/lib/containerd)"
+    echo "cgroup: $(stat -f -c %T /sys/fs/cgroup), type $(cat /sys/fs/cgroup/cgroup.type 2>/dev/null || echo root)"
+    echo "controllers: $(cat /sys/fs/cgroup/cgroup.controllers), enabled below: $(cat /sys/fs/cgroup/cgroup.subtree_control)"
+    echo "--- static pods"; ls /etc/kubernetes/manifests
+    echo "--- sandboxes and containers"; crictl pods; crictl ps -a
+    # the first of each kind of error: the later ones follow from them
+    first() { awk "{ k = \$0; sub(/^.*[]]: /, \"\", k); sub(/^[EW][0-9]+ [0-9:.]+ +[0-9]+ /, \"\", k); sub(/time=\"[^\"]*\" /, \"\", k); k = substr(k, 1, 60) } !seen[k]++" | head -n "$1" | cut -c 17-700; }
+    echo "--- containerd, first errors"
+    journalctl -u containerd --no-pager | grep -E "level=(error|fatal)" | first 12
+    echo "--- kubelet, first errors"
+    journalctl -u kubelet --no-pager | grep -E ": E[0-9]{4} |level=error" | grep -vE "not registered yet|current node from lister|connection refused" | first 20
     for c in kube-apiserver etcd; do
       echo "--- $c"; tail -n 15 /var/log/containers/$c-*.log 2>/dev/null
     done' || true
@@ -76,7 +85,8 @@ tar xzf "${WORK}/data.tgz" -C "${WORK}" sums sinks.json
 echo "cluster"
 kind delete cluster --name "${CLUSTER}" > /dev/null 2>&1 || true
 # --retain: a node that failed stays until its logs are read (cleanup removes it)
-if ! kind create cluster --name "${CLUSTER}" --wait 5m --retain; then
+# without the thousands of request lines of kubeadm
+if ! (set -o pipefail; kind create cluster --name "${CLUSTER}" --wait 5m --retain 2>&1 | { grep -v round_trippers.go || true; }); then
   diagnose
   exit 1
 fi
