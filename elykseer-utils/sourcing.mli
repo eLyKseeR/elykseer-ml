@@ -1,7 +1,7 @@
 open Elykseer__Lxr
 
 (* the shell around the sourcing of theories/Distribution.v, shared by
-   lxr_distribute and lxr_restore: the sinks with their settings and measurements,
+   lxr_distribute, lxr_restore and lxr_mount: the sinks with their settings and measurements,
    the record of the distribution, and fetching the chunks of an assembly *)
 
 type t = {
@@ -66,3 +66,11 @@ type fetched = {
    directory, each from the best source, verified against [expected]; a chunk without
    a hash against the tags on the sink, with the key [tagkey] ("": not checked) *)
 val fetch : t -> expected:(string -> string) -> tagkey:(string -> string) -> (string * string list) list -> fetched
+
+(* lets the assembly cache of this process fetch the missing chunks of an assembly
+   when it reads it (Assembly.recall). Returns the function that announces an
+   assembly and its key: this has to happen before it is read, because recall cannot
+   wait for the database. With [retry] the sinks are used again every time the
+   assembly is read, otherwise only the first time *)
+val on_demand : verbose:bool -> retry:bool -> t ->
+  (Relchunks.aid -> Assembly.keyinformation -> unit Lwt.t)

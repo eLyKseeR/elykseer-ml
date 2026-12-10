@@ -894,6 +894,45 @@ let test_snapshots _ () =
   ignore (Sys.command (Filename.quote_command "rm" ["-rf"; path_db]));
   Lwt.return ()
 
+(* the chunk directory is filled when an assembly is read; with retry again later,
+   which a long running reader needs after a sink was not available *)
+let test_on_demand _ () =
+  let dir = Filename.temp_dir "lxr_test_demand" "" in
+  let sub name = let d = Filename.concat dir name in Sys.mkdir d 0o700; d in
+  let sink = sub "sink" and path_db = sub "db" in
+  let sinks = Filename.concat dir "sinks.json" in
+  Out_channel.with_open_text sinks (fun oc ->
+      Printf.fprintf oc {|{ "sinks": [ { "type": "FS", "name": "s", "credentials": { "user": "*" }, "access": { "basepath": "%s" } } ] }|} sink);
+  let aid = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef" in
+  let nchunks = Nchunks.from_int 16 in
+  let ki : Assembly.keyinformation = { ivec = ""; pkey = ""; localnchunks = Conversion.i2p 16 } in
+  let attempt ~retry =
+    let chunks = sub (if retry then "retry" else "once") in
+    let c = { (config ~path_db ()) with path_chunks = chunks } in
+    let keys = Distribution.enumerate_chunk_keys c aid nchunks in
+    let present () = List.length (List.filter (fun k -> Sys.file_exists (Filename.concat chunks k)) keys) in
+    let%lwt src = match%lwt Sourcing.load ~insecure:false c ~configpath:sinks ~metrics:"" Distribution.GET with
+      | Ok src -> Lwt.return src
+      | Error msg -> Alcotest.fail msg in
+    let%lwt () = Sourcing.on_demand ~verbose:false ~retry src aid ki in
+    ignore (Sys.command (Filename.quote_command "rm" ["-rf"; sink]));
+    Sys.mkdir sink 0o700;
+    !Elykseer_base.Source_hook.hook aid;
+    Alcotest.(check int) "the sink is empty" 0 (present ());
+    List.iter (fun k ->
+        let file = Filename.concat sink k in
+        ignore (Sys.command (Filename.quote_command "mkdir" ["-p"; Filename.dirname file]));
+        Out_channel.with_open_bin file (fun oc -> output_string oc (String.make 262144 'x'))) keys;
+    !Elykseer_base.Source_hook.hook aid;
+    Alcotest.(check int) (if retry then "fetched on the next read" else "only tried once")
+      (if retry then 16 else 0) (present ());
+    Lwt.return () in
+  let%lwt () = attempt ~retry:true in
+  let%lwt () = attempt ~retry:false in
+  Elykseer_base.Source_hook.hook := ignore;
+  ignore (Sys.command (Filename.quote_command "rm" ["-rf"; dir]));
+  Lwt.return ()
+
 let test_lwt =
   let open Alcotest_lwt in
   "LXR Relfiles",
@@ -901,6 +940,7 @@ let test_lwt =
     test_case "add and find" `Quick test_relfiles_roundtrip;
     test_case "name that is not UTF-8" `Quick test_relfiles_bytes;
     test_case "snapshots" `Quick test_snapshots;
+    test_case "chunks on demand" `Quick test_on_demand;
     test_case "chunk record add and find" `Quick test_relchunks_roundtrip;
     test_case "audit results add and find" `Quick test_relmetrics_roundtrip;
     test_case "transfer measurements add and find" `Quick test_transfers_roundtrip;

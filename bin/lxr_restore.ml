@@ -116,47 +116,14 @@ let ensure_keys_available (ac0 : AssemblyCache.assemblycache) relk rels =
                     in
   Lwt.return { ac0 with ackstore = kstore' }
 
-(* brings the chunks of one assembly into the chunk directory, given its number of
-   chunks and its record. A problem is only reported here: the restore decides for
-   each file whether its data is there *)
-let fetch_assembly (src : Sourcing.t) aid (nchunks, record) =
-  let keys = Distribution.enumerate_chunk_keys src.conf aid nchunks in
-  let short = Assembly.short_aid aid in
-  let fetch chunks held =
-    let r = Sourcing.fetch src ~expected:(Sourcing.expected chunks) ~tagkey:(Distribution.chunk_tag_key aid) held in
-    if r.missing <> [] then
-      Printf.eprintf "assembly %s: %d chunks could not be fetched\n%!" short (List.length r.missing)
-    else if !arg_verbose && r.results <> [] then
-      Printf.eprintf "assembly %s: chunks fetched from the sinks\n%!" short in
-  let local k =
-    Distribution.is_chunk_file (Filesystem.Path.from_string (Filename.concat src.conf.path_chunks k)) in
-  match record with
-  | Error msg -> Printf.eprintf "%s\n%!" msg
-  | Ok (Some chunks) -> fetch chunks (List.map (fun k -> (k, Relchunks.sinks_of k chunks)) keys)
-  (* nothing is recorded: the sinks are only asked if chunks are missing *)
-  | Ok None when List.for_all local keys -> ()
-  | Ok None ->
-    (* a restore does not write the database: local chunks that may be damaged
-       must not become the recorded ones *)
-    match Sourcing.ask src aid keys with
-    | Error msg -> Printf.eprintf "%s\n%!" msg
-    | Ok found -> fetch [] found.held
-
-(* lets the assembly cache fetch the chunks of an assembly when it needs them
-   (Assembly.recall). The database is read before: recall cannot wait for it *)
+(* lets the assembly cache fetch the chunks of an assembly when it needs them.
+   Each assembly once: the cache may ask again for one it could not read *)
 let source_on_demand (src : Sourcing.t) relk aids =
-  let%lwt known = Lwt_list.filter_map_s (fun aid ->
+  let expect = Sourcing.on_demand ~verbose:!arg_verbose ~retry:false src in
+  Lwt_list.iter_s (fun aid ->
       match%lwt Relkeys.find aid relk with
-      | None -> Lwt.return None      (* the restore reports the missing key *)
-      | Some (ki : Assembly.keyinformation) ->
-        let nchunks = Nchunks.from_int (Conversion.p2i ki.localnchunks) in
-        let%lwt record = Sourcing.find_record src.conf aid in
-        Lwt.return (Some (aid, (nchunks, record)))) aids in
-  let waiting = Hashtbl.of_seq (List.to_seq known) in
-  (* each assembly once: the cache may ask again for one it could not read *)
-  Elykseer_base.Source_hook.hook := (fun aid ->
-      Option.iter (fun a -> Hashtbl.remove waiting aid; fetch_assembly src aid a) (Hashtbl.find_opt waiting aid));
-  Lwt.return ()
+      | None -> Lwt.return ()      (* the restore reports the missing key *)
+      | Some ki -> expect aid ki) aids
 
 (* the meta data of a file. An empty file has no blocks and therefore no
    relation, or still the one of its former content: the directory listing knows *)
