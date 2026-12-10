@@ -22,7 +22,7 @@ K() { kubectl --context "kind-${CLUSTER}" "$@"; }
 
 cleanup() {
   local rc=$?
-  if [ "${rc}" -ne 0 ] || [ "${NFAIL}" -gt 0 ]; then
+  if { [ "${rc}" -ne 0 ] || [ "${NFAIL}" -gt 0 ]; } && K get pod "${POD}" > /dev/null 2>&1; then
     echo "--- pod"; K describe pod "${POD}" 2>/dev/null | tail -n 30 || true
     echo "--- sidecar log"; K logs "${POD}" -c lxr-mount --tail=30 2>/dev/null || true
   fi
@@ -30,6 +30,22 @@ cleanup() {
   rm -rf "${WORK}"
 }
 trap cleanup EXIT
+
+# why the cluster did not come up. The host may run other things: nothing of
+# them is printed
+diagnose() {
+  echo "--- docker daemon"
+  docker info --format 'version {{.ServerVersion}}, cgroup v{{.CgroupVersion}} ({{.CgroupDriver}}), {{.NCPU}} cpus, {{.MemTotal}} bytes of memory, {{.ContainersRunning}} containers running'
+  echo "--- node"
+  docker exec "${NODE}" sh -c '
+    uname -r; uptime; df -h /var | tail -n 1; grep -E "MemAvailable|SwapFree" /proc/meminfo
+    grep . /proc/sys/fs/inotify/max_user_*
+    echo "--- containers"; crictl ps -a
+    echo "--- kubelet"; systemctl is-active kubelet; journalctl -u kubelet --no-pager | grep -E "^.{16}.*kubelet.*(E[0-9]{4}|[Ff]ailed)" | tail -n 25
+    for c in kube-apiserver etcd; do
+      echo "--- $c"; tail -n 15 /var/log/containers/$c-*.log 2>/dev/null
+    done' || true
+}
 
 check() {
   local desc=$1; shift
@@ -59,7 +75,11 @@ tar xzf "${WORK}/data.tgz" -C "${WORK}" sums sinks.json
 
 echo "cluster"
 kind delete cluster --name "${CLUSTER}" > /dev/null 2>&1 || true
-kind create cluster --name "${CLUSTER}" --wait 5m
+# --retain: a node that failed stays until its logs are read (cleanup removes it)
+if ! kind create cluster --name "${CLUSTER}" --wait 5m --retain; then
+  diagnose
+  exit 1
+fi
 if [ "${LXR_KIND_VIA_NODE_IP:-0}" = 1 ]; then
   # this job is a container: join the network of the cluster and use the address of its node
   docker network connect kind "$(hostname)" 2> /dev/null || true
