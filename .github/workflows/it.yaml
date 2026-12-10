@@ -124,3 +124,24 @@ jobs:
           $B/lxr_restore.exe --verify -v -x ./elykseer.chunks -d ./elykseer.db -n "$NCHUNKS" -i "$MYID"
           $B/lxr_restore.exe -x ./elykseer.chunks -d ./elykseer.db -n "$NCHUNKS" -o ./temp/ -i "$MYID" $FILES
           cd temp && md5sum -c ../md5sums
+
+  # the sidecar of deploy/sidecar/ in a kind cluster; the runner has docker, kind and kubectl
+  sidecar:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # the base image may be private
+      - name: Log into registry ghcr.io
+        uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4.6.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Sidecar in a kind cluster
+        run: bash test/test_kind.sh

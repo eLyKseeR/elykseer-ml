@@ -88,6 +88,10 @@ has to be installed.
 bash test/linux.sh 'dune build && bash test/test_mount.sh'
 ```
 
+### Sidecar in Kubernetes
+
+[deploy/sidecar](deploy/sidecar/README.md) shows a pod whose application reads a backup through a sidecar that mounts it. `bash test/test_kind.sh` runs it in a [kind](https://kind.sigs.k8s.io) cluster; the Forgejo job uses the image of [docker/Dockerfile.kind](docker/Dockerfile.kind) (kind, kubectl, docker client).
+
 ## Code generation
 
 0. create _Coq_'s Makefile

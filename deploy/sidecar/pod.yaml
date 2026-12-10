@@ -1,0 +1,68 @@
+# A pod whose application reads a backup through a sidecar that mounts it.
+# See README.md next to this file. Needs Kubernetes 1.29 or later.
+apiVersion: v1
+kind: Pod
+metadata:
+  name: lxr-sidecar-example
+spec:
+  initContainers:
+    # a "native" sidecar: it starts before the application and stops after it
+    - name: lxr-mount
+      image: ghcr.io/elykseer/elykseer-ml-mount:main
+      restartPolicy: Always
+      securityContext:
+        # needed to mount and to pass the mount on to the application
+        privileged: true
+      env:
+        - name: LXR_ID          # the identifier of the backup (-i)
+          value: "change-me"
+        - name: LXR_SNAPSHOT
+          value: latest
+      command: ["/bin/sh", "-ec"]
+      args:
+        - |
+          # A killed lxr_mount leaves a dead mount behind, which keeps the pod from
+          # being deleted: remove it before mounting, and again however lxr_mount ends
+          unmount() { umount -l /lxr/data 2>/dev/null || true; }
+          unmount
+          mkdir -p /lxr/data
+          lxr_mount -x /cache -d /repo/db -i "$LXR_ID" --snapshot "$LXR_SNAPSHOT" \
+            --sources /sinks/sinks.json /lxr/data &
+          pid=$!
+          trap 'kill -TERM $pid 2>/dev/null || true' TERM INT
+          # wait returns early when the signal arrives: wait until it has ended
+          until wait $pid; status=$?; ! kill -0 $pid 2>/dev/null; do :; done
+          unmount
+          exit $status
+      startupProbe:             # the application starts once the mount is there
+        exec:
+          command: ["mountpoint", "-q", "/lxr/data"]
+        periodSeconds: 1
+        failureThreshold: 120
+      volumeMounts:
+        - { name: repo, mountPath: /repo, readOnly: true }
+        - { name: sinks, mountPath: /sinks, readOnly: true }
+        - { name: cache, mountPath: /cache }
+        - { name: lxr, mountPath: /lxr, mountPropagation: Bidirectional }
+
+  containers:
+    - name: app                 # replace with your application
+      image: debian:trixie-slim
+      command: ["sleep", "infinity"]
+      volumeMounts:
+        # the files are below /lxr/data
+        - { name: lxr, mountPath: /lxr, mountPropagation: HostToContainer, readOnly: true }
+
+  volumes:
+    - name: repo                # meta data database in "db"; holds the keys
+      persistentVolumeClaim:
+        claimName: lxr-repo
+        readOnly: true
+    - name: sinks               # kubectl create secret generic lxr-sinks --from-file=sinks.json
+      secret:
+        secretName: lxr-sinks
+        defaultMode: 0400       # lxr refuses inline secrets that others can read
+    - name: cache               # fetched chunks (encrypted); they are not cleaned up
+      emptyDir: {}
+    - name: lxr
+      emptyDir: {}
