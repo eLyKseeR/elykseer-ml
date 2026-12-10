@@ -100,13 +100,30 @@ jobs:
           cache-from: type=gha,scope=main-${{ matrix.arch }}
           cache-to: type=gha,mode=max,scope=main-${{ matrix.arch }}
 
+      # the runtime image of lxr_mount (sidecar), <repo>-mount
+      - name: Build and push the mount image by digest
+        id: mount
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: docker/Dockerfile.mount
+          build-args: |
+            BASE_IMAGE=${{ needs.base.outputs.image }}
+          platforms: ${{ matrix.platform }}
+          labels: ${{ steps.meta.outputs.labels }}
+          outputs: type=image,name=${{ env.IMAGE }}-mount,push-by-digest=true,name-canonical=true,push=${{ github.event_name != 'pull_request' }}
+          cache-from: type=gha,scope=mount-${{ matrix.arch }}
+          cache-to: type=gha,mode=max,scope=mount-${{ matrix.arch }}
+
       - name: Export digest
         if: github.event_name != 'pull_request'
         env:
           DIGEST: ${{ steps.build.outputs.digest }}
+          MOUNT_DIGEST: ${{ steps.mount.outputs.digest }}
         run: |
-          mkdir -p "${RUNNER_TEMP}/digests"
+          mkdir -p "${RUNNER_TEMP}/digests" "${RUNNER_TEMP}/mount-digests"
           touch "${RUNNER_TEMP}/digests/${DIGEST#sha256:}"
+          touch "${RUNNER_TEMP}/mount-digests/${MOUNT_DIGEST#sha256:}"
 
       - name: Upload digest
         if: github.event_name != 'pull_request'
@@ -114,6 +131,15 @@ jobs:
         with:
           name: digest-${{ matrix.arch }}
           path: ${{ runner.temp }}/digests/*
+          if-no-files-found: error
+          retention-days: 1
+
+      - name: Upload digest of the mount image
+        if: github.event_name != 'pull_request'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: mount-digest-${{ matrix.arch }}
+          path: ${{ runner.temp }}/mount-digests/*
           if-no-files-found: error
           retention-days: 1
 
@@ -182,4 +208,33 @@ jobs:
         # against the sigstore community Fulcio instance.
         run: |
           DIGEST=$(docker buildx imagetools inspect "${IMAGE}:${VERSION}" --format '{{json .Manifest}}' | jq -r .digest)
+          echo "${TAGS}" | xargs -I {} cosign sign --yes {}@${DIGEST}
+
+      # the same for the mount image; the metadata step must stay here, it sets
+      # DOCKER_METADATA_OUTPUT_JSON anew
+      - name: Download digests of the mount image
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: ${{ runner.temp }}/mount-digests
+          pattern: mount-digest-*
+          merge-multiple: true
+
+      - name: Extract Docker metadata of the mount image
+        id: meta-mount
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
+        with:
+          images: ${{ env.IMAGE }}-mount
+
+      - name: Create multi-arch manifest of the mount image
+        working-directory: ${{ runner.temp }}/mount-digests
+        run: |
+          docker buildx imagetools create $(jq -cr '.tags | map("-t " + .) | join(" ")' <<< "${DOCKER_METADATA_OUTPUT_JSON}") \
+            $(printf "${IMAGE}-mount@sha256:%s " *)
+
+      - name: Sign the published mount image
+        env:
+          TAGS: ${{ steps.meta-mount.outputs.tags }}
+          VERSION: ${{ steps.meta-mount.outputs.version }}
+        run: |
+          DIGEST=$(docker buildx imagetools inspect "${IMAGE}-mount:${VERSION}" --format '{{json .Manifest}}' | jq -r .digest)
           echo "${TAGS}" | xargs -I {} cosign sign --yes {}@${DIGEST}

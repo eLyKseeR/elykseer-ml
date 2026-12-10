@@ -427,6 +427,8 @@ lxr_mount -x chunkpath -d dbpath [-i myid] [--snapshot latest|<name>] [--subpath
 
 Mounts a snapshot of the database with libfuse3 and runs in the foreground until it gets `SIGTERM` or `SIGINT`, or `fusermount3 -u <mountpoint>`. File data is read and verified block by block; a missing chunk or key gives an I/O error, never wrong data. With `--sources`, missing chunks are fetched from the sinks into the chunk directory. The database is not written.
 
+The image `ghcr.io/elykseer/elykseer-ml-mount` ([docker/Dockerfile.mount](docker/Dockerfile.mount)) holds only `lxr_mount` and its libraries; in a container it needs `--device /dev/fuse --cap-add SYS_ADMIN`.
+
 The kernel checks the recorded owner, group and permissions, and other users may access the mount (`allow_other`): as an unprivileged user this needs `user_allow_other` in `/etc/fuse.conf`. One thread serves all requests, and the chunk directory is not cleaned up.
 
 <details>

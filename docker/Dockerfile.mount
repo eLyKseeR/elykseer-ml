@@ -1,0 +1,34 @@
+# syntax=docker/dockerfile:1
+# Runtime image of lxr_mount, for the sidecar: the binary and the libraries it needs.
+# Run from the repository root:
+#   docker build -f docker/Dockerfile.mount -t elykseer-ml-mount .
+
+# the toolchain; keep the tag in sync with ARG BASE_VERSION in docker/Dockerfile
+ARG BASE_IMAGE=ghcr.io/elykseer/elykseer-ml-base:8
+
+FROM ${BASE_IMAGE} AS build
+
+# only the sources of the binary, see Dockerfile.mount.dockerignore
+COPY --chown=1000 . /home/coq/src
+WORKDIR /home/coq/src
+RUN eval "$(opam env)" && dune build --profile release bin/lxr_mount.exe
+
+###############################################################################
+
+# pinned by version and digest, the slim variant of the one in Dockerfile.base
+FROM debian:trixie-20261104-slim@sha256:a72b4433de1cf7d6bae0c4cee74d0547f58601a643b3375f070c51600d63b6b2
+
+LABEL org.opencontainers.image.source=https://github.com/eLyKseeR/elykseer-ml
+LABEL org.opencontainers.image.description="lxr_mount: mounts an eLyKseeR backup as a read-only file system"
+LABEL org.opencontainers.image.licenses=GPL-3.0-or-later
+
+# libfuse3 comes with fuse3; the certificates are for sinks reached with https
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends \
+      fuse3 libcurl3t64-gnutls libssl3t64 libgmp10 libffi8 libstdc++6 ca-certificates \
+ && rm -rf /var/lib/apt/lists/*
+
+COPY --from=build /home/coq/src/_build/default/bin/lxr_mount.exe /usr/local/bin/lxr_mount
+
+# runs as root: it mounts for other containers
+ENTRYPOINT ["/usr/local/bin/lxr_mount"]
