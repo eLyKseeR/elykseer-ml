@@ -602,6 +602,77 @@ mkdir -p loop.src && head -c 1000 /dev/urandom > loop.src/f && ln -s . loop.src/
 expect 0 "recursive backup with a symlink loop" "${BIN}/lxr_backup.exe" -x chunks.loop -d db.loop -n 16 -i "${MYID}" -D loop.src -R
 check "symlink loop is not entered" test "$(grep -c 'recurse into' out.log)" -eq 1
 
+echo "directory listings and snapshots"
+lbackup() { "${BIN}/lxr_backup.exe" -x chunks.l -d db.l -n 16 -i "${MYID}" "$@"; }
+lrestore() { "${BIN}/lxr_restore.exe" -x chunks.l -d db.l -i "${MYID}" "$@"; }
+mkdir -p src/sub/deep src/emptydir && echo hello > src/f && : > src/empty && echo g > src/sub/g && echo d > src/sub/deep/d && ln -s f src/link
+chmod 644 src/f
+expect 0 "backup of a tree" lbackup -D src -R
+mkdir -p ol
+expect 0 "restore of an empty file" lrestore -o ol src/empty
+check "it is empty" test -f ol/src/empty -a ! -s ol/src/empty
+expect 0 "verify of an empty file" lrestore --verify src/empty
+if command -v git > /dev/null; then
+  G="git --git-dir=db.l/.git"
+  snapshots() { $G for-each-ref --format='%(refname:short)' "refs/heads/snapshot/${MYID}" | sort; }
+  # listing <revision> <directory>: the stored value; has <revision> <directory> <name>
+  listing() { $G grep -h "\"path\":\"$2\"" "$1" -- "${MYID}/dirs"; }
+  has() { listing "$1" "$2" | grep -q "\"name\":\"$3\""; }
+  lacks() { ! has "$@"; }
+  FIRST=$(snapshots | head -n1)
+  check "one snapshot" test "$(snapshots | wc -l | tr -d ' ')" -eq 1
+  check "the top directory lists the tree" has main "" src
+  for n in f empty emptydir link sub; do check "listed: ${n}" has main src "${n}"; done
+  check "empty directory has a listing" test -n "$(listing main src/emptydir)"
+  check "symlink with its target" grep -q '"name":"link","kind":"symlink".*"target":"f"' <(listing main src)
+  check "mode of f" grep -qE '"name":"f","kind":"file","mode":"420"' <(listing main src)
+
+  mkdir -p raw && ln -s $'x\xffy' raw/link && : > raw/e
+  expect 0 "symlink target that is not UTF-8" lbackup -D raw -R
+  rm -rf or.raw && mkdir or.raw
+  expect 0 "its directory listing can still be read" lrestore -o or.raw raw/e
+
+  NCOMMITS=$($G rev-list --count main)
+  expect 0 "unchanged tree" lbackup -D src -R
+  check "writes no commit" test "$($G rev-list --count main)" -eq "${NCOMMITS}"
+  check "but names a snapshot" test "$(snapshots | wc -l | tr -d ' ')" -eq 3
+
+  chmod 600 src/f
+  expect 0 "backup after chmod only" lbackup -D src -R
+  check "new mode is recorded" grep -qE '"name":"f","kind":"file","mode":"384"' <(listing main src)
+
+  rm -rf src/sub src/empty
+  expect 0 "backup after deletions" lbackup -D src -R
+  check "deleted file is gone" lacks main src empty
+  check "deleted directory is gone" lacks main src sub
+  check "with the listings below it" test -z "$(listing main src/sub)$(listing main src/sub/deep)"
+  check "the first snapshot still has it" has "${FIRST}" src/sub/deep d
+
+  mkdir -p src/sub && echo g > src/sub/g
+  expect 0 "backup of a new subdirectory" lbackup -D src -R
+  expect 0 "backup of one directory only" lbackup -D src
+  check "keeps the subdirectory" has main src sub
+  check "and its listing" has main src/sub g
+  rm src/f
+  expect 0 "backup of a single file" lbackup src/sub/g
+  check "does not remove others" has main src f
+
+  : > src/sub/g
+  expect 0 "backup of a truncated file" lbackup src/sub/g
+  rm -rf ol && mkdir ol
+  expect 0 "restore of a truncated file" lrestore -o ol src/sub/g
+  check "it is empty, not the former content" test -f ol/src/sub/g -a ! -s ol/src/sub/g
+
+  if [ "$(id -u)" -ne 0 ]; then
+    echo changed > src/sub/g && chmod 000 src/sub/g
+    expect 1 "backup of an unreadable file fails" lbackup -D src -R
+    check "it keeps its previous entry" grep -q '"name":"g","kind":"file".*"size":"0"' <(listing main src/sub)
+    chmod 644 src/sub/g
+  fi
+else
+  echo "  skip  listing contents (no git)"
+fi
+
 if [ "${NFAIL}" -gt 0 ]; then
   echo "${NFAIL} command line test(s) failed"
   exit 1

@@ -158,13 +158,25 @@ let source_on_demand (src : Sourcing.t) relk aids =
       Option.iter (fun a -> Hashtbl.remove waiting aid; fetch_assembly src aid a) (Hashtbl.find_opt waiting aid));
   Lwt.return ()
 
+(* the meta data of a file. An empty file has no blocks and therefore no
+   relation, or still the one of its former content: the directory listing knows *)
+let find_relation relf fn =
+  let fhash = Elykseer_crypto.Sha3_256.string (fn ^ !arg_myid) in
+  match%lwt Reldirs.find_entry fn relf with
+  | Some e when e.kind = Reldirs.File && e.size = 0 && e.fhash = fhash ->
+    let rfi : Filesupport.fileinformation =
+      { fname = fn; fhash; fsize = Conversion.i2n 0; fowner = string_of_int e.uid
+      ; fpermissions = Conversion.i2n 0; fmodified = ""; fchecksum = e.fchecksum } in
+    Lwt.return (Some { Relfiles.rfi; rfbs = [] })
+  | _ -> Relfiles.find fhash relf
+
 (* returns the number of files that failed to restore *)
 let restore_files (proc0 : Processor.processor) src relf relk basep fns =
     match fns with
     | [] -> Lwt.return 0
     | _  -> (* the meta data of each file is read only once *)
             let%lwt rels = Lwt_list.map_s (fun fn ->
-                             let%lwt ofbs = Relfiles.find (Elykseer_crypto.Sha3_256.string (fn ^ !arg_myid)) relf in
+                             let%lwt ofbs = find_relation relf fn in
                              Lwt.return (fn, ofbs)) fns in
             let%lwt () = match src with
               | None -> Lwt.return ()

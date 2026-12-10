@@ -834,11 +834,27 @@ let test_transfers_roundtrip _ () =
   Alcotest.(check bool) "per machine" true (other = Ok Relmetrics.no_transfer);
   Relmetrics.close_map db
 
+(* a file name need not be UTF-8 *)
+let test_relfiles_bytes _ () =
+  let path_db = Filename.temp_dir "lxr_test_bytes" "" in
+  let fi : Filesupport.fileinformation =
+    { fname = "a\xffb"; fhash = "abcdef0123456789"; fsize = Conversion.i2n 1
+    ; fowner = "0"; fpermissions = Conversion.i2n 600; fmodified = ""; fchecksum = "c" } in
+  let%lwt db = Relfiles.new_map (config ~path_db ()) in
+  let%lwt _ = Relfiles.add fi.fhash { rfi = fi; rfbs = [] } db in
+  let%lwt found = Relfiles.find fi.fhash db in
+  let%lwt () = Relfiles.close_map db in
+  ignore (Sys.command (Filename.quote_command "rm" ["-rf"; path_db]));
+  Alcotest.(check (option string)) "name" (Some fi.fname)
+    (Option.map (fun (r : Relfiles.relation) -> r.rfi.fname) found);
+  Lwt.return ()
+
 let test_lwt =
   let open Alcotest_lwt in
   "LXR Relfiles",
   [
     test_case "add and find" `Quick test_relfiles_roundtrip;
+    test_case "name that is not UTF-8" `Quick test_relfiles_bytes;
     test_case "chunk record add and find" `Quick test_relchunks_roundtrip;
     test_case "audit results add and find" `Quick test_relmetrics_roundtrip;
     test_case "transfer measurements add and find" `Quick test_transfers_roundtrip;

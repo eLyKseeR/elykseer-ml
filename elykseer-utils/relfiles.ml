@@ -35,7 +35,7 @@ let version_obj : Git_store.contents =
     ; "build", `String Version.build ]
 
 let fi2json_v1 (fi : Filesupport.fileinformation) : Git_store.contents =
-  `O [ "fname", `String fi.fname
+  `O [ "fname", Relutils.of_bytes fi.fname
      ; "fhash", `String fi.fhash
      ; "fsize", `String (string_of_int (Conversion.n2i fi.fsize))
      ; "fowner", `String fi.fowner
@@ -58,15 +58,20 @@ let rel2json_v1 (rel : relation) : Git_store.contents =
 
 let msg_info msg = Git_info.v ~author:!my_log "%s" msg
 
-(** add_all: sets fhash -> relation for all entries in one commit *)
-let add_all rels db =
+(** add_all: sets fhash -> relation for all entries in one commit,
+    together with other [changes] of the repository (None removes) *)
+let add_all ?(changes = []) rels db =
   let msg = Fmt.str "update of %d files" (List.length rels) in
   try%lwt
     let%lwt () = Git_store.with_tree_exn ~info:(msg_info msg) db [] (fun t ->
       let t0 = Option.value t ~default:(Git_store.Tree.empty ()) in
       let%lwt t' = Lwt_list.fold_left_s (fun t (fhash, rel) ->
                      Git_store.Tree.add t (repo_path fhash) (rel2json_v1 rel)) t0 rels in
-      Lwt.return (Some t')) in
+      let%lwt t'' = Lwt_list.fold_left_s (fun t (path, v) ->
+                      match v with
+                      | Some v -> Git_store.Tree.add t path v
+                      | None -> Git_store.Tree.remove t path) t' changes in
+      Lwt.return (Some t'')) in
     Lwt.return (Ok db)
   with e -> Lwt.return (Error (Printf.sprintf "cannot store meta data of %d files: %s" (List.length rels) (Printexc.to_string e)))
 
@@ -74,7 +79,7 @@ let add_all rels db =
 let add fhash relation db = add_all [(fhash, relation)] db
 
 let json2fi_v1 fi : Filesupport.fileinformation =
-    { fname = Relutils.get_str "fname" fi
+    { fname = Relutils.get_bytes "fname" fi
     ; fhash = Relutils.get_str "fhash" fi
     ; fsize = Relutils.get_int "fsize" fi |> Conversion.i2n
     ; fowner = Relutils.get_str "fowner" fi
@@ -137,6 +142,29 @@ let find_v fhash db =
 (** find: gets fhash -> relation option *)
 let find fhash db =
   Lwt.map (Option.map snd) (find_v fhash db)
+
+(** value: the stored value at a path *)
+let value path db = Git_store.find db path
+
+(* git ref names allow less than identifiers do *)
+let ref_part id =
+  let plain = function 'a'..'z' | 'A'..'Z' | '0'..'9' | '-' | '_' -> true | _ -> false in
+  if id <> "" && String.for_all plain id then id else Elykseer_crypto.Sha3_256.string id
+
+(** snapshot: names the current state "snapshot/<identifier>/<UTC time>" *)
+let snapshot db =
+  let now = Unix.gettimeofday () in
+  let tm = Unix.gmtime now in
+  let name = Printf.sprintf "snapshot/%s/%04d%02d%02dT%02d%02d%02d.%06dZ" (ref_part !my_id)
+      (tm.tm_year + 1900) (tm.tm_mon + 1) tm.tm_mday tm.tm_hour tm.tm_min tm.tm_sec
+      (int_of_float (Float.rem now 1. *. 1e6)) in
+  try%lwt
+    match%lwt Git_store.Head.find db with
+    | None -> Lwt.return (Ok ())    (* nothing was ever stored *)
+    | Some head ->
+      let%lwt () = Git_store.Branch.set (Git_store.repo db) name head in
+      Lwt.return (Ok ())
+  with e -> Lwt.return (Error (Printf.sprintf "cannot create the snapshot %s: %s" name (Printexc.to_string e)))
 
 (** hashes: all file hashes of the current identifier in the store *)
 let hashes db =

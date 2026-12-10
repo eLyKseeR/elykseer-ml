@@ -35,6 +35,10 @@ let argspec =
     ("-D", Arg.Set_string arg_directory, "directory to backup");
   ]
 
+(* what this run saw, for the directory listings *)
+let scan = Reldirs.new_scan ()
+let nwarnings = ref (fun () -> 0)
+
 let anon_args_fun fn = arg_files := fn :: !arg_files
 
 let output_rel_files config (fistore : Store.FileinformationStore.coq_R) (fbstore : Store.FBlockListStore.coq_R) =
@@ -68,9 +72,11 @@ let output_rel_files config (fistore : Store.FileinformationStore.coq_R) (fbstor
                      fail "no file information for blocks of file hash %s; meta data not written" fhash;
                      None
                  | Some fi -> Some (fhash, {Relfiles.rfi=fi; rfbs=bis})) fbis in
-    let%lwt () = if rels = [] then Lwt.return () else
-                 match%lwt Relfiles.add_all rels rel with
-                 | Ok _ -> Lwt.return ()
+    let%lwt changes = Reldirs.changes scan rel in
+    let%lwt stored = if rels = [] && changes = [] then Lwt.return (Ok ()) else
+                     Lwt.map (Result.map ignore) (Relfiles.add_all ~changes rels rel) in
+    let%lwt () = match%lwt (match stored with Ok () -> Relfiles.snapshot rel | e -> Lwt.return e) with
+                 | Ok () -> Lwt.return ()
                  | Error msg -> fail "%s" msg; Lwt.return () in
     Relfiles.close_map rel
 
@@ -90,9 +96,10 @@ let file_meta_maps config filename =
   let%lwt relf = Relfiles.new_map config in
   let fhash = Elykseer_crypto.Sha3_256.string (filename ^ !arg_myid) in
   match%lwt Relfiles.find fhash relf with
-  | None -> Lwt.return (StringMap.empty, StringMap.empty)
+  | None -> Lwt.return (fhash, None, StringMap.empty, StringMap.empty)
   | Some rfbs ->
-      Lwt.return (StringMap.add fhash rfbs.rfi.fchecksum StringMap.empty,
+      Lwt.return (fhash, Some rfbs.rfi,
+                  StringMap.add fhash rfbs.rfi.fchecksum StringMap.empty,
                   StringMap.add fhash rfbs.rfbs StringMap.empty)
 
 let meta_search_funs fchecksum_map fblocks_map =
@@ -120,25 +127,45 @@ let abort where why =
   let%lwt () = Lwt_io.eprintlf "backup aborted %s: %s; no meta data saved" where why in
   Lwt.fail Backup_aborted
 
+(* the content that is now in the meta data: that of this run, or the previous
+   one if the file is unchanged. A warning means the file was not backed up *)
+let record_file (proc : Processor.processor) path fhash previous ~warned =
+  (* the file information store is keyed by file name *)
+  let current = match List.assoc_opt path proc.cache.acfistore.entries with
+    | Some fi -> Some fi
+    | None -> previous in
+  match current with
+  | Some (fi : Filesupport.fileinformation) when not warned ->
+    Reldirs.saw_file scan path ~size:(Conversion.n2i fi.fsize) ~fchecksum:fi.fchecksum ~fhash
+  | _ -> Reldirs.saw_failure scan path
+
 let run_file_backup (proc : Processor.processor) filepath =
   match readable_file (Filesystem.Path.to_string filepath) with
   | Error msg ->
+    Reldirs.saw_failure scan (Filesystem.Path.to_string filepath);
     fail "cannot backup file '%s': %s" (Filesystem.Path.to_string filepath) msg;
     Lwt.return proc
   | Ok () ->
-  let%lwt (fchecksum_map, fblocks_map) = file_meta_maps proc.config (Filesystem.Path.to_string filepath) in
+  let%lwt (fhash, previous, fchecksum_map, fblocks_map) = file_meta_maps proc.config (Filesystem.Path.to_string filepath) in
   let (find_fchecksum, find_fblocks) = meta_search_funs fchecksum_map fblocks_map
   in
   let at = "at file '" ^ Filesystem.Path.to_string filepath ^ "'" in
+  let before = !nwarnings () in
   match Processor.file_backup proc find_fchecksum find_fblocks filepath with
-  | Some proc' -> Lwt.return proc'
+  | Some proc' ->
+    record_file proc' (Filesystem.Path.to_string filepath) fhash previous ~warned:(!nwarnings () > before);
+    Lwt.return proc'
   | None -> abort at "an assembly could not be written"
   (* the state of the cache is unknown: the buffer may have been encrypted meanwhile *)
   | exception Elykseer_base.Assembly.Content_error msg -> abort at msg
 
 let run_dir_backup (proc : Processor.processor) dirpath =
   let (lfiles, _) = Processor.list_directory_entries dirpath in
-  Lwt_list.fold_left_s (fun proc_i fp -> run_file_backup proc_i fp) proc lfiles
+  let%lwt proc' = Lwt_list.fold_left_s (fun proc_i fp -> run_file_backup proc_i fp) proc lfiles in
+  (match Reldirs.saw_dir scan (Filesystem.Path.to_string dirpath) ~recursive:!arg_recursive with
+   | Ok () -> ()
+   | Error msg -> prerr_endline ("warning: " ^ msg));
+  Lwt.return proc'
 
 
 (* every block must refer to an assembly whose key is known, either from
@@ -169,7 +196,8 @@ let main () = Arg.parse argspec anon_args_fun usage_msg;
     let () = Cli.warn_default_myid !arg_myid in
     let () = if not !arg_dryrun then Cli.note_new_db !arg_dbpath in
     let myid = !arg_myid in
-    let (tracer, nwarnings) = Tracing.counting (if !arg_verbose then Tracer.stdoutTracerDebug else Tracer.stdoutTracerWarning) in
+    let (tracer, warnings) = Tracing.counting (if !arg_verbose then Tracer.stdoutTracerDebug else Tracer.stdoutTracerWarning) in
+    nwarnings := warnings;
     let conf : configuration = {
                   config_nchunks = nchunks;
                   path_chunks = !arg_chunkpath;
@@ -181,6 +209,9 @@ let main () = Arg.parse argspec anon_args_fun usage_msg;
       if !arg_directory = ""
       then
         (* backup each file *)
+        let () = List.iter (fun f ->
+            if Reldirs.norm f = None then
+              Printf.eprintf "warning: file name '%s' contains '..': it is backed up but not listed\n%!" f) !arg_files in
         Lwt_list.fold_left_s (fun proc_i filename -> run_file_backup proc_i (Filesystem.Path.from_string filename)) proc !arg_files
       else begin
         if !arg_recursive
@@ -203,7 +234,7 @@ let main () = Arg.parse argspec anon_args_fun usage_msg;
       | None -> abort "while closing" "the last assembly could not be written" in
     let%lwt () = output_relations proc''.cache in
     let%lwt () = check_keys conf proc''.cache in
-    let nfailed = !failures + nwarnings () in
+    let nfailed = !failures + warnings () in
     let%lwt () = if nfailed > 0
       then Lwt_io.eprintlf "backup incomplete: %d failure%s, see messages above" nfailed (if nfailed > 1 then "s" else "")
       else Lwt_io.printl "done." in

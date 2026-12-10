@@ -10,6 +10,17 @@ let get_str nm bs =
   match List.assoc nm bs with
   | `String s -> s
   | _ -> wrong_type nm
+(* the store cannot read back text that is not UTF-8, which a file name may be:
+   such bytes are kept in base64 *)
+let of_bytes s =
+  if String.is_valid_utf_8 s then `String s
+  else `O ["base64", `String (Base64.encode_exn s)]
+let get_bytes nm bs =
+  match List.assoc nm bs with
+  | `String s -> s
+  | `O ["base64", `String b] ->
+    (match Base64.decode b with Ok s -> s | Error _ -> wrong_type nm)
+  | _ -> wrong_type nm
 let get_obj nm bs =
   match List.assoc nm bs with
   | `O os -> os

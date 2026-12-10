@@ -12,8 +12,15 @@ type filehash = string
 val new_map : Configuration.configuration -> t Lwt.t
 (* fails if the store rejects the update *)
 val add : filehash -> relation -> t -> (t, string) result Lwt.t
-(** all entries in one commit *)
-val add_all : (filehash * relation) list -> t -> (t, string) result Lwt.t
+(** all entries in one commit, together with [changes] of other values
+    (path, None removes) *)
+val add_all : ?changes:(string list * Irmin.Contents.json option) list ->
+  (filehash * relation) list -> t -> (t, string) result Lwt.t
+(* for the other relations that are committed with the files (Reldirs) *)
+val my_id : string ref
+val value : string list -> t -> Irmin.Contents.json option Lwt.t
+(** names the current state "snapshot/<identifier>/<UTC time>" (a git branch) *)
+val snapshot : t -> (unit, string) result Lwt.t
 val find : filehash -> t -> relation option Lwt.t
 val find_v : filehash -> t -> (string * relation) option Lwt.t
 (* all file hashes of the current identifier, sorted *)

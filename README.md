@@ -305,6 +305,8 @@ lxr_backup -x chunkpath -d dbpath [-v] [-y] [-n nchunks] [-i myid] [-D directory
 `-x` and `-d` are required: the database holds the encryption keys and must be kept (see [Operations](doc/09_Operations.md)).
 The exit code is 1 if any file could not be backed up or if the meta data is inconsistent, 2 on a usage error.
 
+Besides the blocks of each file, the database keeps a listing per directory with permissions, owner, group, modification time, symlinks and empty files and directories. A directory backup (`-D`) removes from the listing what no longer exists; backing up single files only adds or updates. Each run names the resulting state as the git branch `snapshot/<myid>/<UTC time>` in the database.
+
 ##### example
 
 This examples assumes that an _irmin_ database exists at path `/data/elykseer.db`.
