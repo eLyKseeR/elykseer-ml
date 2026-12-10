@@ -849,12 +849,58 @@ let test_relfiles_bytes _ () =
     (Option.map (fun (r : Relfiles.relation) -> r.rfi.fname) found);
   Lwt.return ()
 
+(* a snapshot keeps the state it named, also after git packed the repository *)
+let test_snapshots _ () =
+  let path_db = Filename.temp_dir "lxr_test_snapshot" "" in
+  let c = config ~path_db () in
+  let fi n : Filesupport.fileinformation =
+    { fname = "f"; fhash = "abcdef0123456789"; fsize = Conversion.i2n n
+    ; fowner = "0"; fpermissions = Conversion.i2n 600; fmodified = ""; fchecksum = "c" } in
+  let store n db =
+    let%lwt _ = Relfiles.add (fi n).fhash { rfi = fi n; rfbs = [] } db in
+    let%lwt r = Relfiles.snapshot db in
+    Alcotest.(check (result unit string)) "snapshot" (Ok ()) r;
+    Lwt.return () in
+  let size db which =
+    match%lwt Relfiles.at_snapshot db which with
+    | Error _ -> Lwt.return None
+    | Ok view ->
+      let%lwt r = Relfiles.find (fi 0).fhash view in
+      Lwt.return (Option.map (fun (r : Relfiles.relation) -> Conversion.n2i r.rfi.fsize) r) in
+  let check_all db =
+    let%lwt names = Relfiles.snapshots db in
+    Alcotest.(check int) "two snapshots" 2 (List.length names);
+    let%lwt first = size db (List.hd names) in
+    let%lwt full = size db ("snapshot/" ^ c.my_id ^ "/" ^ List.hd names) in
+    let%lwt latest = size db "latest" in
+    let%lwt unknown = size db "19700101T000000.000000Z" in
+    let%lwt invalid = size db "../main" in
+    Alcotest.(check (list (option int))) "states"
+      [Some 1; Some 1; Some 2; None; None] [first; full; latest; unknown; invalid];
+    Lwt.return () in
+  let%lwt db = Relfiles.new_map c in
+  let%lwt none = size db "latest" in
+  Alcotest.(check (option int)) "no snapshot yet" None none;
+  let%lwt () = store 1 db in
+  let%lwt () = store 2 db in
+  let%lwt () = check_all db in
+  let%lwt () = Relfiles.close_map db in
+  let git = Filename.quote_command "git" ["--git-dir=" ^ Filename.concat path_db ".git"; "gc"; "-q"] in
+  let%lwt () =
+    if Sys.command git <> 0 then Lwt.return () else
+      let%lwt db = Relfiles.new_map c in
+      let%lwt () = check_all db in
+      Relfiles.close_map db in
+  ignore (Sys.command (Filename.quote_command "rm" ["-rf"; path_db]));
+  Lwt.return ()
+
 let test_lwt =
   let open Alcotest_lwt in
   "LXR Relfiles",
   [
     test_case "add and find" `Quick test_relfiles_roundtrip;
     test_case "name that is not UTF-8" `Quick test_relfiles_bytes;
+    test_case "snapshots" `Quick test_snapshots;
     test_case "chunk record add and find" `Quick test_relchunks_roundtrip;
     test_case "audit results add and find" `Quick test_relmetrics_roundtrip;
     test_case "transfer measurements add and find" `Quick test_transfers_roundtrip;

@@ -17,10 +17,12 @@ type filehash = string
 
 let my_id = ref "unset"
 let my_log = ref "unset (0.0.1)"
+let my_db = ref "unset"
 
 let new_map (config : Configuration.configuration) =
   my_id := Printf.sprintf "%s" config.my_id;
   my_log := Printf.sprintf "%s (%s)" config.my_id Version.version;
+  my_db := config.path_db;
   let git_config = Irmin_git.config ~bare:true config.path_db in
   let* repo = Git_store.Repo.v git_config in
   Git_store.main repo
@@ -151,11 +153,13 @@ let ref_part id =
   let plain = function 'a'..'z' | 'A'..'Z' | '0'..'9' | '-' | '_' -> true | _ -> false in
   if id <> "" && String.for_all plain id then id else Elykseer_crypto.Sha3_256.string id
 
+let snapshot_prefix () = "snapshot/" ^ ref_part !my_id ^ "/"
+
 (** snapshot: names the current state "snapshot/<identifier>/<UTC time>" *)
 let snapshot db =
   let now = Unix.gettimeofday () in
   let tm = Unix.gmtime now in
-  let name = Printf.sprintf "snapshot/%s/%04d%02d%02dT%02d%02d%02d.%06dZ" (ref_part !my_id)
+  let name = Printf.sprintf "%s%04d%02d%02dT%02d%02d%02d.%06dZ" (snapshot_prefix ())
       (tm.tm_year + 1900) (tm.tm_mon + 1) tm.tm_mday tm.tm_hour tm.tm_min tm.tm_sec
       (int_of_float (Float.rem now 1. *. 1e6)) in
   try%lwt
@@ -165,6 +169,46 @@ let snapshot db =
       let%lwt () = Git_store.Branch.set (Git_store.repo db) name head in
       Lwt.return (Ok ())
   with e -> Lwt.return (Error (Printf.sprintf "cannot create the snapshot %s: %s" name (Printexc.to_string e)))
+
+(* the git library lists only the refs that have a file of their own; after
+   "git gc" they are in packed-refs *)
+let packed_branches () =
+  let file = Filename.concat !my_db ".git/packed-refs" in
+  let heads = "refs/heads/" in
+  let n = String.length heads in
+  if not (Sys.file_exists file) then [] else
+    In_channel.with_open_text file In_channel.input_lines
+    |> List.filter_map (fun line ->
+        match String.split_on_char ' ' line with
+        | [_; r] when String.starts_with ~prefix:heads r -> Some (String.sub r n (String.length r - n))
+        | _ -> None)
+
+(** snapshots: the times of the snapshots of the identifier, oldest first *)
+let snapshots db =
+  let prefix = snapshot_prefix () in
+  let n = String.length prefix in
+  let%lwt branches = Git_store.Branch.list (Git_store.repo db) in
+  Lwt.return (List.filter_map (fun b ->
+                  if String.starts_with ~prefix b then Some (String.sub b n (String.length b - n)) else None)
+                  (branches @ packed_branches ())
+              |> List.sort_uniq compare)
+
+(** at_snapshot: the state named by a snapshot: "latest", a time as in
+    [snapshots], or the full branch name. It does not change any more *)
+let at_snapshot db which =
+  let prefix = snapshot_prefix () in
+  let%lwt name = match which with
+    | "latest" -> Lwt.map (fun l -> match List.rev l with t :: _ -> Some (prefix ^ t) | [] -> None) (snapshots db)
+    | w -> Lwt.return (Some (if String.starts_with ~prefix w then w else prefix ^ w)) in
+  let unknown = Error (Printf.sprintf "no snapshot '%s' of identifier '%s'" which !my_id) in
+  match name with
+  | None -> Lwt.return unknown
+  | Some name ->
+    try%lwt
+      match%lwt Git_store.Branch.find (Git_store.repo db) name with
+      | None -> Lwt.return unknown
+      | Some commit -> Lwt.map Result.ok (Git_store.of_commit commit)
+    with e -> Lwt.return (Error (Printf.sprintf "cannot read snapshot '%s': %s" which (Printexc.to_string e)))
 
 (** hashes: all file hashes of the current identifier in the store *)
 let hashes db =
