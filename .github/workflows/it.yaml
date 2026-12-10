@@ -27,7 +27,7 @@ jobs:
     runs-on: ubuntu-latest
     container:
       # keep the tag in sync with ARG BASE_VERSION in docker/Dockerfile
-      image: ghcr.io/elykseer/elykseer-ml-base:7
+      image: ghcr.io/elykseer/elykseer-ml-base:8
       credentials:
         username: ${{ github.actor }}
         password: ${{ secrets.GITHUB_TOKEN }}

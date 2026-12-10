@@ -8,7 +8,7 @@ set -eu
 [ $# -eq 1 ] || { echo "usage: $0 '<shell command>'" >&2; exit 2; }
 cd "$(dirname "$0")/.."
 
-# the toolchain image of CI, plus libfuse3
+# a toolchain image, plus libfuse3 (part of the base image from version 8 on)
 BASE="${LXR_BASE:-ghcr.io/elykseer/elykseer-ml-base:7}"
 IMAGE=lxr-mount-dev
 

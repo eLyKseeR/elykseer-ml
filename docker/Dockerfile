@@ -1,10 +1,10 @@
 # syntax=docker/dockerfile:1
 # run from within docker/:
-#   docker buildx build --build-arg BASE_VERSION=7 --build-context elykseer-ml-git=../.git -t codieplusplus/elykseer-ml:latest .
+#   docker buildx build --build-arg BASE_VERSION=8 --build-context elykseer-ml-git=../.git -t codieplusplus/elykseer-ml:latest .
 # the base image comes from Dockerfile.base
 
 # bump BASE_VERSION when Dockerfile.base changes; CI builds ghcr.io/<repo>-base:<BASE_VERSION> if missing
-ARG BASE_VERSION=7
+ARG BASE_VERSION=8
 ARG BASE_IMAGE=codieplusplus/elykseer-ml:base_${BASE_VERSION}
 
 FROM ${BASE_IMAGE} AS build-env
@@ -38,7 +38,7 @@ LABEL org.opencontainers.image.source=https://github.com/eLyKseeR/elykseer-ml
 LABEL org.opencontainers.image.description="formally specified & verified implementation of eLyKseeR in Coq / OCaml"
 LABEL org.opencontainers.image.licenses=GPL-3.0-or-later
 
-RUN apt update && apt upgrade -y && apt install -y sudo opam bash git jq binutils texinfo less vim gettext sed curl pkg-config libgmp-dev libffi-dev libcurl4-gnutls-dev nodejs time && apt autoremove -y
+RUN apt update && apt upgrade -y && apt install -y sudo opam bash git jq binutils texinfo less vim gettext sed curl pkg-config libgmp-dev libffi-dev libcurl4-gnutls-dev libfuse3-dev fuse3 nodejs time && apt autoremove -y
 
 RUN addgroup --gid 1000 coq && adduser --disabled-password --uid 1000 --gid 1000 coq
 
