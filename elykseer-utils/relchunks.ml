@@ -104,8 +104,8 @@ let new_map (config : Configuration.configuration) =
   Git_store.main repo
 
 let repo_path aid =
-  let d1 = String.sub aid 4 2 in
-  [!my_id;"relchunks";d1;aid]
+  let h = Metacrypt.name "relchunks" aid in
+  [!my_id;"relchunks";String.sub h 4 2;h]
 
 let version_obj : Git_store.contents =
   `O [ "major", `String Version.major
@@ -129,16 +129,19 @@ let chunk2json c : Git_store.contents =
      ; "segments", `A (List.map (fun s -> `String s) c.segments)
      ; "copies", `A (List.map copy2json c.copies) ] @ challenges)
 
-let record2json chunks : Git_store.contents =
+(* the assembly id is in the value: with hidden names, the path does not tell it *)
+let record2json aid chunks : Git_store.contents =
   `O [ "version", version_obj
+     ; "aid", `String aid
      ; "chunks", `A (List.map chunk2json chunks) ]
 
 let msg_info msg = Git_info.v ~author:!my_log "%s" msg
 
 let add aid chunks db =
-  let msg = Fmt.str "distribution of assembly %s" (Assembly.short_aid aid) in
+  let msg = "update" in
+  let path = repo_path aid in
   try%lwt
-    let%lwt () = Git_store.set_exn ~info:(msg_info msg) db (repo_path aid) (record2json chunks) in
+    let%lwt () = Git_store.set_exn ~info:(msg_info msg) db path (Metacrypt.seal path (record2json aid chunks)) in
     Lwt.return (Ok db)
   with e -> Lwt.return (Error (Printf.sprintf "cannot store the record of assembly %s: %s" (Assembly.short_aid aid) (Printexc.to_string e)))
 
@@ -172,17 +175,34 @@ let json2record j =
 
 (* a damaged entry is an error, not "nothing recorded": a new record must not replace it *)
 let find aid db =
-  match%lwt Git_store.find db (repo_path aid) with
+  let path = repo_path aid in
+  match%lwt Git_store.find db path with
   | None -> Lwt.return (Ok None)
   | Some j ->
-    Lwt.return (try Ok (Some (json2record j))
+    Lwt.return (try Ok (Some (json2record (Metacrypt.unseal path j)))
                 with Failure _ | Not_found ->
-                  Error (Printf.sprintf "the record of assembly %s is damaged" (Assembly.short_aid aid)))
+                       Error (Printf.sprintf "the record of assembly %s is damaged" (Assembly.short_aid aid))
+                   | Metacrypt.Unreadable why ->
+                     Error (Printf.sprintf "the record of assembly %s cannot be read: %s" (Assembly.short_aid aid) why))
 
 let aids db =
   let names path = Lwt.map (List.map fst) (Git_store.list db path) in
   let* d1s = names [!my_id;"relchunks"] in
-  let* ls = Lwt_list.map_s (fun d1 -> names [!my_id;"relchunks";d1]) d1s in
+  let* ls = Lwt_list.map_s (fun d1 ->
+      let* ns = names [!my_id;"relchunks";d1] in
+      if not (Metacrypt.installed ()) then Lwt.return ns
+      else
+        Lwt_list.map_s (fun n ->
+            let path = [!my_id;"relchunks";d1;n] in
+            let* v = Git_store.find db path in
+            match v with
+            | Some j ->
+              (match Metacrypt.unseal path j with
+               | `O o -> (match List.assoc_opt "aid" o with
+                   | Some (`String aid) -> Lwt.return aid
+                   | _ -> raise (Metacrypt.Unreadable "the entry is damaged"))
+               | _ -> raise (Metacrypt.Unreadable "the entry is damaged"))
+            | None -> raise (Metacrypt.Unreadable "the entry is damaged")) ns) d1s in
   Lwt.return (List.sort compare (List.concat ls))
 
 let close_map db = Git_store.Repo.close (Git_store.repo db)

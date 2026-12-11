@@ -520,7 +520,7 @@ fingerprint (`gpg --list-keys --with-colons`), not by name.
   has already seen: this does not take back keys
 
 A reader names the signer it trusts and accepts no other: whoever can write to the database cannot plant keys of their own.
-The keyring is not used to encrypt the meta data yet.
+The programs do not use the keyring to encrypt the meta data yet; the library does (`Metacrypt`).
 
 </details>
 

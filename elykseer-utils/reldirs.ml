@@ -95,7 +95,7 @@ let saw_dir scan path ~recursive =
        | Unix.Unix_error (e, _, _) -> Error (path ^ ": " ^ Unix.error_message e)
 
 let repo_path path =
-  let h = Elykseer_crypto.Sha3_256.string path in
+  let h = Metacrypt.name "dirs" (Elykseer_crypto.Sha3_256.string path) in
   [!Relfiles.my_id; "dirs"; String.sub h 4 2; h]
 
 let kind_to_string = function File -> "file" | Dir -> "dir" | Symlink -> "symlink"
@@ -125,8 +125,10 @@ let listing2json path entries : Irmin.Contents.json =
      ; "entries", `A (List.map entry2json entries) ]
 
 let find path db =
+  let repo_path = repo_path path in
   Lwt.map (function
-      | Some (`O o) ->
+      | Some (`O _ as v) ->
+        let o = match Metacrypt.unseal repo_path v with `O o -> o | _ -> [] in
         (* as for the other relations, a damaged value reads as not found *)
         (try
            match Relutils.get_int "major" (Relutils.get_obj "version" o) with
@@ -134,7 +136,7 @@ let find path db =
            | _ -> None
          with Failure _ | Not_found -> None)
       | _ -> None)
-    (Relfiles.value (repo_path path) db)
+    (Relfiles.value repo_path db)
 
 let lookup db =
   let listings = Hashtbl.create 16 in
@@ -200,7 +202,8 @@ let changes (scan : scan) db =
           | Some { kind = Dir; _ } -> Lwt.return []
           | _ when e.kind = Dir -> removals (if path = "" then e.name else path ^ "/" ^ e.name) db
           | _ -> Lwt.return []) (Option.value old ~default:[]) in
-      let update = if old = Some entries then [] else [(repo_path path, Some (listing2json path entries))] in
+      let update = if old = Some entries then []
+        else let p = repo_path path in [(p, Some (Metacrypt.seal p (listing2json path entries)))] in
       Lwt.return (List.concat gone, update)
     ) (List.of_seq (Hashtbl.to_seq scan)) in
   (* removals first: a listing that is written again wins *)

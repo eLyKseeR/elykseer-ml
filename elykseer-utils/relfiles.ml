@@ -28,8 +28,8 @@ let new_map (config : Configuration.configuration) =
   Git_store.main repo
 
 let repo_path fhash =
-  let d1 = String.sub fhash 4 2 in
-  [!my_id;"relfiles";d1;fhash]
+  let h = Metacrypt.name "relfiles" fhash in
+  [!my_id;"relfiles";String.sub h 4 2;h]
 
 let version_obj : Git_store.contents =
   `O[ "major", `String Version.major
@@ -63,12 +63,13 @@ let msg_info msg = Git_info.v ~author:!my_log "%s" msg
 (** add_all: sets fhash -> relation for all entries in one commit,
     together with other [changes] of the repository (None removes) *)
 let add_all ?(changes = []) rels db =
-  let msg = Fmt.str "update of %d files" (List.length rels) in
+  let msg = "update" in
   try%lwt
     let%lwt () = Git_store.with_tree_exn ~info:(msg_info msg) db [] (fun t ->
       let t0 = Option.value t ~default:(Git_store.Tree.empty ()) in
       let%lwt t' = Lwt_list.fold_left_s (fun t (fhash, rel) ->
-                     Git_store.Tree.add t (repo_path fhash) (rel2json_v1 rel)) t0 rels in
+                     let path = repo_path fhash in
+                     Git_store.Tree.add t path (Metacrypt.seal path (rel2json_v1 rel))) t0 rels in
       let%lwt t'' = Lwt_list.fold_left_s (fun t (path, v) ->
                       match v with
                       | Some v -> Git_store.Tree.add t path v
@@ -133,11 +134,9 @@ let json2blocks_opt (el : (string * Git_store.contents) list) =
 (** find_v: gets fhash -> (version * relation) option *)
 let find_v fhash db =
   let fp = repo_path fhash in
-  let%lwt res = try%lwt 
-                  let%lwt res = Git_store.get db fp in Lwt.return (Some res)
-                with _ -> Lwt.return None in
+  let%lwt res = Git_store.find db fp in
   Lwt.return @@ match res with
-  | Some (`O el) -> json2blocks_opt el
+  | Some (`O _ as v) -> (match Metacrypt.unseal fp v with `O el -> json2blocks_opt el | _ -> None)
   | _ -> None
 
 
@@ -210,12 +209,24 @@ let at_snapshot db which =
       | Some commit -> Lwt.map Result.ok (Git_store.of_commit commit)
     with e -> Lwt.return (Error (Printf.sprintf "cannot read snapshot '%s': %s" which (Printexc.to_string e)))
 
-(** hashes: all file hashes of the current identifier in the store *)
+(** hashes: all file hashes of the current identifier in the store. The names
+    in the paths are hidden when the entries are encrypted: the hash is read from the entry *)
 let hashes db =
   let%lwt d1s = Git_store.list db [!my_id; "relfiles"] in
   let%lwt hs = Lwt_list.map_s (fun (d1, _) ->
                  let%lwt fs = Git_store.list db [!my_id; "relfiles"; d1] in
-                 Lwt.return (List.map fst fs)) d1s in
+                 if not (Metacrypt.installed ()) then Lwt.return (List.map fst fs)
+                 else
+                   Lwt_list.map_s (fun (name, _) ->
+                       let path = [!my_id; "relfiles"; d1; name] in
+                       match%lwt Git_store.find db path with
+                       | Some (`O _ as v) ->
+                         (match Metacrypt.unseal path v with
+                          | `O el -> (match json2blocks_opt el with
+                              | Some (_, rel) -> Lwt.return rel.rfi.fhash
+                              | None -> raise (Metacrypt.Unreadable "the entry is damaged"))
+                          | _ -> raise (Metacrypt.Unreadable "the entry is damaged"))
+                       | _ -> raise (Metacrypt.Unreadable "the entry is damaged")) fs) d1s in
   Lwt.return (List.concat hs |> List.sort compare)
 
 let close_map db = Git_store.Repo.close (Git_store.repo db)

@@ -1,6 +1,6 @@
 (test
  (name test)
- (modules testPBT test testAssembly testRelkeys testSecurity testUtils testSlot testKeyring)
+ (modules testPBT test testAssembly testRelkeys testSecurity testUtils testSlot testKeyring testMetacrypt)
  (preprocess (pps lwt_ppx))
  (deps ../sinks.json %{exe:../bin/lxr_backup.exe})
  (libraries alcotest alcotest-lwt qcheck qcheck-alcotest elykseer elykseer_base elykseer_utils elykseer_crypto mlcpp_cstdio mlcpp_chrono unix yojson)
