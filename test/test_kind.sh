@@ -99,10 +99,14 @@ echo "cluster"
 kind delete cluster --name "${CLUSTER}" > /dev/null 2>&1 || true
 # --retain: a node that failed stays until its logs are read (cleanup removes it)
 # without the thousands of request lines of kubeadm
-if ! (set -o pipefail; kind create cluster --name "${CLUSTER}" --wait 5m --retain 2>&1 | { grep -v round_trippers.go || true; }); then
+# shortcut: one retry; kubeadm init of a fresh node fails now and then on the runners, before any code of ours
+for try in 1 2; do
+  (set -o pipefail; kind create cluster --name "${CLUSTER}" --wait 5m --retain 2>&1 | { grep -v round_trippers.go || true; }) && break
   diagnose
-  exit 1
-fi
+  [ "${try}" = 2 ] && exit 1
+  echo "cluster creation failed, trying once more"
+  kind delete cluster --name "${CLUSTER}" > /dev/null 2>&1 || true
+done
 if [ "${LXR_KIND_VIA_NODE_IP:-0}" = 1 ]; then
   # this job is a container: join the network of the cluster and use the address of its node
   docker network connect kind "$(hostname)" 2> /dev/null || true
