@@ -4,7 +4,7 @@
 #   docker build -f docker/Dockerfile.mount -t elykseer-ml-mount .
 
 # the toolchain; keep the tag in sync with ARG BASE_VERSION in docker/Dockerfile
-ARG BASE_IMAGE=ghcr.io/elykseer/elykseer-ml-base:8
+ARG BASE_IMAGE=ghcr.io/elykseer/elykseer-ml-base:9
 
 FROM ${BASE_IMAGE} AS build
 
@@ -12,6 +12,8 @@ FROM ${BASE_IMAGE} AS build
 COPY --chown=1000 . /home/coq/src
 WORKDIR /home/coq/src
 RUN eval "$(opam env)" && dune build --profile release bin/lxr_mount.exe
+# the shared libraries of gpgme (Dockerfile.base); programs find them through their rpath
+RUN mkdir /home/coq/gpglib && cp -a /home/coq/gpg/lib/libgpgme.so* /home/coq/gpg/lib/libassuan.so* /home/coq/gpg/lib/libgpg-error.so* /home/coq/gpglib/
 
 ###############################################################################
 
@@ -22,13 +24,14 @@ LABEL org.opencontainers.image.source=https://github.com/eLyKseeR/elykseer-ml
 LABEL org.opencontainers.image.description="lxr_mount: mounts an eLyKseeR backup as a read-only file system"
 LABEL org.opencontainers.image.licenses=GPL-3.0-or-later
 
-# libfuse3 comes with fuse3; the certificates are for sinks reached with https
+# libfuse3 comes with fuse3; the certificates are for sinks reached with https; gpgme runs gpg
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
-      fuse3 libcurl3t64-gnutls libssl3t64 libgmp10 libffi8 libstdc++6 ca-certificates \
+      fuse3 gnupg libcurl3t64-gnutls libssl3t64 libgmp10 libffi8 libstdc++6 ca-certificates \
  && rm -rf /var/lib/apt/lists/*
 
 COPY --from=build /home/coq/src/_build/default/bin/lxr_mount.exe /usr/local/bin/lxr_mount
+COPY --from=build /home/coq/gpglib /home/coq/gpg/lib
 
 # runs as root: it mounts for other containers
 ENTRYPOINT ["/usr/local/bin/lxr_mount"]
