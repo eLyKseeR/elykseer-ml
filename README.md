@@ -2,6 +2,8 @@
 
 This project is about developing the cryptographic data archive _eLyKseeR_ using formal methods and implementing it in the functional language _Rocq_ (former _Coq_).
 
+📍 [Roadmap](ROADMAP.md): where the project stands and what comes next.
+
 ## Quickstart (Docker)
 
 Back up a file from the current directory and restore it again:
