@@ -12,8 +12,13 @@ set -u
 BIN="$(cd "$1" && pwd)"
 CTL="$(cd "$(dirname "$2")" && pwd)/$(basename "$2")"
 ENTRY="$(cat "$3")"
+HERE="$(cd "$(dirname "$0")" && pwd)"
 WORK="$(mktemp -d)"
-trap 'rm -rf "${WORK}"' EXIT
+# the keys of the meta data: those of the caller, or of our own
+. "${HERE}/keys.sh"
+OWNKEYS=
+if [ -z "${LXR_SIGNER:-}" ]; then lxr_keys_setup; OWNKEYS=1; fi
+trap '[ -n "${OWNKEYS}" ] && lxr_keys_cleanup; rm -rf "${WORK}"' EXIT
 cd "${WORK}" || exit 1
 
 MYID=conformance
@@ -41,6 +46,7 @@ check() {
 echo "{ \"sinks\": [ ${ENTRY} ] }" > sinks.json
 chmod 600 sinks.json
 head -c 100000 /dev/urandom > a.bin
+lxr_keyring_init "${BIN}" db "${MYID}"
 "${BIN}/lxr_backup.exe" -x chunks -d db -n 16 -i "${MYID}" a.bin > out.log 2>&1 || { cat out.log; exit 1; }
 AID=$("${BIN}/lxr_relfiles.exe" -d db -i "${MYID}" a.bin | sed -n 2p | cut -d, -f6 | tr -d '"')
 cp -R db db0     # the keys, but no record of a distribution

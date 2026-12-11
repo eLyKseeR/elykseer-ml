@@ -27,6 +27,7 @@ external fuse_run : string array -> string -> ops -> int = "lxr_fuse_run"
 let arg_verbose = ref false
 let arg_mountpoint = ref []
 let arg_dbpath = ref ""
+let arg_signer = ref ""
 let arg_chunkpath = ref ""
 let arg_myid = ref Cli.default_myid
 let arg_sources = ref ""
@@ -39,6 +40,7 @@ let usage_msg = "lxr_mount -x chunkpath -d dbpath [-i myid] [--snapshot latest|<
 
 let argspec =
   [
+    Keysetup.signer_spec arg_signer;
     ("-v", Arg.Set arg_verbose, "verbose output");
     ("-x", Arg.Set_string arg_chunkpath, "sets path for encrypted chunks");
     ("-d", Arg.Set_string arg_dbpath, "sets database path");
@@ -172,6 +174,7 @@ let main () =
     path_db     = !arg_dbpath;
     my_id       = !arg_myid;
     trace       = if !arg_verbose then Tracer.stdoutTracerDebug else Tracer.stdoutTracerWarning } in
+  Lwt_main.run (Keysetup.unlock ~signer:!arg_signer ~db:!arg_dbpath ~my_id:!arg_myid);
   let (view, reader, root) = Lwt_main.run (setup conf) in
   (* outside of Lwt_main.run: the operations call it themselves *)
   let fs = filesystem view reader ~root in

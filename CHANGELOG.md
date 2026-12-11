@@ -1,5 +1,17 @@
 # Changelog
 
+## [Unreleased]
+
+### Change
+
+- **the meta data is encrypted**: the entries of the database (`-d`) are encrypted with AES-256-GCM
+  and their names are hidden, with the keys of a keyring that is stored in the database as an
+  OpenPGP message, encrypted to its readers and signed. New program "lxr_keyring" (`init`, `show`,
+  `recipients`); every other tool needs the fingerprint of the signer (`--signer` or the environment
+  variable `LXR_SIGNER`) and a secret key of a recipient in GnuPG. A database of an earlier version is
+  not read: back up again. Needs `gnupg` and gpgme (elykseer-crypto 3.1.0)
+- "lxr_distribute": `-m` needs `-D`
+
 ## [0.11.0] - 2026-12-08
 
 ### Add

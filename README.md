@@ -12,12 +12,17 @@ Back up a file from the current directory and restore it again:
 docker run --rm -it -v "$PWD:/data" -w /data codieplusplus/elykseer-ml:latest bash
 # inside the container:
 MYID=$(head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n')
+# keys for the meta data (see lxr_keyring below): three GnuPG keys without a passphrase, for the demo only
+for n in writer reader recovery; do gpg --batch --passphrase '' --quick-gen-key $n default default never 2> /dev/null; done
+fpr() { gpg --batch --with-colons --list-keys "=$1" 2> /dev/null | awk -F: '$1=="fpr"{print $10; exit}'; }
+export LXR_SIGNER=$(fpr writer)
+lxr_keyring init -d ~/lxr.db -i $MYID --recipient $(fpr reader) --recipient $(fpr recovery)
 lxr_backup  -x ~/lxr.chunks -d ~/lxr.db -i $MYID myfile
 lxr_restore -x ~/lxr.chunks -d ~/lxr.db -i $MYID -o /tmp myfile && cmp myfile /tmp/myfile
 ```
 
 This demo keeps chunks and database inside the container, they are gone when it exits; for real use mount volumes for both (see [docker/README.md](docker/README.md)).
-The chunks (`-x`) can be stored anywhere; the database (`-d`) contains the keys and must be kept safe, see [Operations](doc/09_Operations.md).
+The chunks (`-x`) can be stored anywhere; the database (`-d`) is encrypted, but without it, or without a private key of a recipient of its keyring, nothing can be restored: keep both safe, see [Operations](doc/09_Operations.md).
 
 ## What it protects against
 
@@ -29,7 +34,7 @@ _eLyKseeR_ keeps backups confidential and tamper-evident on storage you do not t
 
 It does **not** protect:
 
-- the meta data database (`-d`): it holds the encryption keys in plain text and must stay on trusted storage; whoever has it and the chunks can read the backup, whoever loses it cannot
+- the private keys of the meta data (GnuPG): the meta data database (`-d`) holds the keys of the assemblies, the names and attributes of the files, encrypted with the keys of its keyring ([lxr_keyring](#lxr_keyring---keys-that-encrypt-the-meta-data-of-an-identity)); whoever has a private key of a recipient, the database and the chunks can read the backup, whoever loses all of them cannot. Not hidden: the identifier, the times of the backups, and the number and size of the entries
 - availability: deleted or lost chunks make the affected files unrecoverable; distribute chunks to several sinks with `lxr_distribute`, and check them with `lxr_audit`
 - the machine running the backup, and data before it is encrypted
 
@@ -301,13 +306,14 @@ The CI workflows (`.github/workflows/{ci,it}.yml`, `.forgejo/workflows/{CI,IT}.y
 ### lxr_backup - backup files indicated on the command line to LXR
 
 ```
-lxr_backup -x chunkpath -d dbpath [-v] [-y] [-n nchunks] [-i myid] [-D directory [-R]] [<file1> ...]
+lxr_backup -x chunkpath -d dbpath [-v] [-y] [-n nchunks] [-i myid] [--signer fingerprint] [-D directory [-R]] [<file1> ...]
   -v verbose output
   -y dry run
   -x sets output path for encrypted chunks
   -d sets database path
   -n sets number of chunks (16-256) per assembly
   -i sets own identifier
+  --signer full fingerprint of the key that signed the keyring of the meta data (default: environment variable LXR_SIGNER)
   -R recursively backup the directory
   -D directory to backup
   -help  Display this list of options
@@ -374,14 +380,15 @@ lists:
 ### lxr_restore - restore file(s) from LXR
 
 ```
-lxr_restore -x chunkpath -d dbpath [-o outpath] [-v] [-i myid] [--sources sinks.json [-m metricspath]] <file1> [<file2>] ...
-       lxr_restore --verify -x chunkpath -d dbpath [-v] [-i myid] [--sources sinks.json] [<file1> ...]
+lxr_restore -x chunkpath -d dbpath [-o outpath] [-v] [-i myid] [--signer fingerprint] [--sources sinks.json [-m metricspath]] <file1> [<file2>] ...
+       lxr_restore --verify -x chunkpath -d dbpath [-v] [-i myid] [--signer fingerprint] [--sources sinks.json] [<file1> ...]
   -v verbose output
   -x sets path for encrypted chunks
   -o sets output path for restored files (default: temp directory)
   -d sets database path
   -n sets number of chunks (16-256) per assembly
   -i sets own identifier
+  --signer full fingerprint of the key that signed the keyring of the meta data (default: environment variable LXR_SIGNER)
   --verify restores into a temporary directory, compares each file with its checksum from the meta data, and removes it; without file names: all files of the identifier
   --sources sets path of a sink configuration: the missing chunks of an assembly are fetched from the sinks into the chunk directory when it is read
   -m sets path of the repository for transfer measurements (with --sources)
@@ -426,10 +433,12 @@ e4379d58904294ab7ab6431191cd9801  test8M
 ### lxr_mount - mount a snapshot as a read-only file system (Linux)
 
 ```
-lxr_mount -x chunkpath -d dbpath [-i myid] [--snapshot latest|<name>] [--subpath dir] [--sources sinks.json [--insecure]] [--cache n] [-v] <mountpoint>
+lxr_mount -x chunkpath -d dbpath [-i myid] [--signer fingerprint] [--snapshot latest|<name>] [--subpath dir] [--sources sinks.json [--insecure]] [--cache n] [-v] <mountpoint>
 ```
 
 Mounts a snapshot of the database with libfuse3 and runs in the foreground until it gets `SIGTERM` or `SIGINT`, or `fusermount3 -u <mountpoint>`. File data is read and verified block by block; a missing chunk or key gives an I/O error, never wrong data. With `--sources`, missing chunks are fetched from the sinks into the chunk directory. The database is not written.
+
+The meta data is encrypted: the mount needs the fingerprint of the signer of the keyring (`--signer` or `LXR_SIGNER`) and, in `GNUPGHOME`, a private key of one of its recipients; with the sidecar they come from Secrets (planned; not yet).
 
 The image `ghcr.io/elykseer/elykseer-ml-mount` ([docker/Dockerfile.mount](docker/Dockerfile.mount)) holds only `lxr_mount` and its libraries; in a container it needs `--device /dev/fuse --cap-add SYS_ADMIN`.
 
@@ -441,11 +450,12 @@ The kernel checks the recorded owner, group and permissions, and other users may
 ### lxr_relkeys - export keys from meta data
 
 ```
-lxr_relkeys -d dbpath [-v] [-x] [-i myid] <file1> [<file2>] ...
+lxr_relkeys -d dbpath [-v] [-x] [-i myid] [--signer fingerprint] <file1> [<file2>] ...
   -v verbose output
   -x XML output
   -d sets database path
   -i sets own identifier
+  --signer full fingerprint of the key that signed the keyring of the meta data (default: environment variable LXR_SIGNER)
   -help  Display this list of options
   --help  Display this list of options
 ```
@@ -471,11 +481,12 @@ verify data against XML schema:
 ### lxr_relfiles - export file meta data
 
 ```
-lxr_relfiles -d dbpath [-v] [-x] [-i myid] <file1> [<file2>] ...
+lxr_relfiles -d dbpath [-v] [-x] [-i myid] [--signer fingerprint] <file1> [<file2>] ...
   -v verbose output
   -x XML output
   -d sets database path
   -i sets own identifier
+  --signer full fingerprint of the key that signed the keyring of the meta data (default: environment variable LXR_SIGNER)
   -help  Display this list of options
   --help  Display this list of options
 ```
@@ -520,7 +531,7 @@ fingerprint (`gpg --list-keys --with-colons`), not by name.
   has already seen: this does not take back keys
 
 A reader names the signer it trusts and accepts no other: whoever can write to the database cannot plant keys of their own.
-The programs do not use the keyring to encrypt the meta data yet; the library does (`Metacrypt`).
+All tools use it: a database made by an earlier version is not read, back up again.
 
 </details>
 

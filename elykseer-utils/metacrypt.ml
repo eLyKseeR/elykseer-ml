@@ -13,11 +13,11 @@ let install (k : Keyring.keys) =
 
 let uninstall () = current := None
 
-let installed () = !current <> None
+let no_keys () = raise (Unreadable "the meta data is encrypted, and no keys are loaded")
 
 let name kind id =
   match !current with
-  | None -> id
+  | None -> no_keys ()
   | Some k -> C.Hmac.Sha3_256.string k.name_key (kind ^ "\000" ^ id)
 
 let json_type = Irmin.Contents.Json_value.t
@@ -26,7 +26,7 @@ let aad path = String.concat "/" path
 
 let seal path value =
   match !current with
-  | None -> value
+  | None -> no_keys ()
   | Some k ->
     let plain = Irmin.Type.to_json_string json_type value in
     let len = String.length plain in
@@ -46,8 +46,7 @@ let is_sealed = function
 
 let unseal path value =
   match !current, is_sealed value with
-  | None, false -> value
-  | None, true -> raise (Unreadable "the entry is encrypted, and there are no keys")
+  | None, _ -> no_keys ()
   | Some _, false -> raise (Unreadable "the entry is not encrypted")
   | Some k, true ->
     let field f = match value with

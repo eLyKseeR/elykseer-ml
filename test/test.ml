@@ -6,22 +6,21 @@ let plain = [
   TestUtils.test;
 ]
 
-(* the same tests with the meta data encrypted *)
-let encrypted (name, cases) =
-  name ^ " (encrypted)",
-  List.filter_map (fun ((n, _, _) as c) -> if n = "read byte ranges" then None else Some c) cases
-  |> List.map (fun (n, speed, f) ->
+(* the meta data is encrypted: every test gets keys of its own *)
+let with_keys (name, cases) =
+  name,
+  List.map (fun (n, speed, f) ->
       n, speed, (fun x ->
           let open Elykseer_utils in
           Metacrypt.install { kid = "test"
                             ; data_key = Elykseer_crypto.(Key256.to_hex (Key256.mk ()))
                             ; name_key = Elykseer_crypto.(Key256.to_hex (Key256.mk ())) };
           Lwt.finalize (fun () -> f x) (fun () -> Metacrypt.uninstall (); Lwt.return ())))
+    cases
 
 let lwt = [
-  TestRelkeys.test;
-  TestUtils.test_lwt;
-  encrypted TestUtils.test_lwt;
+  with_keys TestRelkeys.test;
+  with_keys TestUtils.test_lwt;
   TestKeyring.test_lwt;
   TestMetacrypt.test_lwt;
 ]

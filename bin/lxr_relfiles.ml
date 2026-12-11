@@ -13,12 +13,14 @@ let arg_xml = ref false
 let arg_bm = ref false
 let arg_files = ref []
 let arg_dbpath = ref ""
+let arg_signer = ref ""
 let arg_myid = ref Cli.default_myid
 
 let usage_msg = "lxr_relfiles [-v] [-x] [-i myid] -d dbpath <file1> [<file2>] ..."
 
 let argspec =
   [
+    Keysetup.signer_spec arg_signer;
     ("-v", Arg.Set arg_verbose, "verbose output");
     ("-b", Arg.Set arg_bm, "benchmark");
     ("-x", Arg.Set arg_xml, "XML output");
@@ -168,6 +170,7 @@ let main () = Arg.parse argspec anon_args_fun usage_msg;
                         path_db     = !arg_dbpath;
                         my_id       = myid;
                         trace       = if !arg_verbose then Tracer.stdoutTracerDebug else Tracer.stdoutTracerWarning } in
+        let%lwt () = Keysetup.unlock ~signer:!arg_signer ~db:!arg_dbpath ~my_id:myid in
         let%lwt relfiles = Relfiles.new_map conf in
         if !arg_xml then
           xml_output_blocks !arg_files relfiles

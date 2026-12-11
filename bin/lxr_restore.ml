@@ -9,6 +9,7 @@ open Mlcpp_filesystem
 let arg_verbose = ref false
 let arg_files = ref []
 let arg_dbpath = ref ""
+let arg_signer = ref ""
 let arg_chunkpath = ref ""
 let arg_outpath = ref (Filename.get_temp_dir_name ())
 let arg_myid = ref Cli.default_myid
@@ -26,6 +27,7 @@ let usage_msg = "lxr_restore -x chunkpath -d dbpath [-o outpath] [-v] [-i myid] 
 
 let argspec =
   [
+    Keysetup.signer_spec arg_signer;
     ("-v", Arg.Set arg_verbose, "verbose output");
     ("-x", Arg.Set_string arg_chunkpath, "sets path for encrypted chunks");
     ("-o", Arg.Set_string arg_outpath, "sets output path for restored files (default: temp directory)");
@@ -199,6 +201,7 @@ let main () = Arg.parse argspec anon_args_fun usage_msg;
                     path_db     = !arg_dbpath;
                     my_id       = myid;
                     trace       = tracer } in
+      let%lwt () = Keysetup.unlock ~signer:!arg_signer ~db:!arg_dbpath ~my_id:myid in
       let%lwt src =
         if !arg_sources = "" then Lwt.return None else
           match%lwt Sourcing.load ~insecure:!arg_insecure conf ~configpath:!arg_sources

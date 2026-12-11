@@ -13,6 +13,7 @@ let arg_files = ref []
 let arg_recursive = ref false
 let arg_directory = ref ""
 let arg_dbpath = ref ""
+let arg_signer = ref ""
 let arg_chunkpath = ref ""
 let arg_nchunks = ref 16
 let arg_myid = ref Cli.default_myid
@@ -25,6 +26,7 @@ let fail fmt = Printf.ksprintf (fun m -> incr failures; prerr_endline m) fmt
 
 let argspec =
   [
+    Keysetup.signer_spec arg_signer;
     ("-v", Arg.Set arg_verbose, "verbose output");
     ("-y", Arg.Set arg_dryrun, "dry run");
     ("-x", Arg.Set_string arg_chunkpath, "sets output path for encrypted chunks");
@@ -204,6 +206,9 @@ let main () = Arg.parse argspec anon_args_fun usage_msg;
                   path_db     = !arg_dbpath;
                   my_id       = myid;
                   trace       = tracer } in
+    let%lwt () =
+      if !arg_dryrun && not (Cli.db_exists !arg_dbpath) then Lwt.return (Keysetup.ephemeral ())
+      else Keysetup.unlock ~signer:!arg_signer ~db:!arg_dbpath ~my_id:myid in
     let proc = Processor.prepare_processor conf in
     let%lwt proc' = 
       if !arg_directory = ""

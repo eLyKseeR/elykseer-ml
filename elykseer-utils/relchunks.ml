@@ -190,9 +190,7 @@ let aids db =
   let* d1s = names [!my_id;"relchunks"] in
   let* ls = Lwt_list.map_s (fun d1 ->
       let* ns = names [!my_id;"relchunks";d1] in
-      if not (Metacrypt.installed ()) then Lwt.return ns
-      else
-        Lwt_list.map_s (fun n ->
+      Lwt_list.map_s (fun n ->
             let path = [!my_id;"relchunks";d1;n] in
             let* v = Git_store.find db path in
             match v with

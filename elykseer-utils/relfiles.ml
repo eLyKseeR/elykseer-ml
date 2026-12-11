@@ -210,14 +210,12 @@ let at_snapshot db which =
     with e -> Lwt.return (Error (Printf.sprintf "cannot read snapshot '%s': %s" which (Printexc.to_string e)))
 
 (** hashes: all file hashes of the current identifier in the store. The names
-    in the paths are hidden when the entries are encrypted: the hash is read from the entry *)
+    in the paths are hidden: the hash is read from the entry *)
 let hashes db =
   let%lwt d1s = Git_store.list db [!my_id; "relfiles"] in
   let%lwt hs = Lwt_list.map_s (fun (d1, _) ->
                  let%lwt fs = Git_store.list db [!my_id; "relfiles"; d1] in
-                 if not (Metacrypt.installed ()) then Lwt.return (List.map fst fs)
-                 else
-                   Lwt_list.map_s (fun (name, _) ->
+                 Lwt_list.map_s (fun (name, _) ->
                        let path = [!my_id; "relfiles"; d1; name] in
                        match%lwt Git_store.find db path with
                        | Some (`O _ as v) ->

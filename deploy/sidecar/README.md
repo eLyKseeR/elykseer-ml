@@ -3,8 +3,9 @@
 [pod.yaml](pod.yaml) runs [`lxr_mount`](../../README.md#lxr_mount---mount-a-snapshot-as-a-read-only-file-system-linux)
 next to an application. The application sees the backup read-only below `/lxr/data`.
 
-**Use test data only:** the meta data database holds the encryption keys in plain text, and who can
-read the volume with it, can read the backup. Encrypted meta data is planned.
+**Not working at the moment:** the meta data database is encrypted now (`lxr_keyring`), and the
+mount needs the signer of the keyring and a private key. The sidecar does not get them yet: the next
+step is to take them from Secrets. Use test data only until then.
 
 ## What you need
 

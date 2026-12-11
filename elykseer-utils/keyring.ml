@@ -89,7 +89,7 @@ let load db ~my_id ~signer =
   | Ok signer ->
     let* v = Git_store.find db (repo_path my_id) in
     Lwt.return @@ match v with
-    | None -> Error (Printf.sprintf "no keyring for identity '%s'" my_id)
+    | None -> Error (Printf.sprintf "no keyring for identity '%s': make one with lxr_keyring init" my_id)
     | Some (`O fields) ->
       (match List.assoc_opt "kid" fields, List.assoc_opt "message" fields with
        | Some (`String kid), Some (`String message) ->

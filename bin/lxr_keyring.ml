@@ -14,7 +14,7 @@ let argspec =
   [
     ("-d", Arg.Set_string arg_dbpath, "sets database path");
     ("-i", Arg.Set_string arg_myid, "sets own identifier");
-    ("--signer", Arg.Set_string arg_signer, "full fingerprint of the key that signs the keyring: the only one that is trusted");
+    ("--signer", Arg.Set_string arg_signer, "full fingerprint of the key that signs the keyring: the only one that is trusted (or environment variable LXR_SIGNER)");
     ("--recipient", Arg.String (fun r -> arg_recipients := r :: !arg_recipients),
      "full fingerprint of a key that can read the keyring (init, recipients: at least two, one for recovery)");
   ]
@@ -26,6 +26,7 @@ let main () =
   let cmd = match !arg_words with
     | [ ("init" | "show" | "recipients") as c ] -> c
     | _ -> Cli.usage_error argspec usage_msg "one command is needed: init, show or recipients" in
+  if !arg_signer = "" then arg_signer := Option.value (Sys.getenv_opt "LXR_SIGNER") ~default:"";
   Cli.require argspec usage_msg [ ("-d", !arg_dbpath); ("--signer", !arg_signer) ];
   if cmd = "init" then Cli.note_new_db !arg_dbpath else Cli.require_db !arg_dbpath;
   Cli.warn_default_myid !arg_myid;

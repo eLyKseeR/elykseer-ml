@@ -5,9 +5,8 @@
    entry as authenticated data, so that an entry moved to another path is
    refused. The names in the paths are hidden with HMAC-SHA3-256 under the name key.
 
-   The keys are installed once per process. Without installed keys the entries
-   are stored as they were (plain). shortcut: this plain mode only exists until
-   the tools take their keys from the keyring (M4.4), then it goes.
+   The keys are installed once per process (see Keysetup). Without them every
+   function here raises [Unreadable]: nothing is stored or read plain.
 
    An entry that cannot be read is an error, never "not found": a record that
    is missing is made again, and would replace the one that was damaged or
@@ -18,10 +17,9 @@ exception Unreadable of string
 
 val install : Keyring.keys -> unit
 val uninstall : unit -> unit
-val installed : unit -> bool
 
 (* [name kind id] is the name of [id] in a path: hidden, and different for
-   every kind; [id] itself without keys *)
+   every kind *)
 val name : string -> string -> string
 
 (* the stored value of [json] at [path] *)

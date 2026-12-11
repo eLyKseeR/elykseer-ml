@@ -934,7 +934,7 @@ let test_on_demand _ () =
   Lwt.return ()
 
 (* Reader: any byte range of a backed up file, or an error *)
-let test_reader _ () =
+let reader_test ~recipients () =
   let dir = Filename.temp_dir "lxr_test_reader" "" in
   let path name = Filename.concat dir name in
   let random n = String.init n (fun _ -> Char.chr (Random.int 256)) in
@@ -944,11 +944,24 @@ let test_reader _ () =
   Sys.mkdir (path "src") 0o700;
   List.iter (fun (n, data) ->
       Out_channel.with_open_bin (path ("src/" ^ n)) (fun oc -> output_string oc data)) files;
-  let backup = Filename.concat (Filename.dirname Sys.executable_name) "../bin/lxr_backup.exe" in
-  let backup = if Filename.is_relative backup then Filename.concat (Sys.getcwd ()) backup else backup in
+  let tool name =
+    let t = Filename.concat (Filename.dirname Sys.executable_name) ("../bin/" ^ name ^ ".exe") in
+    Filename.quote (if Filename.is_relative t then Filename.concat (Sys.getcwd ()) t else t) in
+  (* the keyring of the identity, signed by LXR_SIGNER, for the tool and for this process *)
+  let cmd = Printf.sprintf "cd %s && %s init -d db -i 4242 %s > keyring.log 2>&1"
+      (Filename.quote dir) (tool "lxr_keyring")
+      (String.concat " " (List.map (fun r -> "--recipient " ^ r) recipients)) in
+  Alcotest.(check int) "keyring" 0 (Sys.command cmd);
   let cmd = Printf.sprintf "cd %s && %s -x chunks -d db -n 16 -i 4242 -D src > backup.log 2>&1"
-      (Filename.quote dir) (Filename.quote backup) in
+      (Filename.quote dir) (tool "lxr_backup") in
   Alcotest.(check int) "backup" 0 (Sys.command cmd);
+  let%lwt () =
+    let%lwt kr = Keyring.open_repo (path "db") in
+    let%lwt loaded = Keyring.load kr ~my_id:"4242" ~signer:(Sys.getenv "LXR_SIGNER") in
+    let%lwt () = Keyring.close kr in
+    match loaded with
+    | Ok (keys, _) -> Metacrypt.install keys; Lwt.return ()
+    | Error msg -> Alcotest.fail msg in
   let c = { (config ~path_db:(path "db") ()) with path_chunks = path "chunks" } in
   let%lwt db = Relfiles.new_map c in
   let%lwt keys = Relkeys.new_map c in
@@ -996,6 +1009,21 @@ let test_reader _ () =
   let%lwt () = Relfiles.close_map db in
   ignore (Sys.command (Filename.quote_command "rm" ["-rf"; dir]));
   Lwt.return ()
+
+(* the tools need a GnuPG home with keys; skipped without gpg *)
+let test_reader _ () =
+  if not (TestKeyring.have_gpg ()) then (print_endline "  no gpg: skipped"; Lwt.return ())
+  else begin
+    let home = TestKeyring.gpg_home () in
+    Unix.putenv "GNUPGHOME" home;
+    let writer = TestKeyring.new_key "writer" in
+    let recipients = [ TestKeyring.new_key "reader"; TestKeyring.new_key "recovery" ] in
+    Unix.putenv "LXR_SIGNER" writer;
+    Lwt.finalize (reader_test ~recipients) (fun () ->
+        Unix.putenv "LXR_SIGNER" "";
+        ignore (Sys.command ("GNUPGHOME=" ^ home ^ " gpgconf --kill all > /dev/null 2>&1; rm -rf " ^ home));
+        Lwt.return ())
+  end
 
 let test_lwt =
   let open Alcotest_lwt in

@@ -27,7 +27,10 @@ fi
 WORK="$(mktemp -d)"
 P=
 SRV=
+. "${HERE}/keys.sh"
+lxr_keys_setup
 cleanup() {
+  lxr_keys_cleanup
   mountpoint -q "${WORK}/mnt" && fusermount3 -u "${WORK}/mnt"
   [ -n "${P}" ] && kill "${P}" 2> /dev/null
   [ -n "${SRV}" ] && kill "${SRV}" 2> /dev/null
@@ -48,7 +51,7 @@ check() {
   fi
 }
 
-backup() { "${BIN}/lxr_backup.exe" -x chunks -d db -n 16 -i "${MYID}" "$@" > backup.log 2>&1; }
+backup() { lxr_keyring_init "${BIN}" db "${MYID}"; "${BIN}/lxr_backup.exe" -x chunks -d db -n 16 -i "${MYID}" "$@" > backup.log 2>&1; }
 # starts a mount on mnt; fails if it does not come up
 start() {
   "${BIN}/lxr_mount.exe" -d db -i "${MYID}" "$@" mnt > mount.log 2>&1 &
