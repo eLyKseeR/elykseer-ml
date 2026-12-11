@@ -143,24 +143,44 @@ jobs:
         working-directory: it/temp
         run: md5sum -c ../md5sums
 
-  # a job of its own: it needs FUSE, and root to allow the user "coq" to mount
+  # FUSE needs a device, a capability and one line set by root; the runner does not
+  # give a job container another user. So, as in Sinks.yaml, a container next to the
+  # job is started through the docker daemon, with a copy of the checkout
   mount-tests:
-    runs-on: docker
+    runs-on: ubuntu-latest
     container:
-      # keep the tag in sync with ARG BASE_VERSION in docker/Dockerfile
-      image: ghcr.io/elykseer/elykseer-ml-base:8
-      options: --user root --device /dev/fuse --cap-add SYS_ADMIN --security-opt apparmor:unconfined
+      image: node:22-bookworm
+      env:
+        DOCKER_HOST: tcp://localhost:2375
     timeout-minutes: 30
+    env:
+      # keep the tag in sync with ARG BASE_VERSION in docker/Dockerfile
+      BASE_IMAGE: ghcr.io/elykseer/elykseer-ml-base:8
     steps:
       - name: Checkout
         uses: https://code.sbclab.net/actions/forgejo_checkout@v4
 
-      - name: Build, and mount tests (lxr_mount) as "coq"
+      - name: Install the docker CLI
+        run: apt-get update -q && apt-get install -y -q docker.io
+
+      - name: Build, and mount tests (lxr_mount)
         run: |
-          echo user_allow_other >> /etc/fuse.conf
-          chown -R coq:coq .
-          HOME=/home/coq LXR_REQUIRE_FUSE=1 runuser -u coq -- bash -ec '
-            eval "$(opam env)"
-            dune build
-            bash test/test_mount.sh _build/default/bin
-          '
+          # a job that timed out leaves its container: the daemon is the host's
+          docker rm -f lxr-mount-test || true
+          docker run -d --name lxr-mount-test --user root --device /dev/fuse --cap-add SYS_ADMIN \
+            --security-opt apparmor:unconfined "${BASE_IMAGE}" sleep infinity
+          docker cp . lxr-mount-test:/work
+          docker exec lxr-mount-test bash -ec '
+            echo user_allow_other >> /etc/fuse.conf
+            chown -R coq:coq /work
+            runuser -u coq -- bash -ec "
+              export HOME=/home/coq OPAMROOT=/home/coq/.opam OPAMSWITCH=lxr OPAMROOTISOK=1 LXR_REQUIRE_FUSE=1
+              cd /work
+              eval \$(opam env)
+              dune build
+              bash test/test_mount.sh _build/default/bin
+            "'
+
+      - name: Remove the test container
+        if: always()
+        run: docker rm -f lxr-mount-test || true
