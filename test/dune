@@ -11,6 +11,7 @@
  (deps
   test_cli.sh
   test_sinks.sh
+  keys.sh
   (glob_files servers/*)
   %{exe:sinkctl.exe}
   %{exe:dbtool.exe}

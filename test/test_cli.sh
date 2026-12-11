@@ -11,7 +11,7 @@ HERE="$(cd "$(dirname "$0")" && pwd)"
 SINKCTL="${REALBIN}/../test/sinkctl.exe"
 DBTOOL="${REALBIN}/../test/dbtool.exe"
 WORK="$(mktemp -d)"
-. "${HERE}/keys.sh"
+. "${HERE}/keys.sh" || exit 1
 lxr_keys_setup
 trap '[ -n "${SRV:-}" ] && kill "${SRV}"; lxr_keys_cleanup; rm -rf "${WORK}"' EXIT
 cd "${WORK}"

@@ -27,7 +27,7 @@ fi
 WORK="$(mktemp -d)"
 P=
 SRV=
-. "${HERE}/keys.sh"
+. "${HERE}/keys.sh" || exit 1
 lxr_keys_setup
 cleanup() {
   lxr_keys_cleanup

@@ -15,7 +15,7 @@ ENTRY="$(cat "$3")"
 HERE="$(cd "$(dirname "$0")" && pwd)"
 WORK="$(mktemp -d)"
 # the keys of the meta data: those of the caller, or of our own
-. "${HERE}/keys.sh"
+. "${HERE}/keys.sh" || exit 1
 OWNKEYS=
 if [ -z "${LXR_SIGNER:-}" ]; then lxr_keys_setup; OWNKEYS=1; fi
 trap '[ -n "${OWNKEYS}" ] && lxr_keys_cleanup; rm -rf "${WORK}"' EXIT
