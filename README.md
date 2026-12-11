@@ -495,6 +495,35 @@ verify data against XML schema:
 
 </details>
 
+<details>
+<summary>Keyring for the meta data</summary>
+
+### lxr_keyring - keys that encrypt the meta data of an identity
+
+```
+lxr_keyring init|show|recipients -d dbpath -i myid --signer fingerprint [--recipient fingerprint]...
+  -d sets database path
+  -i sets own identifier
+  --signer full fingerprint of the key that signs the keyring: the only one that is trusted
+  --recipient full fingerprint of a key that can read the keyring
+```
+
+The keyring holds two random keys of an identity (one to encrypt entries, one to hide their names). It is stored in
+the database as an OpenPGP message, encrypted to the recipients and signed. GnuPG makes the keys: the secret key of the signer
+is needed to write, the secret key of one recipient to read (`GNUPGHOME`). Keys are named by their full
+fingerprint (`gpg --list-keys --with-colons`), not by name.
+
+- `init` makes the keys; at least two different recipients are required, one of them a recovery key that is kept
+  offline: **without a private key of a recipient everything that is encrypted with these keys is lost**
+- `show` prints the key id, the signer and the recipients, never the keys
+- `recipients` encrypts the same keys to another list of recipients. A recipient that is removed can still read what it
+  has already seen: this does not take back keys
+
+A reader names the signer it trusts and accepts no other: whoever can write to the database cannot plant keys of their own.
+The keyring is not used to encrypt the meta data yet.
+
+</details>
+
 # copyright
 
 Copyright 2022-2026 by Alexander Diemand

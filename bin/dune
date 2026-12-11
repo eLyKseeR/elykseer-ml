@@ -120,3 +120,14 @@
  (link_flags (-cclib -lfuse3))
  (libraries elykseer elykseer_base elykseer_utils unix)
 )
+
+(executable
+ (public_name lxr_keyring)
+ (package elykseer)
+ (name lxr_keyring)
+ (instrumentation (backend bisect_ppx))
+ (modules lxr_keyring)
+ (preprocess (pps lwt_ppx))
+ (ocamlopt_flags -O3 -cclib -s)
+ (libraries elykseer elykseer_base elykseer_utils)
+)

@@ -1,6 +1,6 @@
 (test
  (name test)
- (modules testPBT test testAssembly testRelkeys testSecurity testUtils testSlot)
+ (modules testPBT test testAssembly testRelkeys testSecurity testUtils testSlot testKeyring)
  (preprocess (pps lwt_ppx))
  (deps ../sinks.json %{exe:../bin/lxr_backup.exe})
  (libraries alcotest alcotest-lwt qcheck qcheck-alcotest elykseer elykseer_base elykseer_utils elykseer_crypto mlcpp_cstdio mlcpp_chrono unix yojson)
@@ -19,7 +19,8 @@
   %{exe:../bin/lxr_distribute.exe}
   %{exe:../bin/lxr_probe.exe}
   %{exe:../bin/lxr_audit.exe}
-  %{exe:../bin/lxr_respond.exe})
+  %{exe:../bin/lxr_respond.exe}
+  %{exe:../bin/lxr_keyring.exe})
  (action (run bash %{dep:test_cli.sh} ../bin)))
 
 (executable

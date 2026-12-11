@@ -673,6 +673,34 @@ else
   echo "  skip  listing contents (no git)"
 fi
 
+echo "lxr_keyring"
+if command -v gpg > /dev/null; then
+  # short path: the socket of gpg-agent lies in it
+  export GNUPGHOME="$(mktemp -d /tmp/lxrk.XXXXXX)"
+  trap '[ -n "${SRV:-}" ] && kill "${SRV}"; gpgconf --kill all 2>/dev/null; rm -rf "${WORK}" "${GNUPGHOME}"' EXIT
+  for n in writer reader recovery other; do
+    gpg --batch --pinentry-mode loopback --passphrase '' --quick-gen-key "$n" default default never > /dev/null 2>&1
+  done
+  fpr() { gpg --batch --with-colons --list-keys "=$1" 2> /dev/null | awk -F: '$1=="fpr"{print $10; exit}'; }
+  W=$(fpr writer) R=$(fpr reader) C=$(fpr recovery) O=$(fpr other)
+  kr() { local c=$1; shift; "${BIN}/lxr_keyring.exe" "$c" -d krdb -i "${MYID}" "$@"; }
+  expect 2 "no command is a usage error" "${BIN}/lxr_keyring.exe" -d krdb --signer "$W"
+  expect 2 "no signer is a usage error" kr init --recipient "$R" --recipient "$C"
+  expect 2 "show without a database is a usage error" kr show --signer "$W"
+  expect 1 "init with one recipient fails" kr init --signer "$W" --recipient "$R"
+  expect 1 "init with a name instead of a fingerprint fails" kr init --signer "$W" --recipient reader --recipient "$C"
+  expect 0 "init" kr init --signer "$W" --recipient "$R" --recipient "$C"
+  expect 1 "init again fails" kr init --signer "$W" --recipient "$R" --recipient "$C"
+  expect 0 "show" kr show --signer "$W"
+  check "show lists the recipients" bash -c "grep -q '${R}' out.log && grep -q '${C}' out.log"
+  check "show does not print keys" bash -c "! grep -qiE '[0-9a-f]{64}' out.log"
+  expect 1 "another signer is refused" kr show --signer "$O"
+  expect 0 "change of recipients" kr recipients --signer "$W" --recipient "$R" --recipient "$C" --recipient "$O"
+  expect 1 "one recipient only is refused" kr recipients --signer "$W" --recipient "$R"
+else
+  echo "  skip  keyring (no gpg)"
+fi
+
 if [ "${NFAIL}" -gt 0 ]; then
   echo "${NFAIL} command line test(s) failed"
   exit 1

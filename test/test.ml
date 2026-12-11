@@ -9,6 +9,7 @@ let plain = [
 let lwt = [
   TestRelkeys.test;
   TestUtils.test_lwt;
+  TestKeyring.test_lwt;
 ]
 
 (* Alcotest exits 1 when a name filter (`test NAME ...`) matches nothing in a
