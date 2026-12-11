@@ -69,18 +69,31 @@ echo "test data"
 # a database and, as the only place with the chunks, the directory of a sink
 docker run --rm "${BUILD}" bash -ec '
   eval "$(opam env)"
-  dune build bin/lxr_backup.exe >&2
+  dune build bin/lxr_backup.exe bin/lxr_keyring.exe >&2
   B="$PWD/_build/default/bin"
+  # keys of the meta data: a signer, and a reader whose private key the sidecar gets
+  export GNUPGHOME=$(mktemp -d /tmp/lxrk.XXXXXX)
+  for n in writer reader recovery; do
+    gpg --batch --pinentry-mode loopback --passphrase "" --quick-gen-key $n default default never > /dev/null 2>&1
+  done
+  fpr() { gpg --batch --with-colons --list-keys "=$1" 2> /dev/null | awk -F: "\$1==\"fpr\"{print \$10; exit}"; }
+  export LXR_SIGNER=$(fpr writer)
   mkdir -p /tmp/data/src/sub && cd /tmp/data
   head -c 9000000 /dev/urandom > src/big
   echo hello > src/sub/hello
   : > src/empty
   ln -s sub/hello src/link
+  "$B/lxr_keyring.exe" init -d db -i kindtest --recipient $(fpr reader) --recipient $(fpr recovery) >&2
   "$B/lxr_backup.exe" -x sink -d db -n 16 -i kindtest -D src -R >&2
+  mkdir keys
+  gpg --batch --export-secret-keys $(fpr reader) > keys/reader.asc 2> /dev/null
+  gpg --batch --export $LXR_SIGNER > keys/signer.asc
+  echo $LXR_SIGNER > signer.fpr
+  gpgconf --kill all
   md5sum src/big src/sub/hello src/empty > sums
   echo "{ \"sinks\": [ { \"type\": \"FS\", \"name\": \"s\", \"credentials\": { \"user\": \"*\" }, \"access\": { \"basepath\": \"/repo/sink\" } } ] }" > sinks.json
-  tar czf - db sink sums sinks.json' > "${WORK}/data.tgz"
-tar xzf "${WORK}/data.tgz" -C "${WORK}" sums sinks.json
+  tar czf - db sink sums sinks.json keys signer.fpr' > "${WORK}/data.tgz"
+tar xzf "${WORK}/data.tgz" -C "${WORK}" sums sinks.json keys signer.fpr
 
 echo "cluster"
 kind delete cluster --name "${CLUSTER}" > /dev/null 2>&1 || true
@@ -122,12 +135,14 @@ K wait --for=condition=Ready pod/filler --timeout=180s > /dev/null
 K exec -i filler -- tar xzf - -C /repo < "${WORK}/data.tgz"
 K delete pod filler --wait=true > /dev/null
 K create secret generic lxr-sinks --from-file="${WORK}/sinks.json" > /dev/null
+K create secret generic lxr-keys --from-file="${WORK}/keys/reader.asc" --from-file="${WORK}/keys/signer.asc" > /dev/null
 
 echo "pod with the sidecar"
 # the manifest of the example, with the images of this test
 sed -e "s|ghcr.io/elykseer/elykseer-ml-mount:main|${IMAGE}|" \
     -e "s|debian:trixie-slim|${IMAGE}|" \
     -e "s|value: \"change-me\"|value: kindtest|" \
+    -e "s|value: \"change-me-signer\"|value: \"$(cat "${WORK}/signer.fpr")\"|" \
     deploy/sidecar/pod.yaml > "${WORK}/pod.yaml"
 K apply -f "${WORK}/pod.yaml" > /dev/null
 check "the pod gets ready" K wait --for=condition=Ready "pod/${POD}" --timeout=180s

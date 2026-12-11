@@ -18,6 +18,10 @@ spec:
           value: "change-me"
         - name: LXR_SNAPSHOT
           value: latest
+        - name: LXR_SIGNER      # full fingerprint of the key that signed the keyring (public)
+          value: "change-me-signer"
+        - name: GNUPGHOME       # in memory: the private key never reaches a disk
+          value: /gnupg
       command: ["/bin/sh", "-ec"]
       args:
         - |
@@ -25,6 +29,9 @@ spec:
           # being deleted: remove it before mounting, and again however lxr_mount ends
           unmount() { umount -l /lxr/data 2>/dev/null || true; }
           unmount
+          # the private key of a reader of the keyring, and the public key of the signer
+          chmod 700 "$GNUPGHOME"
+          gpg --batch --import /keys/reader.asc /keys/signer.asc
           mkdir -p /lxr/data
           lxr_mount -x /cache -d /repo/db -i "$LXR_ID" --snapshot "$LXR_SNAPSHOT" \
             --sources /sinks/sinks.json /lxr/data &
@@ -42,6 +49,8 @@ spec:
       volumeMounts:
         - { name: repo, mountPath: /repo, readOnly: true }
         - { name: sinks, mountPath: /sinks, readOnly: true }
+        - { name: keys, mountPath: /keys, readOnly: true }
+        - { name: gnupg, mountPath: /gnupg }
         - { name: cache, mountPath: /cache }
         - { name: lxr, mountPath: /lxr, mountPropagation: Bidirectional }
 
@@ -54,7 +63,7 @@ spec:
         - { name: lxr, mountPath: /lxr, mountPropagation: HostToContainer, readOnly: true }
 
   volumes:
-    - name: repo                # meta data database in "db"; holds the keys
+    - name: repo                # meta data database in "db" (encrypted)
       persistentVolumeClaim:
         claimName: lxr-repo
         readOnly: true
@@ -62,6 +71,12 @@ spec:
       secret:
         secretName: lxr-sinks
         defaultMode: 0400       # lxr refuses inline secrets that others can read
+    - name: keys                # kubectl create secret generic lxr-keys --from-file=reader.asc --from-file=signer.asc
+      secret:
+        secretName: lxr-keys
+        defaultMode: 0400
+    - name: gnupg
+      emptyDir: { medium: Memory }
     - name: cache               # fetched chunks (encrypted); they are not cleaned up
       emptyDir: {}
     - name: lxr

@@ -3,9 +3,9 @@
 [pod.yaml](pod.yaml) runs [`lxr_mount`](../../README.md#lxr_mount---mount-a-snapshot-as-a-read-only-file-system-linux)
 next to an application. The application sees the backup read-only below `/lxr/data`.
 
-**Not working at the moment:** the meta data database is encrypted now (`lxr_keyring`), and the
-mount needs the signer of the keyring and a private key. The sidecar does not get them yet: the next
-step is to take them from Secrets. Use test data only until then.
+The meta data database is encrypted (see [`lxr_keyring`](../../README.md)). The sidecar gets the
+private key of a reader from a Secret, and keeps it only in memory (`emptyDir` with
+`medium: Memory`, used as `GNUPGHOME`).
 
 ## What you need
 
@@ -21,7 +21,18 @@ step is to take them from Secrets. Use test data only until then.
    kubectl create secret generic lxr-sinks --from-file=sinks.json
    ```
 
-4. In `pod.yaml`: your identifier in `LXR_ID`, and your application instead of `app`.
+4. A secret with the keys of the keyring: `reader.asc`, the secret key of a **dedicated reader key
+   without passphrase** (one of the recipients of the keyring, not your recovery key), and
+   `signer.asc`, the public key of the signer:
+
+   ```
+   gpg --export-secret-keys <reader-fingerprint> > reader.asc
+   gpg --export <signer-fingerprint> > signer.asc
+   kubectl create secret generic lxr-keys --from-file=reader.asc --from-file=signer.asc
+   ```
+
+5. In `pod.yaml`: your identifier in `LXR_ID`, the full fingerprint of the signer in `LXR_SIGNER`,
+   and your application instead of `app`.
 
 ```
 kubectl apply -f pod.yaml

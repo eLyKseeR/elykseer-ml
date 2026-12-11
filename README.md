@@ -438,7 +438,7 @@ lxr_mount -x chunkpath -d dbpath [-i myid] [--signer fingerprint] [--snapshot la
 
 Mounts a snapshot of the database with libfuse3 and runs in the foreground until it gets `SIGTERM` or `SIGINT`, or `fusermount3 -u <mountpoint>`. File data is read and verified block by block; a missing chunk or key gives an I/O error, never wrong data. With `--sources`, missing chunks are fetched from the sinks into the chunk directory. The database is not written.
 
-The meta data is encrypted: the mount needs the fingerprint of the signer of the keyring (`--signer` or `LXR_SIGNER`) and, in `GNUPGHOME`, a private key of one of its recipients; with the sidecar they come from Secrets (planned; not yet).
+The meta data is encrypted: the mount needs the fingerprint of the signer of the keyring (`--signer` or `LXR_SIGNER`) and, in `GNUPGHOME`, a private key of one of its recipients; with the sidecar they come from Secrets (see [deploy/sidecar](deploy/sidecar/README.md)).
 
 The image `ghcr.io/elykseer/elykseer-ml-mount` ([docker/Dockerfile.mount](docker/Dockerfile.mount)) holds only `lxr_mount` and its libraries; in a container it needs `--device /dev/fuse --cap-add SYS_ADMIN`.
 
