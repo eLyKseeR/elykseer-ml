@@ -27,6 +27,7 @@ type config struct {
 	cacheRoot  string // chunks that were fetched
 	mountBin   string // lxr_mount
 	gpgBin     string
+	direct     bool // volumes with the attributes of the repository in them, not under a policy
 	mountWait  time.Duration
 	unmountEnd time.Duration
 }
@@ -42,6 +43,7 @@ type driver struct {
 	csi.UnimplementedIdentityServer
 	csi.UnimplementedNodeServer
 	cfg       config
+	api       kubeAPI // nil: no access to the Kubernetes API
 	version   string
 	start     startFunc
 	run       runFunc
@@ -110,11 +112,30 @@ func (d *driver) NodePublishVolume(ctx context.Context, req *csi.NodePublishVolu
 	if req.GetVolumeCapability().GetMount() == nil {
 		return nil, status.Error(codes.InvalidArgument, "only a file system can be mounted, no block device")
 	}
-	spec, err := parseSpec(req.GetVolumeContext())
+	attr, sec := req.GetVolumeContext(), req.GetSecrets()
+	if attr["repositoryRef"] != "" {
+		// a repository of the cluster: the policies decide, the secret is the one of the repository
+		if d.api == nil {
+			return nil, status.Error(codes.FailedPrecondition, "this plugin cannot read the Kubernetes API")
+		}
+		var err error
+		if attr, sec, err = resolveRef(d.api, attr); err != nil {
+			code := codes.Internal
+			if _, denied := err.(errDenied); denied {
+				code = codes.PermissionDenied
+			} else if strings.Contains(err.Error(), "cannot be used") {
+				code = codes.InvalidArgument
+			}
+			log.Printf("publish %s refused: %v", req.GetTargetPath(), err)
+			return nil, status.Error(code, strings.ToValidUTF8(err.Error(), "?"))
+		}
+	} else if !d.cfg.direct {
+		return nil, status.Error(codes.PermissionDenied, "volumes need a 'repositoryRef' (directVolumes is off)")
+	}
+	spec, err := parseSpec(attr)
 	if err != nil {
 		return nil, status.Error(codes.InvalidArgument, err.Error())
 	}
-	sec := req.GetSecrets()
 	for _, n := range []string{secretReader, secretSigner} {
 		if v := sec[n]; v == "" || len(v) > secretMax {
 			return nil, status.Errorf(codes.InvalidArgument, "the secret of the volume needs '%s'", n)

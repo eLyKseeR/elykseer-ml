@@ -4,7 +4,7 @@ metadata:
   name: {{ include "lxr-csi.driverName" . }}
 spec:
   attachRequired: false
-  podInfoOnMount: false
+  podInfoOnMount: true     # the namespace of the pod, for the policies
   fsGroupPolicy: None
   volumeLifecycleModes:
     - Persistent

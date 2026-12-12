@@ -90,7 +90,7 @@ func setup(t *testing.T) (*driver, *fake, string) {
 	f := &fake{mounted: map[string]bool{}}
 	d := newDriver(config{nodeID: "n1", reposRoot: filepath.Join(root, "repos"),
 		stateRoot: filepath.Join(root, "state"), cacheRoot: filepath.Join(root, "cache"),
-		mountBin: "lxr_mount", gpgBin: "gpg", mountWait: 2 * time.Second, unmountEnd: 50 * time.Millisecond}, "test")
+		mountBin: "lxr_mount", gpgBin: "gpg", direct: true, mountWait: 2 * time.Second, unmountEnd: 50 * time.Millisecond}, "test")
 	d.start, d.run, d.isMounted, d.unmount = f.start, f.run, f.isMounted, f.unmount
 	return d, f, root
 }

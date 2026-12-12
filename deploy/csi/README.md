@@ -42,6 +42,55 @@ The attributes of a volume:
 | `snapshot` | `latest` (default), or the name of a snapshot |
 | `subPath` | mounts this directory of the snapshot only |
 
+## Repositories and policies: who may mount what
+
+The volumes above carry the path, the identity and the signer themselves, and the plugin mounts
+what they say. To control access from Kubernetes, the cluster admin makes two kinds of objects
+(cluster scoped, group `lxr.elykseer.org/v1alpha1`), and sets `directVolumes: false` in the chart,
+so that only these volumes are mounted:
+
+```yaml
+apiVersion: lxr.elykseer.org/v1alpha1
+kind: LxrRepository
+metadata: { name: team-data }
+spec:
+  path: example/db            # below the repositories of the plugin
+  identity: change-me
+  signer: change-me-signer
+  secretRef: { name: lxr-keys-example }   # in the namespace of the plugin: reader.asc, signer.asc, sinks.json
+---
+apiVersion: lxr.elykseer.org/v1alpha1
+kind: LxrAccessPolicy
+metadata: { name: team-data-team-a }
+spec:
+  repository: team-data
+  namespaces: [team-a]
+  snapshots: ["latest", "2026-*"]   # globs; none: all
+  subPaths: ["docs"]                # with everything below; none: the whole repository
+```
+
+A pod then names the repository, and has no secret (see [example-ref.yaml](example-ref.yaml)):
+
+```yaml
+  volumes:
+    - name: backup
+      csi:
+        driver: lxr.csi.elykseer.org
+        readOnly: true
+        volumeAttributes: { repositoryRef: team-data, snapshot: latest, subPath: docs }
+```
+
+* **The default is no.** A pod can mount a repository only if a policy of that repository lists the
+  namespace of the pod (`*` is every namespace) and covers the snapshot and the sub path. Otherwise
+  the pod stays in `ContainerCreating`, and its events say `no policy allows namespace ...`.
+* The namespace is the one the kubelet reports for the pod. The keys stay in the namespace of the
+  plugin: the pod and its namespace never see them.
+* The plugin reads the objects and the secret through the Kubernetes API (its role is in the chart:
+  get and list of the two kinds, get of secrets in its own namespace). A policy applies at the next
+  mount; mounts that exist stay.
+* The policies are a limit of the cluster. The cryptographic separation is per identity only: whoever
+  has the keys of an identity reads all of it.
+
 ## Behaviour
 
 * The volume is read-only; the kernel checks the recorded owner, group and permissions of every
@@ -60,4 +109,5 @@ The attributes of a volume:
 ## Test
 
 `test/test_kind.sh` installs the chart in a [kind](https://kind.sigs.k8s.io) cluster and reads a
-backup from pods that are not privileged.
+backup from pods that are not privileged; with a repository and policies, it checks that one namespace
+mounts, another is refused, and a sub path outside a policy is refused.

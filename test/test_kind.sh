@@ -298,6 +298,107 @@ csi_pod
 check "the pod gets ready" K wait --for=condition=Ready pod/csi-pv --timeout=180s
 check "it reads the files" csi_files
 
+echo "the plugin: repositories and policies"
+SIGNER=$(cat "${WORK}/signer.fpr")
+for ns in team-a team-b team-c; do K create namespace "${ns}" > /dev/null; done
+K apply -f - > /dev/null <<EOF
+apiVersion: lxr.elykseer.org/v1alpha1
+kind: LxrRepository
+metadata: { name: kindtest }
+spec:
+  path: kindtest/db
+  identity: kindtest
+  signer: "${SIGNER}"
+  secretRef: { name: lxr-keys-kindtest }
+---
+apiVersion: lxr.elykseer.org/v1alpha1
+kind: LxrAccessPolicy
+metadata: { name: kindtest-team-a }
+spec: { repository: kindtest, namespaces: [team-a] }
+---
+apiVersion: lxr.elykseer.org/v1alpha1
+kind: LxrAccessPolicy
+metadata: { name: kindtest-team-c }
+spec: { repository: kindtest, namespaces: [team-c], subPaths: ["src/sub"] }
+EOF
+check "the repository is listed" test "$(K get lxrrepositories -o name | wc -l)" -eq 1
+# a pod with an inline volume that names the repository: it has no secret
+ref_pod() {   # namespace, name, sub path
+  K apply -n "$1" -f - > /dev/null <<EOF
+apiVersion: v1
+kind: Pod
+metadata: { name: $2 }
+spec:
+  containers:
+    - name: app
+      image: ${IMAGE}
+      imagePullPolicy: Never
+      command: ["sleep", "infinity"]
+      volumeMounts: [ { name: backup, mountPath: /lxr/data, readOnly: true } ]
+  volumes:
+    - name: backup
+      csi:
+        driver: lxr.csi.elykseer.org
+        readOnly: true
+        volumeAttributes: { repositoryRef: kindtest, subPath: "$3" }
+EOF
+}
+denied() {   # namespace, pod: the pod is refused by the plugin, with the reason
+  for _ in $(seq 120); do
+    K -n "$1" get events --field-selector "involvedObject.name=$2" -o jsonpath='{.items[*].message}' | grep -q "no policy allows namespace '$1'" && return 0
+    sleep 1
+  done
+  return 1
+}
+ref_pod team-a ref-a ""
+ref_pod team-b ref-b ""
+ref_pod team-c ref-c-out "src"
+ref_pod team-c ref-c-in "src/sub"
+check "team-a: the pod gets ready" K -n team-a wait --for=condition=Ready pod/ref-a --timeout=180s
+ref_files() { K -n "$1" exec -i "$2" -- sh -c 'cd /lxr/data && md5sum -c --quiet -' < "${WORK}/sums"; }
+check "team-a: it reads the files" ref_files team-a ref-a
+check "team-b: no policy, the plugin refuses" denied team-b ref-b
+check "team-b: the pod is not running" test "$(K -n team-b get pod ref-b -o jsonpath='{.status.phase}')" = Pending
+check "team-c: a sub path outside of the policy is refused" denied team-c ref-c-out
+check "team-c: a sub path of the policy is mounted" K -n team-c wait --for=condition=Ready pod/ref-c-in --timeout=180s
+check "team-c: and shows only that directory" test "$(K -n team-c exec ref-c-in -- cat /lxr/data/hello)" = hello
+
+echo "the plugin: direct volumes are switched off"
+check "helm upgrade" helm --kube-context "kind-${CLUSTER}" upgrade lxr-csi deploy/csi/chart -n lxr-system \
+  --set image.repository=lxr-csi --set image.tag=it --set image.pullPolicy=Never --set repositories.hostPath="${REPOS}" --set directVolumes=false --wait --timeout 3m
+K -n team-a create secret generic lxr-keys-kindtest --from-file="${WORK}/keys/reader.asc" --from-file="${WORK}/keys/signer.asc" > /dev/null
+K apply -n team-a -f - > /dev/null <<EOF
+apiVersion: v1
+kind: Pod
+metadata: { name: direct-a }
+spec:
+  containers:
+    - name: app
+      image: ${IMAGE}
+      imagePullPolicy: Never
+      command: ["sleep", "infinity"]
+      volumeMounts: [ { name: backup, mountPath: /lxr/data, readOnly: true } ]
+  volumes:
+    - name: backup
+      csi:
+        driver: lxr.csi.elykseer.org
+        readOnly: true
+        volumeAttributes: { repository: kindtest/db, identity: kindtest, signer: "${SIGNER}" }
+        nodePublishSecretRef: { name: lxr-keys-kindtest }
+EOF
+direct_refused() {
+  for _ in $(seq 120); do
+    K -n team-a get events --field-selector involvedObject.name=direct-a -o jsonpath='{.items[*].message}' | grep -q "directVolumes is off" && return 0
+    sleep 1
+  done
+  return 1
+}
+check "a volume with direct attributes is refused" direct_refused
+# the plugin was started again: the mounts of the pods before it ended (the known limit), a new pod mounts
+ref_pod team-a ref-a2 ""
+check "but a named repository still works for team-a" K -n team-a wait --for=condition=Ready pod/ref-a2 --timeout=180s
+check "and reads the files" ref_files team-a ref-a2
+
 if [ "${NFAIL}" -gt 0 ]; then
   echo "${NFAIL} Kubernetes test(s) failed"
   exit 1

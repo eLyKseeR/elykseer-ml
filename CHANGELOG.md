@@ -8,6 +8,10 @@
   as a read-only volume, from a persistent volume or inline. Only the plugin pod is privileged. The keys of
   the keyring come from a Secret, and are in memory from the mount to the unmount. New image
   `docker/Dockerfile.csi`; the kind job image has helm now (`elykseer-ml-kind:2`)
+- CSI plugin: access control from Kubernetes. Objects `LxrRepository` (path, identity, signer and key secret of a
+  repository) and `LxrAccessPolicy` (which namespaces may mount it, which snapshots and sub paths); a volume
+  names its repository (`repositoryRef`) and has no secret. Default deny; with `directVolumes: false` in the
+  chart only such volumes are mounted
 
 ### Change
 

@@ -21,6 +21,8 @@ var (
 	reIdentity = regexp.MustCompile(`^[A-Za-z0-9._-]{1,128}$`)
 	reSigner   = regexp.MustCompile(`^[0-9A-Fa-f]{40,64}$`)
 	reSnapshot = regexp.MustCompile(`^[A-Za-z0-9._:-]{1,128}$`)
+	// a name of Kubernetes (a DNS subdomain): it goes into the path of a request to the API
+	reName = regexp.MustCompile(`^[a-z0-9]([-a-z0-9.]{0,251}[a-z0-9])?$`)
 )
 
 // the names of the files in the secret of a volume
@@ -43,7 +45,7 @@ func parseSpec(attr map[string]string) (volumeSpec, error) {
 		s.snapshot = "latest"
 	}
 	switch {
-	case s.repository == "" || !filepath.IsLocal(s.repository):
+	case s.repository == "" || !filepath.IsLocal(s.repository) || filepath.Clean(s.repository) != s.repository:
 		return s, fmt.Errorf("attribute 'repository' must be a relative path inside the repositories")
 	case !reIdentity.MatchString(s.identity):
 		return s, fmt.Errorf("attribute 'identity' is missing or has characters that are not allowed")
@@ -51,7 +53,7 @@ func parseSpec(attr map[string]string) (volumeSpec, error) {
 		return s, fmt.Errorf("attribute 'signer' must be the full fingerprint of the signer of the keyring")
 	case !reSnapshot.MatchString(s.snapshot):
 		return s, fmt.Errorf("attribute 'snapshot' is not a snapshot name")
-	case s.subPath != "" && !filepath.IsLocal(s.subPath):
+	case s.subPath != "" && (!filepath.IsLocal(s.subPath) || filepath.Clean(s.subPath) != s.subPath):
 		return s, fmt.Errorf("attribute 'subPath' must be a relative path")
 	}
 	return s, nil

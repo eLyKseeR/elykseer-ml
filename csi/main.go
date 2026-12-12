@@ -31,6 +31,7 @@ func main() {
 	flag.StringVar(&cfg.mountBin, "lxr-mount", "/usr/local/bin/lxr_mount", "the program that mounts")
 	flag.StringVar(&cfg.gpgBin, "gpg", "gpg", "the GnuPG program")
 	flag.DurationVar(&cfg.mountWait, "mount-wait", 60*time.Second, "how long a mount may take")
+	flag.BoolVar(&cfg.direct, "direct-volumes", true, "volumes may carry the attributes of the repository themselves (they are not under a policy)")
 	showVersion := flag.Bool("version", false, "prints the version")
 	flag.Parse()
 	cfg.unmountEnd = 10 * time.Second
@@ -49,6 +50,11 @@ func main() {
 		log.Fatal(err)
 	}
 	d := newDriver(cfg, version)
+	if k, err := inCluster(); err == nil {
+		d.api = k
+	} else {
+		log.Printf("no access to the Kubernetes API (%v): volumes cannot name a repository", err)
+	}
 	srv := grpc.NewServer()
 	csi.RegisterIdentityServer(srv, d)
 	csi.RegisterNodeServer(srv, d)

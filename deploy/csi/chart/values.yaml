@@ -20,6 +20,11 @@ repositories:
 # (in the namespace of the pod). The keys of the secret are what protects the backup.
 inlineVolumes: true
 
+# Volumes that carry the attributes of a repository themselves (see the examples, and their
+# secret with nodePublishSecretRef) are not under a policy. Set this to false so that only
+# volumes that name an LxrRepository ("repositoryRef") are mounted, and the policies apply.
+directVolumes: true
+
 nodeSelector: {}
 tolerations: []
 resources: {}
