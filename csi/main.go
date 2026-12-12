@@ -32,6 +32,7 @@ func main() {
 	flag.StringVar(&cfg.gpgBin, "gpg", "gpg", "the GnuPG program")
 	flag.DurationVar(&cfg.mountWait, "mount-wait", 60*time.Second, "how long a mount may take")
 	flag.BoolVar(&cfg.direct, "direct-volumes", true, "volumes may carry the attributes of the repository themselves (they are not under a policy)")
+	flag.DurationVar(&cfg.mirrorEvery, "mirror-snapshots", 30*time.Second, "how often the snapshots of the repositories are mirrored as LxrSnapshot objects (0: never)")
 	showVersion := flag.Bool("version", false, "prints the version")
 	flag.Parse()
 	cfg.unmountEnd = 10 * time.Second
@@ -52,6 +53,9 @@ func main() {
 	d := newDriver(cfg, version)
 	if k, err := inCluster(); err == nil {
 		d.api = k
+		if cfg.mirrorEvery > 0 {
+			go k.mirrorSnapshots(cfg.reposRoot, cfg.mirrorEvery)
+		}
 	} else {
 		log.Printf("no access to the Kubernetes API (%v): volumes cannot name a repository", err)
 	}

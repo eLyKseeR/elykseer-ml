@@ -322,6 +322,17 @@ metadata: { name: kindtest-team-c }
 spec: { repository: kindtest, namespaces: [team-c], subPaths: ["src/sub"] }
 EOF
 check "the repository is listed" test "$(K get lxrrepositories -o name | wc -l)" -eq 1
+# the plugin mirrors the git branches of the repository (every 30 s)
+snapshots_listed() {
+  for _ in $(seq 1 45); do
+    [ "$(K get lxrsnapshots -l lxr.elykseer.org/repository=kindtest -o name | wc -l)" -ge 1 ] && return 0
+    sleep 2
+  done
+  return 1
+}
+check "the snapshots of the repository are listed" snapshots_listed
+check "a snapshot names its repository and time" \
+  test -n "$(K get lxrsnapshots -l lxr.elykseer.org/repository=kindtest -o jsonpath='{.items[0].spec.time}')"
 # a pod with an inline volume that names the repository: it has no secret
 ref_pod() {   # namespace, name, sub path
   K apply -n "$1" -f - > /dev/null <<EOF

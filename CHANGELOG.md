@@ -4,6 +4,8 @@
 
 ### Add
 
+- CSI plugin: `LxrSnapshot` objects, mirrored (read-only) from the git branches `snapshot/<id>/<time>` of each
+  `LxrRepository`; no key needed
 - CSI node plugin (`csi/`, Go) and Helm chart (`deploy/csi/`): a pod that is not privileged uses a backup
   as a read-only volume, from a persistent volume or inline. Only the plugin pod is privileged. The keys of
   the keyring come from a Secret, and are in memory from the mount to the unmount. New image

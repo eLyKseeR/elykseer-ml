@@ -13,6 +13,10 @@ rules:
   - apiGroups: [lxr.elykseer.org]
     resources: [lxrrepositories, lxraccesspolicies]
     verbs: [get, list]
+  # it mirrors the snapshots (git branches) of the repositories; nobody else needs to write them
+  - apiGroups: [lxr.elykseer.org]
+    resources: [lxrsnapshots]
+    verbs: [get, list, create, delete]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding

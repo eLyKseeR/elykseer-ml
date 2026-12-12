@@ -205,3 +205,60 @@ func TestKubeClient(t *testing.T) {
 }
 
 func readFile(p string) (string, error) { b, err := os.ReadFile(p); return string(b), err }
+
+func TestSnapshotTimes(t *testing.T) {
+	db := t.TempDir()
+	mk := func(rel, body string) {
+		p := filepath.Join(db, ".git", rel)
+		os.MkdirAll(filepath.Dir(p), 0o755)
+		os.WriteFile(p, []byte(body), 0o644)
+	}
+	mk("refs/heads/snapshot/id1/20260102T000000.000001Z", "x\n")
+	mk("refs/heads/snapshot/id1/20260101T000000.000001Z", "x\n")
+	mk("refs/heads/snapshot/other/20260103T000000.000001Z", "x\n")
+	mk("refs/heads/main", "x\n")
+	mk("packed-refs", "# pack-refs\nabc refs/heads/snapshot/id1/20250101T000000.000001Z\nabc refs/heads/snapshot/other/2024\n")
+	got, err := snapshotTimes(db, "id1")
+	if err != nil || strings.Join(got, " ") != "20250101T000000.000001Z 20260101T000000.000001Z 20260102T000000.000001Z" {
+		t.Fatalf("%v %v", got, err)
+	}
+	if _, err := snapshotTimes(t.TempDir(), "id1"); err == nil {
+		t.Error("no database is no snapshots")
+	}
+	if refPart("a b") == "a b" || len(refPart("a b")) != 64 || refPart("id_1-x") != "id_1-x" {
+		t.Error("ref part")
+	}
+}
+
+func TestSyncSnapshots(t *testing.T) {
+	root := t.TempDir()
+	db := filepath.Join(root, "r", "db")
+	os.MkdirAll(filepath.Join(db, ".git", "refs", "heads", "snapshot", "id1"), 0o755)
+	for _, n := range []string{"20260101T000000.000001Z", "20260102T000000.000001Z"} {
+		os.WriteFile(filepath.Join(db, ".git", "refs", "heads", "snapshot", "id1", n), []byte("x\n"), 0o644)
+	}
+	var calls []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls = append(calls, r.Method+" "+r.URL.Path)
+		switch {
+		case r.Method == "GET" && strings.HasSuffix(r.URL.Path, "/lxrrepositories"):
+			fmt.Fprint(w, `{"items":[{"metadata":{"name":"r","uid":"u"},"spec":{"path":"r/db","identity":"id1"}},{"metadata":{"name":"far","uid":"v"},"spec":{"path":"far/db","identity":"id1"}}]}`)
+		case r.Method == "GET":
+			fmt.Fprint(w, `{"items":[{"metadata":{"name":"r-20260101t000000.000001z"}},{"metadata":{"name":"r-gone"}}]}`)
+		case r.Method == "POST":
+			w.WriteHeader(201)
+		default:
+			w.WriteHeader(200)
+		}
+	}))
+	defer srv.Close()
+	k := &kube{base: srv.URL, namespace: "n", token: func() (string, error) { return "t", nil }, client: srv.Client()}
+	if err := k.syncSnapshots(root); err != nil {
+		t.Fatal(err)
+	}
+	all := strings.Join(calls, "\n")
+	// one new, one gone; the repository that is not on this node is left alone
+	if strings.Count(all, "POST") != 1 || !strings.Contains(all, "DELETE /apis/lxr.elykseer.org/v1alpha1/lxrsnapshots/r-gone") || strings.Count(all, "DELETE") != 1 || strings.Contains(all, "far") {
+		t.Errorf("calls:\n%s", all)
+	}
+}

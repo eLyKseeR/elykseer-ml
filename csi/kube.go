@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/base64"
@@ -55,10 +56,23 @@ func inCluster() (*kube, error) {
 	}, nil
 }
 
-func (k *kube) get(p string, out any) error {
-	req, err := http.NewRequest(http.MethodGet, k.base+p, nil)
+func (k *kube) get(p string, out any) error { return k.send(http.MethodGet, p, nil, out) }
+
+func (k *kube) send(method, p string, in any, out any) error {
+	var rd io.Reader
+	if in != nil {
+		b, err := json.Marshal(in)
+		if err != nil {
+			return err
+		}
+		rd = bytes.NewReader(b)
+	}
+	req, err := http.NewRequest(method, k.base+p, rd)
 	if err != nil {
 		return err
+	}
+	if in != nil {
+		req.Header.Set("Content-Type", "application/json")
 	}
 	t, err := k.token()
 	if err != nil {
@@ -75,8 +89,11 @@ func (k *kube) get(p string, out any) error {
 	if err != nil {
 		return err
 	}
-	if resp.StatusCode != http.StatusOK {
+	if resp.StatusCode/100 != 2 {
 		return fmt.Errorf("%s: %s", resp.Status, strings.TrimSpace(string(body[:min(len(body), 200)])))
+	}
+	if out == nil {
+		return nil
 	}
 	return json.Unmarshal(body, out)
 }

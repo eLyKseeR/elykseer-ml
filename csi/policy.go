@@ -11,6 +11,7 @@ import (
 type repositoryObj struct {
 	Metadata struct {
 		Name string `json:"name"`
+		UID  string `json:"uid"`
 	} `json:"metadata"`
 	Spec struct {
 		Path      string `json:"path"` // the database, below the repositories of the plugin

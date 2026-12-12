@@ -1,0 +1,27 @@
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: lxrsnapshots.lxr.elykseer.org
+spec:
+  group: lxr.elykseer.org
+  scope: Cluster
+  names: { kind: LxrSnapshot, listKind: LxrSnapshotList, plural: lxrsnapshots, singular: lxrsnapshot, shortNames: [lxrsnap] }
+  versions:
+    - name: v1alpha1
+      served: true
+      storage: true
+      additionalPrinterColumns:
+        - { name: Repository, type: string, jsonPath: .spec.repository }
+        - { name: Time, type: string, jsonPath: .spec.time }
+      schema:
+        openAPIV3Schema:
+          type: object
+          description: made by the plugin from the git branches of a repository; do not edit
+          properties:
+            spec:
+              type: object
+              properties:
+                repository: { type: string }
+                time:
+                  type: string
+                  description: the name of the snapshot, to be used as the volume attribute 'snapshot'

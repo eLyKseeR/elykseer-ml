@@ -91,6 +91,19 @@ A pod then names the repository, and has no secret (see [example-ref.yaml](examp
 * The policies are a limit of the cluster. The cryptographic separation is per identity only: whoever
   has the keys of an identity reads all of it.
 
+## Snapshots as objects
+
+Every backup ends with a snapshot, a git branch `snapshot/<id>/<time>` of the meta data database. The
+plugin mirrors them as read-only `LxrSnapshot` objects (every 30 s, `--mirror-snapshots`; `0` switches it
+off), so that `kubectl get lxrsnapshots` shows what can be mounted. The name of a snapshot is the
+`snapshot` attribute of a volume (`spec.time`). The plugin reads the names of the branches only, no key.
+Deleting a repository deletes its snapshot objects. Several nodes may see the same repository and write
+the same objects: that is harmless, only polling is used (no watch, no leader).
+
+```
+kubectl get lxrsnapshots -l lxr.elykseer.org/repository=<name>
+```
+
 ## Behaviour
 
 * The volume is read-only; the kernel checks the recorded owner, group and permissions of every

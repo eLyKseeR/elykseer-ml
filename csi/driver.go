@@ -21,15 +21,16 @@ import (
 const driverName = "lxr.csi.elykseer.org"
 
 type config struct {
-	nodeID     string
-	reposRoot  string // the meta data databases, read only
-	stateRoot  string // keys of the mounts: memory
-	cacheRoot  string // chunks that were fetched
-	mountBin   string // lxr_mount
-	gpgBin     string
-	direct     bool // volumes with the attributes of the repository in them, not under a policy
-	mountWait  time.Duration
-	unmountEnd time.Duration
+	nodeID      string
+	reposRoot   string // the meta data databases, read only
+	stateRoot   string // keys of the mounts: memory
+	cacheRoot   string // chunks that were fetched
+	mountBin    string // lxr_mount
+	gpgBin      string
+	mirrorEvery time.Duration // how often the snapshots are mirrored; 0: never
+	direct      bool          // volumes with the attributes of the repository in them, not under a policy
+	mountWait   time.Duration
+	unmountEnd  time.Duration
 }
 
 // one mount: its process and its directories
