@@ -723,6 +723,8 @@ if command -v gpg > /dev/null; then
   check "it says so" grep -q 'LXR_SIGNER' out.log
   expect 1 "restore with another signer is refused" "${REALBIN}/lxr_restore.exe" --signer "$O" -x chunks.k -d db.k -i "${MYID}" -o ok k.bin
   expect 0 "restore with the signer as option" "${REALBIN}/lxr_restore.exe" --signer "$W" -x chunks.k -d db.k -i "${MYID}" -o ok k.bin
+  mkdir -m 700 nokeys.gnupg
+  expect 1 "restore without a private key is refused" env GNUPGHOME="$PWD/nokeys.gnupg" "${REALBIN}/lxr_restore.exe" --signer "$W" -x chunks.k -d db.k -i "${MYID}" -o ok k.bin
   expect 1 "another identity has no keyring" "${REALBIN}/lxr_restore.exe" -x chunks.k -d db.k -i nobody -o ok k.bin
   # no file name in the repository
   if command -v git > /dev/null; then
