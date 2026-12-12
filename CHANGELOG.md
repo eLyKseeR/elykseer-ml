@@ -4,6 +4,8 @@
 
 ### Add
 
+- CSI plugin: dynamic provisioning. A `StorageClass` with `repositoryRef` (and `snapshot`, `subPath`) makes
+  claims (`ReadOnlyMany`) volumes of a repository; controller service and `csi-provisioner` in the chart
 - CSI plugin: `LxrSnapshot` objects, mirrored (read-only) from the git branches `snapshot/<id>/<time>` of each
   `LxrRepository`; no key needed
 - CSI node plugin (`csi/`, Go) and Helm chart (`deploy/csi/`): a pod that is not privileged uses a backup

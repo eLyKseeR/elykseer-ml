@@ -104,6 +104,31 @@ the same objects: that is harmless, only polling is used (no watch, no leader).
 kubectl get lxrsnapshots -l lxr.elykseer.org/repository=<name>
 ```
 
+## Claims from a StorageClass
+
+With `controller.enabled` (default) the chart also runs a controller (a Deployment with the
+`csi-provisioner` sidecar). A class names the repository, and every claim of it is a volume:
+
+```yaml
+apiVersion: storage.k8s.io/v1
+kind: StorageClass
+metadata: { name: lxr-docs }
+provisioner: lxr.csi.elykseer.org
+parameters: { repositoryRef: myrepo, snapshot: latest, subPath: docs }   # snapshot, subPath: optional
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: { name: docs }
+spec:
+  accessModes: [ReadOnlyMany]      # the only mode: a repository is read only
+  storageClassName: lxr-docs
+  resources: { requests: { storage: 1Mi } }   # no meaning, but Kubernetes wants a size
+```
+
+Nothing is created and nothing is deleted: the controller only checks that the repository exists
+(otherwise the claim stays `Pending`, see its events). Who may mount the volume is decided by the
+policies when a pod mounts it, with the namespace of the pod, not the one of the claim.
+
 ## Behaviour
 
 * The volume is read-only; the kernel checks the recorded owner, group and permissions of every

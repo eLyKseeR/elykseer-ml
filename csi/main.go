@@ -33,6 +33,7 @@ func main() {
 	flag.DurationVar(&cfg.mountWait, "mount-wait", 60*time.Second, "how long a mount may take")
 	flag.BoolVar(&cfg.direct, "direct-volumes", true, "volumes may carry the attributes of the repository themselves (they are not under a policy)")
 	flag.DurationVar(&cfg.mirrorEvery, "mirror-snapshots", 30*time.Second, "how often the snapshots of the repositories are mirrored as LxrSnapshot objects (0: never)")
+	asController := flag.Bool("controller", false, "runs the controller service (dynamic provisioning) instead of the node service")
 	showVersion := flag.Bool("version", false, "prints the version")
 	flag.Parse()
 	cfg.unmountEnd = 10 * time.Second
@@ -53,15 +54,21 @@ func main() {
 	d := newDriver(cfg, version)
 	if k, err := inCluster(); err == nil {
 		d.api = k
-		if cfg.mirrorEvery > 0 {
+		if cfg.mirrorEvery > 0 && !*asController {
 			go k.mirrorSnapshots(cfg.reposRoot, cfg.mirrorEvery)
 		}
 	} else {
 		log.Printf("no access to the Kubernetes API (%v): volumes cannot name a repository", err)
 	}
 	srv := grpc.NewServer()
-	csi.RegisterIdentityServer(srv, d)
-	csi.RegisterNodeServer(srv, d)
+	if *asController {
+		c := &controller{api: d.api, version: version}
+		csi.RegisterIdentityServer(srv, c)
+		csi.RegisterControllerServer(srv, c)
+	} else {
+		csi.RegisterIdentityServer(srv, d)
+		csi.RegisterNodeServer(srv, d)
+	}
 
 	sig := make(chan os.Signal, 1)
 	signal.Notify(sig, syscall.SIGTERM, syscall.SIGINT)

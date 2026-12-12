@@ -7,6 +7,14 @@ image:
 registrar:
   image: registry.k8s.io/sig-storage/csi-node-driver-registrar:v2.16.0
 
+# Dynamic provisioning: a StorageClass with the parameter repositoryRef (and optionally snapshot,
+# subPath) makes a claim a volume of that repository. Nothing is created: the repository exists.
+# The policies still decide at the mount, in the namespace of the pod.
+controller:
+  enabled: true
+  provisioner:
+    image: registry.k8s.io/sig-storage/csi-provisioner:v5.2.0
+
 # the kubelet directory of the nodes
 kubeletDir: /var/lib/kubelet
 

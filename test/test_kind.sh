@@ -410,6 +410,58 @@ ref_pod team-a ref-a2 ""
 check "but a named repository still works for team-a" K -n team-a wait --for=condition=Ready pod/ref-a2 --timeout=180s
 check "and reads the files" ref_files team-a ref-a2
 
+echo "the plugin: dynamic provisioning"
+K apply -f - > /dev/null <<EOF
+apiVersion: storage.k8s.io/v1
+kind: StorageClass
+metadata: { name: lxr-sub }
+provisioner: lxr.csi.elykseer.org
+parameters: { repositoryRef: kindtest, subPath: "src/sub" }
+---
+apiVersion: storage.k8s.io/v1
+kind: StorageClass
+metadata: { name: lxr-none }
+provisioner: lxr.csi.elykseer.org
+parameters: { repositoryRef: does-not-exist }
+EOF
+for c in sub none; do
+K apply -n team-c -f - > /dev/null <<EOF
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: { name: claim-$c }
+spec:
+  accessModes: [ReadOnlyMany]
+  storageClassName: lxr-$c
+  resources: { requests: { storage: 1Mi } }
+EOF
+done
+K apply -n team-c -f - > /dev/null <<EOF
+apiVersion: v1
+kind: Pod
+metadata: { name: claim-pod }
+spec:
+  containers:
+    - name: app
+      image: ${IMAGE}
+      imagePullPolicy: Never
+      command: ["sleep", "infinity"]
+      volumeMounts: [ { name: backup, mountPath: /lxr/data, readOnly: true } ]
+  volumes:
+    - name: backup
+      persistentVolumeClaim: { claimName: claim-sub, readOnly: true }
+EOF
+check "a claim of the class gets a volume and the pod mounts it" K -n team-c wait --for=condition=Ready pod/claim-pod --timeout=240s
+check "it shows the sub path of the class" test "$(K -n team-c exec claim-pod -- cat /lxr/data/hello)" = hello
+claim_failed() {
+  for _ in $(seq 90); do
+    K -n team-c get events --field-selector involvedObject.name=claim-none -o jsonpath='{.items[*].reason}' | grep -q ProvisioningFailed && return 0
+    sleep 1
+  done
+  return 1
+}
+check "a class of a repository that does not exist: no volume" claim_failed
+check "and the claim stays pending" test "$(K -n team-c get pvc claim-none -o jsonpath='{.status.phase}')" = Pending
+
 if [ "${NFAIL}" -gt 0 ]; then
   echo "${NFAIL} Kubernetes test(s) failed"
   exit 1
