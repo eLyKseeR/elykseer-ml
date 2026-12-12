@@ -9,7 +9,7 @@ type t = {
 }
 
 let create ?(announce = fun _ _ -> Lwt.return ()) ~cached conf keys =
-  { cache = AssemblyCache.prepare_assemblycache conf (Conversion.i2p cached)
+  { cache = AssemblyCache.prepare_assemblycache conf (Conversion.i2p cached) false
   ; keys; announce; known = Hashtbl.create 64 }
 
 type file = {

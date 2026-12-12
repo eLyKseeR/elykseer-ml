@@ -26,8 +26,8 @@ private key of a reader from a Secret, and keeps it only in memory (`emptyDir` w
    `signer.asc`, the public key of the signer:
 
    ```
-   gpg --export-secret-keys <reader-fingerprint> > reader.asc
-   gpg --export <signer-fingerprint> > signer.asc
+   gpg --armor --export-secret-keys <reader-fingerprint> > reader.asc
+   gpg --armor --export <signer-fingerprint> > signer.asc
    kubectl create secret generic lxr-keys --from-file=reader.asc --from-file=signer.asc
    ```
 

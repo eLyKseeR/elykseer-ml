@@ -95,7 +95,9 @@ bash test/linux.sh 'dune build && bash test/test_mount.sh'
 
 ### Sidecar in Kubernetes
 
-[deploy/sidecar](deploy/sidecar/README.md) shows a pod whose application reads a backup through a sidecar that mounts it. `bash test/test_kind.sh` runs it in a [kind](https://kind.sigs.k8s.io) cluster; the Forgejo job uses the image of [docker/Dockerfile.kind](docker/Dockerfile.kind) (kind, kubectl, docker client).
+[deploy/sidecar](deploy/sidecar/README.md) shows a pod whose application reads a backup through a sidecar that mounts it. `bash test/test_kind.sh` runs it in a [kind](https://kind.sigs.k8s.io) cluster; the Forgejo job uses the image of [docker/Dockerfile.kind](docker/Dockerfile.kind) (kind, kubectl, helm, docker client).
+
+[deploy/csi](deploy/csi/README.md) is the next step: a CSI plugin (`csi/`, Go) with a Helm chart, so that pods that are **not privileged** get a backup as a read-only volume, from a persistent volume or inline.
 
 ## Code generation
 

@@ -1,0 +1,68 @@
+{{- if not (or .Values.repositories.hostPath .Values.repositories.claimName) }}
+{{- fail "set repositories.hostPath or repositories.claimName: where the meta data databases are" }}
+{{- end }}
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: {{ .Release.Name }}-node
+  namespace: {{ .Release.Namespace }}
+spec:
+  selector:
+    matchLabels: { app: {{ .Release.Name }}-node }
+  template:
+    metadata:
+      labels: { app: {{ .Release.Name }}-node }
+    spec:
+      {{- with .Values.nodeSelector }}
+      nodeSelector: {{ toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations: {{ toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: driver
+          image: {{ .Values.image.repository }}:{{ .Values.image.tag }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args:
+            - --endpoint=unix:///csi/csi.sock
+            - --node-id=$(NODE_NAME)
+          env:
+            - name: NODE_NAME
+              valueFrom: { fieldRef: { fieldPath: spec.nodeName } }
+          securityContext:
+            # mounts, and passes the mounts on to the kubelet and the pods
+            privileged: true
+          {{- with .Values.resources }}
+          resources: {{ toYaml . | nindent 12 }}
+          {{- end }}
+          volumeMounts:
+            - { name: plugin-dir, mountPath: /csi }
+            - { name: pods, mountPath: {{ .Values.kubeletDir }}/pods, mountPropagation: Bidirectional }
+            - { name: repos, mountPath: /repos, readOnly: true }
+            - { name: state, mountPath: /run/lxr }   # the keys of the mounts: memory
+            - { name: cache, mountPath: /var/cache/lxr }
+        - name: registrar
+          image: {{ .Values.registrar.image }}
+          args:
+            - --csi-address=/csi/csi.sock
+            - --kubelet-registration-path={{ .Values.kubeletDir }}/plugins/{{ include "lxr-csi.driverName" . }}/csi.sock
+          volumeMounts:
+            - { name: plugin-dir, mountPath: /csi }
+            - { name: registration-dir, mountPath: /registration }
+      volumes:
+        - name: plugin-dir
+          hostPath: { path: {{ .Values.kubeletDir }}/plugins/{{ include "lxr-csi.driverName" . }}, type: DirectoryOrCreate }
+        - name: registration-dir
+          hostPath: { path: {{ .Values.kubeletDir }}/plugins_registry, type: Directory }
+        - name: pods
+          hostPath: { path: {{ .Values.kubeletDir }}/pods, type: Directory }
+        - name: repos
+          {{- if .Values.repositories.claimName }}
+          persistentVolumeClaim: { claimName: {{ .Values.repositories.claimName }}, readOnly: true }
+          {{- else }}
+          hostPath: { path: {{ .Values.repositories.hostPath }}, type: DirectoryOrCreate }
+          {{- end }}
+        - name: state
+          emptyDir: { medium: Memory }
+        - name: cache
+          emptyDir: {}

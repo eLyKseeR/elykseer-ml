@@ -209,7 +209,7 @@ let main () = Arg.parse argspec anon_args_fun usage_msg;
     let%lwt () =
       if !arg_dryrun && not (Cli.db_exists !arg_dbpath) then Lwt.return (Keysetup.ephemeral ())
       else Keysetup.unlock ~signer:!arg_signer ~db:!arg_dbpath ~my_id:myid in
-    let proc = Processor.prepare_processor conf in
+    let proc = Processor.prepare_processor conf true in
     let%lwt proc' = 
       if !arg_directory = ""
       then

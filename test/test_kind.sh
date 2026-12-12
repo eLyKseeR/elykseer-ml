@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Runs the sidecar of deploy/sidecar/pod.yaml in a kind cluster: the application
-# container reads a backup through the mount of the sidecar. Needs docker, kind
-# and kubectl. Nothing is mounted from this machine into containers, so the docker
+# container reads a backup through the mount of the sidecar. Then the same backup
+# through the CSI plugin (deploy/csi), into pods that are not privileged. Needs
+# docker, kind, kubectl and helm. Nothing is mounted from this machine into containers, so the docker
 # daemon may be remote.
 #   bash test/test_kind.sh
 # LXR_KIND_VIA_NODE_IP=1  for a job that runs in a container itself
@@ -13,6 +14,7 @@ cd "$(dirname "$0")/.."
 CLUSTER=lxr-it
 NODE="${CLUSTER}-control-plane"
 IMAGE=lxr-mount:it
+CSI_IMAGE=lxr-csi:it
 BUILD=lxr-build:it
 POD=lxr-sidecar-example
 BASE="ghcr.io/elykseer/elykseer-ml-base:$(sed -n 's/^ARG BASE_VERSION=//p' docker/Dockerfile)"
@@ -25,6 +27,10 @@ cleanup() {
   if { [ "${rc}" -ne 0 ] || [ "${NFAIL}" -gt 0 ]; } && K get pod "${POD}" > /dev/null 2>&1; then
     echo "--- pod"; K describe pod "${POD}" 2>/dev/null | tail -n 30 || true
     echo "--- sidecar log"; K logs "${POD}" -c lxr-mount --tail=30 2>/dev/null || true
+  fi
+  if { [ "${rc}" -ne 0 ] || [ "${NFAIL}" -gt 0 ]; } && K -n lxr-system get ds lxr-csi-node > /dev/null 2>&1; then
+    echo "--- plugin log"; K -n lxr-system logs ds/lxr-csi-node -c driver --tail=40 2>/dev/null || true
+    for p in csi-pv csi-inline; do K describe pod "$p" 2>/dev/null | tail -n 12 || true; done
   fi
   [ "${LXR_KIND_KEEP:-0}" = 1 ] || kind delete cluster --name "${CLUSTER}" > /dev/null 2>&1 || true
   rm -rf "${WORK}"
@@ -68,6 +74,7 @@ check() {
 echo "images"
 docker build -q -f docker/Dockerfile.mount --build-arg "BASE_IMAGE=${BASE}" -t "${IMAGE}" . > /dev/null
 docker build -q -f docker/Dockerfile.mount --build-arg "BASE_IMAGE=${BASE}" --target build -t "${BUILD}" . > /dev/null
+docker build -q -f docker/Dockerfile.csi --build-arg "MOUNT_IMAGE=${IMAGE}" -t "${CSI_IMAGE}" . > /dev/null
 
 echo "test data"
 # a database and, as the only place with the chunks, the directory of a sink
@@ -90,8 +97,8 @@ docker run --rm "${BUILD}" bash -ec '
   "$B/lxr_keyring.exe" init -d db -i kindtest --recipient $(fpr reader) --recipient $(fpr recovery) >&2
   "$B/lxr_backup.exe" -x sink -d db -n 16 -i kindtest -D src -R >&2
   mkdir keys
-  gpg --batch --export-secret-keys $(fpr reader) > keys/reader.asc 2> /dev/null
-  gpg --batch --export $LXR_SIGNER > keys/signer.asc
+  gpg --batch --armor --export-secret-keys $(fpr reader) > keys/reader.asc 2> /dev/null
+  gpg --batch --armor --export $LXR_SIGNER > keys/signer.asc
   echo $LXR_SIGNER > signer.fpr
   gpgconf --kill all
   md5sum src/big src/sub/hello src/empty > sums
@@ -119,7 +126,7 @@ if [ "${LXR_KIND_VIA_NODE_IP:-0}" = 1 ]; then
   IP=$(docker inspect -f '{{.NetworkSettings.Networks.kind.IPAddress}}' "${NODE}")
   K config set-cluster "kind-${CLUSTER}" --server="https://${IP}:6443" > /dev/null
 fi
-kind load docker-image "${IMAGE}" --name "${CLUSTER}"
+kind load docker-image "${IMAGE}" "${CSI_IMAGE}" --name "${CLUSTER}"
 
 echo "volume with the database"
 K apply -f - > /dev/null <<EOF
@@ -183,6 +190,113 @@ check "gets ready" K wait --for=condition=Ready "pod/${POD}" --timeout=180s
 check "kill the sidecar" docker exec "${NODE}" sh -c 'pkill -9 -x lxr_mount'
 check "delete at once" K delete pod "${POD}" --wait=true --timeout=120s
 check "no mount is left on the node" no_mount
+
+echo "the plugin (CSI)"
+# the database and the chunks on the node, where the plugin reads them; the sinks of the
+# plugin are below /repos
+REPOS=/srv/lxr
+docker exec "${NODE}" mkdir -p "${REPOS}/kindtest"
+# only the database and the chunks: the keys come through the secret
+docker exec -i "${NODE}" tar xzf - -C "${REPOS}/kindtest" db sink < "${WORK}/data.tgz"
+sed -e "s|/repo/sink|/repos/kindtest/sink|" "${WORK}/sinks.json" > "${WORK}/sinks-csi.json"
+K create namespace lxr-system > /dev/null
+K -n lxr-system create secret generic lxr-keys-kindtest \
+  --from-file="${WORK}/keys/reader.asc" --from-file="${WORK}/keys/signer.asc" --from-file=sinks.json="${WORK}/sinks-csi.json" > /dev/null
+# the inline volume gets its secret in the namespace of the pod
+K create secret generic lxr-keys-kindtest \
+  --from-file="${WORK}/keys/reader.asc" --from-file="${WORK}/keys/signer.asc" --from-file=sinks.json="${WORK}/sinks-csi.json" > /dev/null
+check "the chart is installed" helm --kube-context "kind-${CLUSTER}" install lxr-csi deploy/csi/chart -n lxr-system \
+  --set image.repository=lxr-csi --set image.tag=it --set image.pullPolicy=Never --set repositories.hostPath="${REPOS}" --wait --timeout 3m
+plugin_registered() {
+  for _ in $(seq 60); do
+    K get csinode -o jsonpath='{.items[*].spec.drivers[*].name}' | grep -q lxr.csi.elykseer.org && return 0
+    sleep 1
+  done
+  return 1
+}
+check "the plugin is registered" plugin_registered
+
+SIGNER=$(cat "${WORK}/signer.fpr")
+# a persistent volume (the secret is in the namespace of the plugin) and an inline volume
+K apply -f - > /dev/null <<EOF
+apiVersion: v1
+kind: PersistentVolume
+metadata: { name: lxr-kindtest }
+spec:
+  capacity: { storage: 1Gi }
+  accessModes: [ReadOnlyMany]
+  persistentVolumeReclaimPolicy: Retain
+  storageClassName: ""
+  claimRef: { namespace: default, name: lxr-kindtest }
+  csi:
+    driver: lxr.csi.elykseer.org
+    volumeHandle: lxr-kindtest
+    readOnly: true
+    volumeAttributes: { repository: kindtest/db, identity: kindtest, signer: "${SIGNER}" }
+    nodePublishSecretRef: { name: lxr-keys-kindtest, namespace: lxr-system }
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: { name: lxr-kindtest }
+spec:
+  accessModes: [ReadOnlyMany]
+  storageClassName: ""
+  volumeName: lxr-kindtest
+  resources: { requests: { storage: 1Gi } }
+---
+apiVersion: v1
+kind: Pod
+metadata: { name: csi-inline }
+spec:
+  containers:
+    - name: app
+      image: ${IMAGE}
+      imagePullPolicy: Never
+      command: ["sleep", "infinity"]
+      volumeMounts: [ { name: backup, mountPath: /lxr/data, readOnly: true } ]
+  volumes:
+    - name: backup
+      csi:
+        driver: lxr.csi.elykseer.org
+        readOnly: true
+        volumeAttributes: { repository: kindtest/db, identity: kindtest, signer: "${SIGNER}", subPath: src }
+        nodePublishSecretRef: { name: lxr-keys-kindtest }
+EOF
+csi_pod() {   # a pod that is not privileged, with the persistent volume
+  K apply -f - > /dev/null <<EOF
+apiVersion: v1
+kind: Pod
+metadata: { name: csi-pv }
+spec:
+  containers:
+    - name: app
+      image: ${IMAGE}
+      imagePullPolicy: Never
+      command: ["sleep", "infinity"]
+      volumeMounts: [ { name: backup, mountPath: /lxr/data, readOnly: true } ]
+  volumes: [ { name: backup, persistentVolumeClaim: { claimName: lxr-kindtest, readOnly: true } } ]
+EOF
+}
+csi_pod
+csi_files() { K exec -i csi-pv -- sh -c 'cd /lxr/data && md5sum -c --quiet -' < "${WORK}/sums"; }
+check "pod with the persistent volume gets ready" K wait --for=condition=Ready pod/csi-pv --timeout=180s
+check "it reads the files" csi_files
+check "and the symlink" test "$(K exec csi-pv -- readlink /lxr/data/src/link)" = sub/hello
+check "it cannot write" test "$(K exec csi-pv -- sh -c 'echo x > /lxr/data/src/empty' 2>&1 | grep -c 'Read-only file system')" -eq 1
+check "it is not privileged" K exec csi-pv -- sh -c '! mount -t tmpfs none /mnt 2>/dev/null'
+check "pod with the inline volume gets ready" K wait --for=condition=Ready pod/csi-inline --timeout=180s
+check "it sees the sub path" test "$(K exec csi-inline -- cat /lxr/data/sub/hello)" = hello
+
+echo "the plugin: pods are deleted"
+check "delete the pods" K delete pod csi-pv csi-inline --wait=true --timeout=120s
+check "no mount is left on the node" no_mount
+no_keys() { test "$(K -n lxr-system exec ds/lxr-csi-node -c driver -- sh -c 'ls /run/lxr | wc -l')" -eq 0; }
+check "no keys are left in the plugin" no_keys
+
+echo "the plugin: a pod is started again"
+csi_pod
+check "the pod gets ready" K wait --for=condition=Ready pod/csi-pv --timeout=180s
+check "it reads the files" csi_files
 
 if [ "${NFAIL}" -gt 0 ]; then
   echo "${NFAIL} Kubernetes test(s) failed"

@@ -33,9 +33,10 @@ Record processor : RecordProcessor :=
         }.
 
 Definition cache_sz : positive := 3.
-Definition prepare_processor (c : configuration) : processor :=
+(* writeable: a backup; otherwise only blocks can be read, and every write is refused *)
+Definition prepare_processor (c : configuration) (writeable : bool) : processor :=
     {| config := c
-     ; cache := prepare_assemblycache c cache_sz
+     ; cache := prepare_assemblycache c cache_sz writeable
     |}.
 
 Section Methods.

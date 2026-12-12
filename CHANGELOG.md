@@ -2,8 +2,16 @@
 
 ## [Unreleased]
 
+### Add
+
+- CSI node plugin (`csi/`, Go) and Helm chart (`deploy/csi/`): a pod that is not privileged uses a backup
+  as a read-only volume, from a persistent volume or inline. Only the plugin pod is privileged. The keys of
+  the keyring come from a Secret, and are in memory from the mount to the unmount. New image
+  `docker/Dockerfile.csi`; the kind job image has helm now (`elykseer-ml-kind:2`)
+
 ### Change
 
+- `AssemblyCache`: the write environment is optional (`prepare_assemblycache c size writeable`). `lxr_restore`, `lxr_mount` and `Reader` use a cache without it: it refuses every write, and no write buffer is allocated. `Processor.prepare_processor` takes the same flag
 - **the meta data is encrypted**: the entries of the database (`-d`) are encrypted with AES-256-GCM
   and their names are hidden, with the keys of a keyring that is stored in the database as an
   OpenPGP message, encrypted to its readers and signed. New program "lxr_keyring" (`init`, `show`,

@@ -1,0 +1,3 @@
+# build context of Dockerfile.csi is the repository root: only the plugin
+*
+!csi

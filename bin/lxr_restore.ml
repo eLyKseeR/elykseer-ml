@@ -208,7 +208,7 @@ let main () = Arg.parse argspec anon_args_fun usage_msg;
                       ~metrics:!arg_metricspath Distribution.GET with
           | Ok src -> Lwt.return (Some src)
           | Error msg -> prerr_endline msg; exit 2 in
-      let proc = Processor.prepare_processor conf in
+      let proc = Processor.prepare_processor conf false in
       let%lwt relf = Relfiles.new_map conf in
       let%lwt relk = Relkeys.new_map conf in
       if !arg_verify then

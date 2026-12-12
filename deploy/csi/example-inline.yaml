@@ -1,0 +1,24 @@
+# The same without a volume object: the attributes are in the pod, and the secret is in its
+# namespace. Whoever can create the pod can mount any repository for which it has the keys.
+# Needs `inlineVolumes: true` (the default) in the chart.
+apiVersion: v1
+kind: Pod
+metadata:
+  name: lxr-csi-inline-example
+spec:
+  containers:
+    - name: app
+      image: debian:trixie-slim
+      command: ["sleep", "infinity"]
+      volumeMounts:
+        - { name: backup, mountPath: /lxr/data, readOnly: true }
+  volumes:
+    - name: backup
+      csi:
+        driver: lxr.csi.elykseer.org
+        readOnly: true
+        volumeAttributes:
+          repository: example/db
+          identity: change-me
+          signer: change-me-signer
+        nodePublishSecretRef: { name: lxr-keys-example }   # in the namespace of the pod
