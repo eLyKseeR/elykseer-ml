@@ -124,7 +124,9 @@ jobs:
           set -ex -o pipefail
           eval "$(opam env)"
           set -- $(cat files.list)
-          ../_build/default/bin/lxr_relfiles.exe -d ./elykseer.db -i "$MYID" "$1" | tail -n +2 | grep -q .
+          # no grep -q: it ends early and pipefail then reports the SIGPIPE of the writer
+          N=$(../_build/default/bin/lxr_relfiles.exe -d ./elykseer.db -i "$MYID" "$1" | tail -n +2 | wc -l)
+          test "$N" -gt 0
 
       - name: Restore
         working-directory: it
