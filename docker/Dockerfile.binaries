@@ -24,7 +24,7 @@ LABEL org.opencontainers.image.source=https://github.com/eLyKseeR/elykseer-ml
 LABEL org.opencontainers.image.description="formally specified & verified implementation of eLyKseeR in Coq / OCaml; binaries only"
 LABEL org.opencontainers.image.licenses=GPL-3.0-or-later
 
-RUN apt update && apt upgrade -y && apt install -y sudo bash git jq less vim gettext sed curl libgmp-dev libffi-dev && apt autoremove -y
+RUN apt update && apt upgrade -y && apt install -y sudo bash git jq less vim gettext sed curl libgmp-dev libffi-dev fuse3 && apt autoremove -y
 
 RUN addgroup --gid 1000 coq && adduser --disabled-password --uid 1000 --gid 1000 coq
 

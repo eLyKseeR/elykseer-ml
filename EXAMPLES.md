@@ -1,6 +1,6 @@
 # Examples
 
-A walkthrough of all tools. The `sh` blocks are executed in this order by `test/test_examples.sh` (in CI: IT workflow), so they must keep working. They assume the `lxr_*` tools, `irmin` and `jq` are on the `PATH` (as in the Docker image), and work in the current directory.
+A walkthrough of all tools. The `sh` blocks are executed in this order by `test/test_examples.sh` (in CI: IT workflow), so they must keep working. They assume the `lxr_*` tools and `gpg` are on the `PATH` (as in the Docker image), and work in the current directory.
 
 setup
 =====
@@ -12,15 +12,19 @@ ELYKSEER_chunks=${PWD}/elykseer.chunks
 mkdir -p ${ELYKSEER_chunks}
 ```
 
-The database is created by the first backup. To inspect it with the _irmin_ command line tool, configure it in `irmin.yml`:
+The meta data (file names, attributes, keys of the assemblies) is encrypted. Its keys are made once per identity and stored in the database, as a message that is encrypted to the keys of its readers and signed by the writer. These are GnuPG keys, named by their full fingerprint. For the examples, make three without a passphrase: one that signs, one that reads, and a recovery key, which in practice is kept offline: **without a private key of a recipient the backups cannot be read any more**.
 
 ```sh
-cat << EOF > irmin.yml
-root: ${ELYKSEER_db}
-store: git
-contents: json-value
-EOF
+for n in writer reader recovery; do
+  gpg --batch --pinentry-mode loopback --passphrase '' --quick-gen-key $n default default never 2> /dev/null
+done
+fpr() { gpg --batch --with-colons --list-keys "=$1" 2> /dev/null | awk -F: '$1=="fpr"{print $10; exit}'; }
+export LXR_SIGNER=$(fpr writer)
+lxr_keyring init -d ${ELYKSEER_db} -i $MYID --recipient $(fpr reader) --recipient $(fpr recovery)
+lxr_keyring show -d ${ELYKSEER_db} -i $MYID
 ```
+
+Every tool names the signer it trusts, with the environment variable `LXR_SIGNER` or the option `--signer`, and reads the keyring with a secret key of GnuPG (`GNUPGHOME`).
 
 
 lxr_backup
@@ -35,16 +39,11 @@ dd if=/dev/urandom of=test8M bs=1M count=8 2>/dev/null
 md5sum test1M test4M test8M > md5sums
 ```
 
-back up the files, then look at the meta data of one file:
+back up the files, then look at the blocks of one file (CSV):
 
 ```sh
 lxr_backup -v -x ${ELYKSEER_chunks} -d ${ELYKSEER_db} -n 16 -i $MYID test1M test4M test8M
-FHASH=$(lxr_filehash -f test1M -i ${MYID} | cut -d ' ' -f 2)
-
-irmin list ${MYID}/relfiles/${FHASH:4:2}
-
-irmin get ${MYID}/relfiles/${FHASH:4:2}/${FHASH} | jq -r '
-  .blocks[] | [.blockaid,.blockapos,.filepos,.blocksize] | @csv' | awk "{print \"${FHASH},\"\$0}" > relfiles.csv
+lxr_relfiles -d ${ELYKSEER_db} -i $MYID test1M > relfiles.csv
 ```
 
 

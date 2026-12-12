@@ -129,7 +129,7 @@ let test_assemblycache () =
       | None -> fill e' (i + 1) ((i, bi) :: cur) done_ in
   let asms = fill (L.Environment.EnvironmentWritable.initial_environment conf) 0 [] [] in
   Alcotest.(check int) "assemblies written" 4 (List.length asms);
-  let ac0 = L.AssemblyCache.prepare_assemblycache conf (L.Conversion.i2p 2) in   (* the cache holds 2 *)
+  let ac0 = L.AssemblyCache.prepare_assemblycache conf (L.Conversion.i2p 2) false in   (* the cache holds 2; only reads *)
   let ac0 = { ac0 with L.AssemblyCache.ackstore =
       List.fold_left (fun r (aid, ki, _) -> L.Store.KeyListStore.add aid ki r) ac0.L.AssemblyCache.ackstore asms } in
   let entry (i, (bi : L.Assembly.blockinformation)) =

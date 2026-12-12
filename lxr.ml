@@ -2696,7 +2696,8 @@ module AssemblyCache =
 
   type assemblycache = { acenvs : Environment.EnvironmentReadable.coq_E list;
                          acsize : nat;
-                         acwriteenv : Environment.EnvironmentWritable.coq_E;
+                         acwriteenv : Environment.EnvironmentWritable.coq_E
+                                      option;
                          acconfig : Configuration.configuration;
                          acwriteq : writequeue; acreadq : readqueue;
                          acfbstore : Store.FBlockListStore.coq_R;
@@ -2715,7 +2716,7 @@ module AssemblyCache =
     a.acsize
 
   (** val acwriteenv :
-      assemblycache -> Environment.EnvironmentWritable.coq_E **)
+      assemblycache -> Environment.EnvironmentWritable.coq_E option **)
 
   let acwriteenv a =
     a.acwriteenv
@@ -2751,12 +2752,14 @@ module AssemblyCache =
     a.acfistore
 
   (** val prepare_assemblycache :
-      Configuration.configuration -> positive -> assemblycache **)
+      Configuration.configuration -> positive -> bool -> assemblycache **)
 
-  let prepare_assemblycache c size0 =
+  let prepare_assemblycache c size0 writeable =
     { acenvs = []; acsize = (Coq_Pos.to_nat size0); acwriteenv =
-      (Environment.EnvironmentWritable.initial_environment c); acconfig = c;
-      acwriteq = []; acreadq = []; acfbstore =
+      (if writeable
+       then Some (Environment.EnvironmentWritable.initial_environment c)
+       else None);
+      acconfig = c; acwriteq = []; acreadq = []; acfbstore =
       (Store.FBlockListStore.init c); ackstore = (Store.KeyListStore.init c);
       acfistore = (Store.FileinformationStore.init c) }
 
@@ -2764,14 +2767,18 @@ module AssemblyCache =
       assemblycache -> writequeueentity -> bool * assemblycache **)
 
   let enqueue_write_request ac req =
-    let wq = ac.acwriteq in
-    let ln = length wq in
-    if N.leb (Conversion.pos2N qsize) (Conversion.nat2N ln)
-    then (false, ac)
-    else (true, { acenvs = ac.acenvs; acsize = ac.acsize; acwriteenv =
-           ac.acwriteenv; acconfig = ac.acconfig; acwriteq = (req :: wq);
-           acreadq = ac.acreadq; acfbstore = ac.acfbstore; ackstore =
-           ac.ackstore; acfistore = ac.acfistore })
+    let filtered_var = ac.acwriteenv in
+    (match filtered_var with
+     | Some writeenv ->
+       let wq = ac.acwriteq in
+       let ln = length wq in
+       if N.leb (Conversion.pos2N qsize) (Conversion.nat2N ln)
+       then (false, ac)
+       else (true, { acenvs = ac.acenvs; acsize = ac.acsize; acwriteenv =
+              (Some writeenv); acconfig = ac.acconfig; acwriteq =
+              (req :: wq); acreadq = ac.acreadq; acfbstore = ac.acfbstore;
+              ackstore = ac.ackstore; acfistore = ac.acfistore })
+     | None -> (false, ac))
 
   (** val enqueue_read_request :
       assemblycache -> readqueueentity -> bool * assemblycache **)
@@ -2912,32 +2919,42 @@ module AssemblyCache =
   (** val run_write_requests :
       assemblycache -> writequeueentity list -> assemblycache option **)
 
-  let rec run_write_requests ac0 = function
-  | [] -> Some ac0
-  | h :: r ->
-    let fhash0 = h.qfhash in
-    let fpos = h.qfpos in
-    let filtered_var =
-      Environment.EnvironmentWritable.backup ac0.acwriteenv fhash0 fpos
-        h.qbuffer
-    in
-    (match filtered_var with
-     | Some p ->
-       let (env, p0) = p in
-       let (bi, kis) = p0 in
-       let ackstore' =
-         match kis with
-         | Some p1 ->
-           let (aid0, ki) = p1 in Store.KeyListStore.add aid0 ki ac0.ackstore
-         | None -> ac0.ackstore
-       in
-       let ac1 = { acenvs = ac0.acenvs; acsize = ac0.acsize; acwriteenv =
-         env; acconfig = ac0.acconfig; acwriteq = []; acreadq = ac0.acreadq;
-         acfbstore = (Store.FBlockListStore.add fhash0 bi ac0.acfbstore);
-         ackstore = ackstore'; acfistore = ac0.acfistore }
-       in
-       run_write_requests ac1 r
-     | None -> None)
+  let rec run_write_requests ac0 reqs =
+    let filtered_var = (reqs, ac0.acwriteenv) in
+    let (wildcard', wildcard'0) = filtered_var in
+    (match wildcard' with
+     | [] -> (match wildcard'0 with
+              | Some _ -> Some ac0
+              | None -> None)
+     | h :: r ->
+       (match wildcard'0 with
+        | Some writeenv ->
+          let fhash0 = h.qfhash in
+          let fpos = h.qfpos in
+          let filtered_var0 =
+            Environment.EnvironmentWritable.backup writeenv fhash0 fpos
+              h.qbuffer
+          in
+          (match filtered_var0 with
+           | Some p ->
+             let (env, p0) = p in
+             let (bi, kis) = p0 in
+             let ackstore' =
+               match kis with
+               | Some p1 ->
+                 let (aid0, ki) = p1 in
+                 Store.KeyListStore.add aid0 ki ac0.ackstore
+               | None -> ac0.ackstore
+             in
+             let ac1 = { acenvs = ac0.acenvs; acsize = ac0.acsize;
+               acwriteenv = (Some env); acconfig = ac0.acconfig; acwriteq =
+               []; acreadq = ac0.acreadq; acfbstore =
+               (Store.FBlockListStore.add fhash0 bi ac0.acfbstore);
+               ackstore = ackstore'; acfistore = ac0.acfistore }
+             in
+             run_write_requests ac1 r
+           | None -> None)
+        | None -> None))
 
   (** val iterate_read_queue :
       assemblycache -> readqueueresult list * assemblycache **)
@@ -2958,51 +2975,63 @@ module AssemblyCache =
   (** val iterate_write_queue : assemblycache -> assemblycache option **)
 
   let iterate_write_queue ac0 =
-    let filtered_var = ac0.acwriteq in
-    (match filtered_var with
-     | [] -> Some ac0
-     | w :: l -> let wq = w :: l in run_write_requests ac0 wq)
+    let filtered_var = (ac0.acwriteenv, ac0.acwriteq) in
+    let (wildcard', wq) = filtered_var in
+    (match wildcard' with
+     | Some _ ->
+       (match wq with
+        | [] -> Some ac0
+        | w :: l -> let wq0 = w :: l in run_write_requests ac0 wq0)
+     | None -> Some ac0)
 
   (** val flush : assemblycache -> assemblycache option **)
 
   let flush ac0 =
-    let filtered_var =
-      Environment.EnvironmentWritable.finalise_and_recreate_assembly
-        ac0.acwriteenv
-    in
+    let filtered_var = ac0.acwriteenv in
     (match filtered_var with
-     | Some p ->
-       let (env', p0) = p in
-       let (aid0, ki) = p0 in
-       let ackstore' = Store.KeyListStore.add aid0 ki ac0.ackstore in
-       Some { acenvs = []; acsize = ac0.acsize; acwriteenv = env'; acconfig =
-       ac0.acconfig; acwriteq = ac0.acwriteq; acreadq = ac0.acreadq;
-       acfbstore = ac0.acfbstore; ackstore = ackstore'; acfistore =
-       ac0.acfistore }
-     | None ->
-       if N.eqb ac0.acwriteenv.Environment.cur_assembly.Assembly.apos N0
-       then Some ac0
-       else None)
+     | Some writeenv ->
+       let filtered_var0 =
+         Environment.EnvironmentWritable.finalise_and_recreate_assembly
+           writeenv
+       in
+       (match filtered_var0 with
+        | Some p ->
+          let (env', p0) = p in
+          let (aid0, ki) = p0 in
+          let ackstore' = Store.KeyListStore.add aid0 ki ac0.ackstore in
+          Some { acenvs = []; acsize = ac0.acsize; acwriteenv = (Some env');
+          acconfig = ac0.acconfig; acwriteq = ac0.acwriteq; acreadq =
+          ac0.acreadq; acfbstore = ac0.acfbstore; ackstore = ackstore';
+          acfistore = ac0.acfistore }
+        | None ->
+          if N.eqb writeenv.Environment.cur_assembly.Assembly.apos N0
+          then Some ac0
+          else None)
+     | None -> Some ac0)
 
   (** val close : assemblycache -> assemblycache option **)
 
   let close ac0 =
-    let filtered_var =
-      Environment.EnvironmentWritable.finalise_assembly ac0.acwriteenv
-    in
+    let filtered_var = ac0.acwriteenv in
     (match filtered_var with
-     | Some p ->
-       let (aid0, ki) = p in
-       let ackstore' = Store.KeyListStore.add aid0 ki ac0.ackstore in
-       Some { acenvs = []; acsize = ac0.acsize; acwriteenv =
-       (Environment.EnvironmentWritable.initial_environment ac0.acconfig);
-       acconfig = ac0.acconfig; acwriteq = ac0.acwriteq; acreadq =
-       ac0.acreadq; acfbstore = ac0.acfbstore; ackstore = ackstore';
-       acfistore = ac0.acfistore }
-     | None ->
-       if N.eqb ac0.acwriteenv.Environment.cur_assembly.Assembly.apos N0
-       then Some ac0
-       else None)
+     | Some writeenv ->
+       let filtered_var0 =
+         Environment.EnvironmentWritable.finalise_assembly writeenv
+       in
+       (match filtered_var0 with
+        | Some p ->
+          let (aid0, ki) = p in
+          let ackstore' = Store.KeyListStore.add aid0 ki ac0.ackstore in
+          Some { acenvs = []; acsize = ac0.acsize; acwriteenv = (Some
+          (Environment.EnvironmentWritable.initial_environment ac0.acconfig));
+          acconfig = ac0.acconfig; acwriteq = ac0.acwriteq; acreadq =
+          ac0.acreadq; acfbstore = ac0.acfbstore; ackstore = ackstore';
+          acfistore = ac0.acfistore }
+        | None ->
+          if N.eqb writeenv.Environment.cur_assembly.Assembly.apos N0
+          then Some ac0
+          else None)
+     | None -> Some ac0)
  end
 
 type 'x compare2 =
@@ -6839,10 +6868,12 @@ module Processor =
   let cache_sz =
     XI XH
 
-  (** val prepare_processor : Configuration.configuration -> processor **)
+  (** val prepare_processor :
+      Configuration.configuration -> bool -> processor **)
 
-  let prepare_processor c =
-    { config = c; cache = (AssemblyCache.prepare_assemblycache c cache_sz) }
+  let prepare_processor c writeable =
+    { config = c; cache =
+      (AssemblyCache.prepare_assemblycache c cache_sz writeable) }
 
   (** val update_cache :
       processor -> AssemblyCache.assemblycache -> processor **)

@@ -6,9 +6,23 @@ let plain = [
   TestUtils.test;
 ]
 
+(* the meta data is encrypted: every test gets keys of its own *)
+let with_keys (name, cases) =
+  name,
+  List.map (fun (n, speed, f) ->
+      n, speed, (fun x ->
+          let open Elykseer_utils in
+          Metacrypt.install { kid = "test"
+                            ; data_key = Elykseer_crypto.(Key256.to_hex (Key256.mk ()))
+                            ; name_key = Elykseer_crypto.(Key256.to_hex (Key256.mk ())) };
+          Lwt.finalize (fun () -> f x) (fun () -> Metacrypt.uninstall (); Lwt.return ())))
+    cases
+
 let lwt = [
-  TestRelkeys.test;
-  TestUtils.test_lwt;
+  with_keys TestRelkeys.test;
+  with_keys TestUtils.test_lwt;
+  TestKeyring.test_lwt;
+  TestMetacrypt.test_lwt;
 ]
 
 (* Alcotest exits 1 when a name filter (`test NAME ...`) matches nothing in a

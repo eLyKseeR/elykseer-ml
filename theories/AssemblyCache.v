@@ -66,8 +66,8 @@ Record assemblycache : Type :=
         { acenvs : list EnvironmentReadable.E
         ; acsize : nat
             (* ^ read environments of a fixed maximal size *)
-        ; acwriteenv : EnvironmentWritable.E
-            (* ^ write environment, exactly one *)
+        ; acwriteenv : option EnvironmentWritable.E
+            (* ^ write environment, exactly one or none *)
         ; acconfig : configuration
             (* ^ configuration needed to create new assemblies *)
         ; acwriteq : writequeue
@@ -83,10 +83,10 @@ Record assemblycache : Type :=
         }.
 
 
-Definition prepare_assemblycache (c : configuration) (size : positive) : assemblycache :=
+Definition prepare_assemblycache (c : configuration) (size : positive) (writeable : bool) : assemblycache :=
     {| acenvs := nil
      ; acsize := Pos.to_nat size
-     ; acwriteenv := EnvironmentWritable.initial_environment c
+     ; acwriteenv := if writeable then Some (EnvironmentWritable.initial_environment c) else None
      ; acconfig := c
      ; acwriteq := (mkwritequeue nil)
      ; acreadq := (mkreadqueue nil)
@@ -96,15 +96,19 @@ Definition prepare_assemblycache (c : configuration) (size : positive) : assembl
     |}.
 
 Program Definition enqueue_write_request (ac : assemblycache) (req : writequeueentity) : (bool * assemblycache) :=
-    let wq := wqueue ac.(acwriteq) in
-    let ln := List.length wq in
-    if N.leb (pos2N qsize) (nat2N ln) then
-        (false, ac)
-    else
-        (true, {| acenvs := ac.(acenvs); acsize := ac.(acsize); acwriteenv := ac.(acwriteenv); acconfig := ac.(acconfig);
-                  acwriteq := {| wqueue := req :: wq |};
-                  acreadq := ac.(acreadq);
-                  acfbstore := ac.(acfbstore); ackstore := ac.(ackstore); acfistore := ac.(acfistore) |}).
+    match ac.(acwriteenv) with
+    | None => (false, ac)
+    | Some writeenv =>
+      let wq := wqueue ac.(acwriteq) in
+      let ln := List.length wq in
+      if N.leb (pos2N qsize) (nat2N ln) then
+          (false, ac)
+      else
+          (true, {| acenvs := ac.(acenvs); acsize := ac.(acsize); acwriteenv := Some writeenv; acconfig := ac.(acconfig);
+                    acwriteq := {| wqueue := req :: wq |};
+                    acreadq := ac.(acreadq);
+                    acfbstore := ac.(acfbstore); ackstore := ac.(ackstore); acfistore := ac.(acfistore) |})
+    end.
 
 Program Definition enqueue_read_request (ac : assemblycache) (req : readqueueentity) : (bool * assemblycache) :=
     let rq := rqueue ac.(acreadq) in
@@ -210,19 +214,20 @@ Program Fixpoint run_read_requests (ac0 : assemblycache) (reqs : list readqueuee
 (* None: an assembly could not be written; the cache must be discarded *)
 Program Fixpoint run_write_requests (ac0 : assemblycache) (reqs : list writequeueentity)
                                   : option assemblycache :=
-    match reqs with
-    | nil => Some ac0
-    | h :: r =>
+    match (reqs, ac0.(acwriteenv)) with
+    | (_, None) => None
+    | (nil, _) => Some ac0
+    | (h :: r, Some writeenv) =>
         let fhash := h.(qfhash) in
         let fpos := h.(qfpos) in
-        match EnvironmentWritable.backup ac0.(acwriteenv) fhash fpos h.(qbuffer) with
+        match EnvironmentWritable.backup writeenv fhash fpos h.(qbuffer) with
         | None => None
         | Some (env, (bi, kis)) =>
         let ackstore' := match kis with
                         | None => ac0.(ackstore)
                         | Some (aid, ki) => KeyListStore.add aid ki ac0.(ackstore)
                         end in
-        let ac1 := {| acenvs := ac0.(acenvs); acsize := ac0.(acsize); acwriteenv := env; acconfig := ac0.(acconfig);
+        let ac1 := {| acenvs := ac0.(acenvs); acsize := ac0.(acsize); acwriteenv := Some env; acconfig := ac0.(acconfig);
                     acreadq := ac0.(acreadq); acwriteq := {| wqueue := nil |};
                     acfbstore := FBlockListStore.add fhash bi ac0.(acfbstore);
                     ackstore := ackstore'; acfistore := ac0.(acfistore) |} in
@@ -243,9 +248,9 @@ Program Definition iterate_read_queue (ac0 : assemblycache) : (list readqueueres
     match rqueue ac0.(acreadq) with
     | nil => (nil, ac0)
     | rq =>
-        let ac1 := {| acenvs := ac0.(acenvs); acsize := ac0.(acsize); acwriteenv := ac0.(acwriteenv); acconfig := ac0.(acconfig);
-                      acreadq := {| rqueue := nil |};
-                      acwriteq := ac0.(acwriteq); acfbstore := ac0.(acfbstore); ackstore := ac0.(ackstore); acfistore := ac0.(acfistore) |} in
+        let ac1 := {| acenvs := ac0.(acenvs); acsize := ac0.(acsize); acwriteenv := ac0.(acwriteenv);
+                      acconfig := ac0.(acconfig); acreadq := {| rqueue := nil |}; acwriteq := ac0.(acwriteq);
+                      acfbstore := ac0.(acfbstore); ackstore := ac0.(ackstore); acfistore := ac0.(acfistore) |} in
         run_read_requests ac1 rq nil
     end.
 
@@ -253,53 +258,77 @@ Program Definition iterate_read_queue (ac0 : assemblycache) : (list readqueueres
    eliminates the selected requests (by aid) from the queue.
    returns a list of results. *)
 Program Definition iterate_write_queue (ac0 : assemblycache) : option assemblycache :=
-    match ac0.(acwriteq).(wqueue) with
-    | nil => Some ac0
-    | wq =>
+    match (ac0.(acwriteenv), ac0.(acwriteq).(wqueue)) with
+    | (None, _) => Some ac0
+    | (_, nil) => Some ac0
+    | (Some _, wq) =>
         run_write_requests ac0 wq
     end.
 
 (* finalise and recreate writable environment, and extract chunks from it.
    None: a non-empty assembly could not be written; the cache must be discarded *)
 Program Definition flush (ac0 : assemblycache) : option assemblycache :=
-    match EnvironmentWritable.finalise_and_recreate_assembly ac0.(acwriteenv) with
-    | None => (* an empty assembly needs no finalising *)
-        if N.eqb (apos ac0.(acwriteenv).(cur_assembly EnvironmentWritable.AB)) 0 then Some ac0 else None
-    | Some (env', (aid, ki)) =>
-        let ackstore' := KeyListStore.add aid ki ac0.(ackstore) in
-        Some {| acenvs := nil; acsize := ac0.(acsize); acwriteenv := env'; acconfig := ac0.(acconfig);
-        acreadq := ac0.(acreadq); acwriteq := ac0.(acwriteq);
-        acfbstore := ac0.(acfbstore); ackstore := ackstore'; acfistore := ac0.(acfistore) |}
+    match ac0.(acwriteenv) with
+    | None => Some ac0
+    | Some writeenv =>
+      match EnvironmentWritable.finalise_and_recreate_assembly writeenv with
+      | None => (* an empty assembly needs no finalising *)
+          if N.eqb (apos writeenv.(cur_assembly EnvironmentWritable.AB)) 0 then Some ac0 else None
+      | Some (env', (aid, ki)) =>
+          let ackstore' := KeyListStore.add aid ki ac0.(ackstore) in
+          Some {| acenvs := nil; acsize := ac0.(acsize); acwriteenv := Some env';
+          acconfig := ac0.(acconfig); acreadq := ac0.(acreadq); acwriteq := ac0.(acwriteq);
+          acfbstore := ac0.(acfbstore); ackstore := ackstore'; acfistore := ac0.(acfistore) |}
+      end
     end.
 
 (* terminate cache: finalise writable environment and extract chunks from it.
    None: a non-empty assembly could not be written; the cache must be discarded *)
 Program Definition close (ac0 : assemblycache) : option assemblycache :=
-    match EnvironmentWritable.finalise_assembly ac0.(acwriteenv) with
-    | None => (* an empty assembly needs no finalising *)
-        if N.eqb (apos ac0.(acwriteenv).(cur_assembly EnvironmentWritable.AB)) 0 then Some ac0 else None
-    | Some (aid, ki) =>
-        let ackstore' := KeyListStore.add aid ki ac0.(ackstore) in
-        Some {| acenvs := nil; acsize := ac0.(acsize); acwriteenv := EnvironmentWritable.initial_environment ac0.(acconfig); acconfig := ac0.(acconfig);
-        acreadq := ac0.(acreadq); acwriteq := ac0.(acwriteq);
-        acfbstore := ac0.(acfbstore); ackstore := ackstore'; acfistore := ac0.(acfistore) |}
+    match ac0.(acwriteenv) with
+    | None => Some ac0
+    | Some writeenv =>
+      match EnvironmentWritable.finalise_assembly writeenv with
+      | None => (* an empty assembly needs no finalising *)
+          if N.eqb (apos writeenv.(cur_assembly EnvironmentWritable.AB)) 0 then Some ac0 else None
+      | Some (aid, ki) =>
+          let ackstore' := KeyListStore.add aid ki ac0.(ackstore) in
+          Some {| acenvs := nil; acsize := ac0.(acsize); acwriteenv := Some (EnvironmentWritable.initial_environment ac0.(acconfig));
+          acconfig := ac0.(acconfig); acreadq := ac0.(acreadq); acwriteq := ac0.(acwriteq);
+          acfbstore := ac0.(acfbstore); ackstore := ackstore'; acfistore := ac0.(acfistore) |}
+      end
     end.
 
 
 
 Section Validation.
 
-Lemma emptyread_id : forall c k, let ac := prepare_assemblycache c k in iterate_read_queue ac = (nil, ac).
+Lemma emptyread_id : forall c k, let ac := prepare_assemblycache c k false in iterate_read_queue ac = (nil, ac).
 Proof.
     intros.
     unfold iterate_read_queue. simpl.
     reflexivity.
 Qed.
 
-Lemma emptywrite_id : forall c k, let ac := prepare_assemblycache c k in iterate_write_queue ac = Some ac.
+Lemma emptywrite_id : forall c k, let ac := prepare_assemblycache c k false in iterate_write_queue ac = Some ac.
 Proof.
     intros.
     unfold iterate_write_queue. simpl.
+    reflexivity.
+Qed.
+
+Lemma writable_emptywrite_id : forall c k, let ac := prepare_assemblycache c k true in iterate_write_queue ac = Some ac.
+Proof.
+    intros.
+    unfold iterate_write_queue. simpl.
+    reflexivity.
+Qed.
+
+(* a cache that is not writeable takes no write request *)
+Lemma readonly_refuses_write : forall c k req, let ac := prepare_assemblycache c k false in enqueue_write_request ac req = (false, ac).
+Proof.
+    intros.
+    unfold enqueue_write_request. simpl.
     reflexivity.
 Qed.
 

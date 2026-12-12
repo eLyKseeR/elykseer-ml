@@ -1,0 +1,5 @@
+(executable
+ (name irmin_dir_bench)
+ (modules irmin_dir_bench)
+ (preprocess (pps lwt_ppx))
+ (libraries elykseer elykseer_utils git unix))

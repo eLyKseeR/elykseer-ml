@@ -983,7 +983,8 @@ module AssemblyCache :
 
   type assemblycache = { acenvs : Environment.EnvironmentReadable.coq_E list;
                          acsize : nat;
-                         acwriteenv : Environment.EnvironmentWritable.coq_E;
+                         acwriteenv : Environment.EnvironmentWritable.coq_E
+                                      option;
                          acconfig : Configuration.configuration;
                          acwriteq : writequeue; acreadq : readqueue;
                          acfbstore : Store.FBlockListStore.coq_R;
@@ -994,7 +995,8 @@ module AssemblyCache :
 
   val acsize : assemblycache -> nat
 
-  val acwriteenv : assemblycache -> Environment.EnvironmentWritable.coq_E
+  val acwriteenv :
+    assemblycache -> Environment.EnvironmentWritable.coq_E option
 
   val acconfig : assemblycache -> Configuration.configuration
 
@@ -1009,7 +1011,7 @@ module AssemblyCache :
   val acfistore : assemblycache -> Store.FileinformationStore.coq_R
 
   val prepare_assemblycache :
-    Configuration.configuration -> positive -> assemblycache
+    Configuration.configuration -> positive -> bool -> assemblycache
 
   val enqueue_write_request :
     assemblycache -> writequeueentity -> bool * assemblycache
@@ -3045,7 +3047,7 @@ module Processor :
 
   val cache_sz : positive
 
-  val prepare_processor : Configuration.configuration -> processor
+  val prepare_processor : Configuration.configuration -> bool -> processor
 
   val update_cache : processor -> AssemblyCache.assemblycache -> processor
 

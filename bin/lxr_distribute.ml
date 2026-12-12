@@ -21,6 +21,7 @@ let arg_chunkpath = ref ""
 let arg_configpath = ref ""
 let arg_nchunks : int ref = ref 0  (* 0: not given *)
 let arg_dbpath = ref ""
+let arg_signer = ref ""
 let arg_myid = ref Cli.default_myid
 let arg_direction = ref "PUT"  (* or GET *)
 let arg_insecure = ref false
@@ -29,6 +30,7 @@ let arg_dryrun = ref false
 
 let argspec =
   [
+    Keysetup.signer_spec arg_signer;
     ("-v", Arg.Set arg_verbose, "verbose output");
     ("-d", Arg.Set_string arg_direction, "sets direction of copy: GET | PUT (default)");
     ("-a", Arg.Set_string arg_aid, "sets assembly id; - reads it from stdin");
@@ -174,6 +176,9 @@ let main () = Arg.parse argspec anon_args_fun usage_msg;
   (* no default: a number that is too small would leave out chunks and still succeed *)
   if not with_db && !arg_nchunks = 0 then
     Cli.usage_error argspec usage_msg "missing -n: only -D takes the number of chunks from the database";
+  (* the measurements are encrypted with the keys of the database's keyring *)
+  if not with_db && !arg_metricspath <> "" then
+    Cli.usage_error argspec usage_msg "-m needs -D: the transfer measurements are encrypted with the keys of its meta data";
   Cli.warn_default_myid !arg_myid;
   if with_db then begin
     (* the database paths are built from characters 5 and 6 of the identifier *)
@@ -187,6 +192,7 @@ let main () = Arg.parse argspec anon_args_fun usage_msg;
                   path_db     = if with_db then !arg_dbpath else Filename.concat (Filename.get_temp_dir_name ()) "db";
                   my_id       = !arg_myid;
                   trace       = tracer } in
+  if with_db then Lwt_main.run (Keysetup.unlock ~signer:!arg_signer ~db:!arg_dbpath ~my_id:!arg_myid);
   let n =
     if not with_db then !arg_nchunks
     else match Lwt_main.run (nchunks_in_db conf !arg_aid) with

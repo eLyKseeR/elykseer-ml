@@ -25,10 +25,10 @@ ARG COQ_RECORD_UPDATE_COMMIT=2732f29e98d1bcb0a636c05810873e6e3cfaab25
 ARG ML_CPP_CSTDIO_COMMIT=ef6ebd4dcc23ab1536a1293e2fce2fe11ff1cb63
 ARG ML_CPP_CHRONO_COMMIT=4919fc3329dacc11853369f25723b9ab1aa114a8
 ARG ML_CPP_FILESYSTEM_COMMIT=b3e2039ee7018070c8175aa5490b427077167b82
-# v3.0.3 (the first release with HMAC-SHA3-256 in OCaml)
-ARG ELYKSEER_CRYPTO_COMMIT=24a4e862eddf39643893e919303f391ba3b32990
+# v3.1.0 (OpenPGP with gpgme in OCaml)
+ARG ELYKSEER_CRYPTO_COMMIT=e02d475dab1ede7d92a5474be0a17b95b104bea4
 
-RUN apt update && apt upgrade -y && apt install -y opam bash git binutils jq texinfo automake autoconf less vim cmake ninja-build clang clang-tools gcc g++ gettext sed curl pandoc pkg-config cppcheck libdigest-sha3-perl libgmp-dev libffi-dev libcurl4-gnutls-dev nodejs time
+RUN apt update && apt upgrade -y && apt install -y opam bash git binutils jq texinfo automake autoconf less vim cmake ninja-build clang clang-tools gcc g++ gettext sed curl pandoc pkg-config cppcheck libdigest-sha3-perl libgmp-dev libffi-dev libcurl4-gnutls-dev libfuse3-dev fuse3 nodejs time gnupg libtool
 
 RUN addgroup --gid 1000 coq && adduser --disabled-password --uid 1000 --gid 1000 coq
 
@@ -70,7 +70,10 @@ RUN eval $(opam env) && cd /tmp/ && git clone https://github.com/CodiePP/ml-cpp-
 RUN eval $(opam env) && cd /tmp/ && git clone https://github.com/CodiePP/ml-cpp-filesystem.git ml-cpp-filesystem.git && cd ml-cpp-filesystem.git && git checkout --detach ${ML_CPP_FILESYSTEM_COMMIT} && dune build && dune install
 # dev.gnupg.org is unreliable (connection refused / HTTP 429); use the official GitHub mirrors
 RUN git config --global url."https://github.com/gpg/".insteadOf "https://dev.gnupg.org/source/"
-RUN cd /tmp/ && git clone https://github.com/eLyKseeR/elykseer-crypto.git elykseer-crypto.git && cd elykseer-crypto.git && git checkout --detach ${ELYKSEER_CRYPTO_COMMIT} && git submodule update --init && make -C ext
+# libgpg-error, libassuan and gpgme (LGPL) are shared libraries, and programs find them through the rpath
+# of their build: build them into a directory that stays (the clone in /tmp is removed at the end)
+RUN mkdir -p /home/coq/gpg && cd /tmp/ && git clone https://github.com/eLyKseeR/elykseer-crypto.git elykseer-crypto.git && cd elykseer-crypto.git && git checkout --detach ${ELYKSEER_CRYPTO_COMMIT} && git submodule update --init && ln -s /home/coq/gpg ext/Linux_$(uname -m) && make -C ext HOST_TARGETDIR=/home/coq/gpg
+ENV PKG_CONFIG_PATH=/home/coq/gpg/lib/pkgconfig:/home/coq/.local/lib
 # C++20 modules need the Ninja generator; GCC 14 crashes (ICE) on elykseer-crypto's modules, so use Clang
 # the prebuilt Boost in ~/.local is static only
 RUN eval $(opam env) && cd /tmp/elykseer-crypto.git && sed -i 's/set(Boost_USE_STATIC_LIBS OFF)/set(Boost_USE_STATIC_LIBS ON)/' test/cpp/CMakeLists.txt && cmake -S . -B build -G Ninja --fresh -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER=clang++ && cmake --build build --target static_lib -j$(nproc) && cd src/ml && dune build -p elykseer_crypto && dune install -p elykseer_crypto

@@ -1,0 +1,78 @@
+name: Docker kind
+
+# Builds ghcr.io/<repo>-kind:<IMAGE_VERSION> (docker/Dockerfile.kind), the job
+# image of .forgejo/workflows/IT-kind.yaml, for linux/amd64 and linux/arm64.
+# IMAGE_VERSION is read from the Dockerfile; bump it there when the content of the
+# image changes, otherwise the published tag is replaced.
+# The image only installs packages and two downloads: arm64 is built with QEMU.
+
+on:
+  push:
+    branches: [ main ]
+    paths:
+      - 'docker/Dockerfile.kind'
+      - '.github/workflows/kind-publish.yaml'
+  workflow_dispatch: {}
+
+env:
+  REGISTRY: ghcr.io
+
+jobs:
+  kind-image:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
+      # for the signature with sigstore/fulcio
+      id-token: write
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Determine the image
+        run: |
+          version=$(sed -n 's/^ARG IMAGE_VERSION=//p' docker/Dockerfile.kind)
+          test -n "${version}" || { echo "::error::no 'ARG IMAGE_VERSION=' in docker/Dockerfile.kind"; exit 1; }
+          # image references must be lowercase
+          image="${REGISTRY}/${GITHUB_REPOSITORY,,}-kind:${version}"
+          grep -q "image: ${image}\$" .forgejo/workflows/IT-kind.yaml \
+            || { echo "::error::.forgejo/workflows/IT-kind.yaml does not use ${image}"; exit 1; }
+          echo "IMAGE=${image}" >> "${GITHUB_ENV}"
+
+      - name: Setup QEMU
+        uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+
+      - name: Setup Docker buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Log into registry ${{ env.REGISTRY }}
+        uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4.6.0
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push
+        id: build
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: docker
+          file: docker/Dockerfile.kind
+          platforms: linux/amd64,linux/arm64
+          tags: ${{ env.IMAGE }}
+          push: true
+          cache-from: type=gha,scope=kind
+          cache-to: type=gha,mode=max,scope=kind
+
+      # https://github.com/sigstore/cosign-installer
+      - name: Install cosign
+        uses: sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6 # v4.1.2
+
+      - name: Sign the published image
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: cosign sign --yes "${IMAGE}@${DIGEST}"

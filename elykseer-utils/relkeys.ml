@@ -22,8 +22,8 @@ let new_map (config : Configuration.configuration) =
 
 
 let repo_path aid =
-  let d1 = String.sub aid 4 2 in
-  [!my_id;"relkeys";d1;aid]
+  let h = Metacrypt.name "relkeys" aid in
+  [!my_id;"relkeys";String.sub h 4 2;h]
 
 let version_obj : Git_store.contents =
   `O [ "major", `String Version.major
@@ -42,12 +42,13 @@ let msg_info msg = Git_info.v ~author:!my_log "%s" msg
 
 (** add_all: sets aid -> keyinformation for all entries in one commit *)
 let add_all kis db =
-  let msg = Fmt.str "update of %d keys" (List.length kis) in
+  let msg = "update" in
   try%lwt
     let%lwt () = Git_store.with_tree_exn ~info:(msg_info msg) db [] (fun t ->
       let t0 = Option.value t ~default:(Git_store.Tree.empty ()) in
       let%lwt t' = Lwt_list.fold_left_s (fun t (aid, ki) ->
-                     Git_store.Tree.add t (repo_path aid) (keys2json_v1 ki)) t0 kis in
+                     let path = repo_path aid in
+                     Git_store.Tree.add t path (Metacrypt.seal path (keys2json_v1 ki))) t0 kis in
       Lwt.return (Some t')) in
     Lwt.return (Ok db)
   with e -> Lwt.return (Error (Printf.sprintf "cannot store %d keys: %s" (List.length kis) (Printexc.to_string e)))
@@ -90,7 +91,7 @@ let find_v aid db =
   let fp = repo_path aid in
   let%lwt res = Git_store.find db fp in
   Lwt.return @@ match res with
-  | Some (`O el) -> json2keys_opt el
+  | Some (`O _ as v) -> (match Metacrypt.unseal fp v with `O el -> json2keys_opt el | _ -> None)
   | _ -> None
 
 (** find: gets aid -> keyinformation option *)

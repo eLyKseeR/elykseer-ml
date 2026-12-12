@@ -102,3 +102,32 @@
  (ocamlopt_flags -O3 -cclib -s)
  (libraries elykseer elykseer_base elykseer_utils)
 )
+
+; Linux only: libfuse3 (LGPL, linked dynamically)
+(executable
+ (public_name lxr_mount)
+ (package elykseer)
+ (name lxr_mount)
+ (enabled_if (= %{system} linux))
+ (instrumentation (backend bisect_ppx))
+ (modules lxr_mount)
+ (preprocess (pps lwt_ppx))
+ (foreign_stubs
+  (language c)
+  (names lxr_mount_stubs)
+  (flags (:standard -Wall -Wextra -I/usr/include/fuse3 -D_FILE_OFFSET_BITS=64)))
+ (ocamlopt_flags -O3 -cclib -s)
+ (link_flags (-cclib -lfuse3))
+ (libraries elykseer elykseer_base elykseer_utils unix)
+)
+
+(executable
+ (public_name lxr_keyring)
+ (package elykseer)
+ (name lxr_keyring)
+ (instrumentation (backend bisect_ppx))
+ (modules lxr_keyring)
+ (preprocess (pps lwt_ppx))
+ (ocamlopt_flags -O3 -cclib -s)
+ (libraries elykseer elykseer_base elykseer_utils)
+)

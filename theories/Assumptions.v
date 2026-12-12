@@ -55,6 +55,10 @@ Locate AssemblyCache.emptyread_id.
 Print Assumptions AssemblyCache.emptyread_id.
 Locate AssemblyCache.emptywrite_id.
 Print Assumptions AssemblyCache.emptywrite_id.
+Locate AssemblyCache.writable_emptywrite_id.
+Print Assumptions AssemblyCache.writable_emptywrite_id.
+Locate AssemblyCache.readonly_refuses_write.
+Print Assumptions AssemblyCache.readonly_refuses_write.
 Locate Distribution.plan_covers.
 Print Assumptions Distribution.plan_covers.
 Locate Distribution.assign_each_once.
