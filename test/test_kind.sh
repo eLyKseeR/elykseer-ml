@@ -51,6 +51,10 @@ diagnose() {
     journalctl -u containerd --no-pager | grep -E "level=(error|fatal)" | first 12
     echo "--- kubelet, first errors"
     journalctl -u kubelet --no-pager | grep -E ": E[0-9]{4} |level=error" | grep -vE "not registered yet|current node from lister|connection refused" | first 20
+    echo "--- images in the node"; crictl images | head -n 20
+    echo "--- kubelet, around the static pods"
+    journalctl -u kubelet --no-pager | grep -iE "static|sandbox|container|image|pull|cgroup|oci|runc" | grep -vE "not registered yet|connection refused" | head -n 25 | cut -c 17-500
+    echo "--- containerd, last lines"; journalctl -u containerd --no-pager | tail -n 20 | cut -c 17-500
     for c in kube-apiserver etcd; do
       echo "--- $c"; tail -n 15 /var/log/containers/$c-*.log 2>/dev/null
     done' || true
@@ -101,7 +105,9 @@ kind delete cluster --name "${CLUSTER}" > /dev/null 2>&1 || true
 # without the thousands of request lines of kubeadm
 # shortcut: one retry; kubeadm init of a fresh node fails now and then on the runners, before any code of ours
 for try in 1 2; do
-  (set -o pipefail; kind create cluster --name "${CLUSTER}" --wait 5m --retain 2>&1 | { grep -v round_trippers.go || true; }) && break
+  kind create cluster --name "${CLUSTER}" --wait 5m --retain > "${WORK}/kind.log" 2>&1 && break
+  # kubeadm is verbose: the reason is at the end, the log of the job gets cut in the middle
+  echo "--- kind, last lines"; grep -v round_trippers.go "${WORK}/kind.log" | tail -n 25 | cut -c1-600
   diagnose
   [ "${try}" = 2 ] && exit 1
   echo "cluster creation failed, trying once more"
