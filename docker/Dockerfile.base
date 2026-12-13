@@ -4,7 +4,7 @@
 #   VERSION=5
 #   docker buildx build -f Dockerfile.base --platform linux/amd64,linux/arm64 \
 #     --build-context ext=../ext \
-#     -t codieplusplus/elykseer-ml:base_${VERSION} --push .
+#     -t ghcr.io/elykseer/elykseer-ml-base:${VERSION} --push .
 # (see README.md for the two-step per-arch variant)
 
 # base image pinned by version and digest; update both together:

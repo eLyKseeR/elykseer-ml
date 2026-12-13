@@ -9,7 +9,7 @@ This project is about developing the cryptographic data archive _eLyKseeR_ using
 Back up a file from the current directory and restore it again:
 
 ```sh
-docker run --rm -it -v "$PWD:/data" -w /data codieplusplus/elykseer-ml:latest bash
+docker run --rm -it -v "$PWD:/data" -w /data ghcr.io/elykseer/elykseer-ml-binaries:main bash
 # inside the container:
 MYID=$(head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n')
 # keys for the meta data (see lxr_keyring below): three GnuPG keys without a passphrase, for the demo only
@@ -129,31 +129,39 @@ bash test/linux.sh 'dune build && bash test/test_mount.sh'
 
 ## Docker image
 
-The images are available for Linux/amd64 and Linux/arm64 on [Docker hub](https://hub.docker.com/r/codieplusplus/elykseer-ml).
-Docker picks the matching architecture automatically.
+The images are available for Linux/amd64 and Linux/arm64 on the GitHub container registry (`ghcr.io/elykseer`).
+Docker picks the matching architecture automatically. The older images on Docker Hub (`codieplusplus/elykseer-ml`) are outdated.
 
-download it from Docker Hub:
+| image | contents |
+| ----- | -------- |
+| `ghcr.io/elykseer/elykseer-ml-binaries` | the programs (`lxr_*`, `irmin`), GnuPG and FUSE on a plain Debian: **use this to run the tools** |
+| `ghcr.io/elykseer/elykseer-ml-mount` | `lxr_mount` only: the sidecar of a pod (see [deploy/sidecar](deploy/sidecar/README.md)) |
+| `ghcr.io/elykseer/elykseer-ml-csi` | the CSI plugin (see [deploy/csi](deploy/csi/README.md)) |
+| `ghcr.io/elykseer/elykseer-ml` | the development environment: OCaml, Rocq, the proofs and the sources (large) |
+| `ghcr.io/elykseer/elykseer-ml-base` | the toolchain the others are built on |
+
+download the programs:
 
 ```sh
-docker pull codieplusplus/elykseer-ml:latest
+docker pull ghcr.io/elykseer/elykseer-ml-binaries:main
 ```
 
 run the image:
 
 ```sh
-docker run --rm -it codieplusplus/elykseer-ml:latest
+docker run --rm -it ghcr.io/elykseer/elykseer-ml-binaries:main
 ```
 
-(one can also attach a local Visual Code editor to this container; install extensions "VsCoq" and "OCaml Platform" for source code highlighting)
+(for development use the large image `ghcr.io/elykseer/elykseer-ml`; one can attach a local Visual Code editor to it; install extensions "VsCoq" and "OCaml Platform" for source code highlighting)
 
 ### building the images
 
-The build is split into two images, all tags live in `codieplusplus/elykseer-ml`:
+The build is split into two images (the programs-only image [docker/Dockerfile.binaries](docker/Dockerfile.binaries) is built on the base image, from the repository root: `docker build -f docker/Dockerfile.binaries -t elykseer-ml-binaries .`):
 
 | image | Dockerfile | tag | contents | rebuild when |
 | ----- | ---------- | --- | -------- | ------------ |
-| base  | [docker/Dockerfile.base](docker/Dockerfile.base) | `base_${BASE_VERSION}` | Debian, OCaml, Rocq, opam packages (irmin, lwt, ezcurl, ...), Boost/zlib, ml-cpp-*, elykseer-crypto | upgrading OCaml, Rocq, opam packages or the pinned C++ dependencies |
-| main  | [docker/Dockerfile](docker/Dockerfile) | `${VERSION}`, `latest` | proofs, extracted code, `lxr_*` binaries | every release |
+| base  | [docker/Dockerfile.base](docker/Dockerfile.base) | `elykseer-ml-base:${BASE_VERSION}` | Debian, OCaml, Rocq, opam packages (irmin, lwt, ezcurl, ...), Boost/zlib, ml-cpp-*, elykseer-crypto | upgrading OCaml, Rocq, opam packages or the pinned C++ dependencies |
+| main  | [docker/Dockerfile](docker/Dockerfile) | `elykseer-ml:${VERSION}`, `latest` | proofs, extracted code, `lxr_*` binaries | every release |
 
 Building the base image takes a long time; it only needs to be done once, and again on upgrades.
 All commands are run from within `docker/` and need `docker buildx`.
@@ -163,7 +171,7 @@ Both images in one step, without pushing the base image first ([docker/docker-ba
 ```sh
 cd docker/
 export BASE_VERSION=9
-export VERSION=v0.11.0
+export VERSION=v0.12.0
 
 # Build for both platforms (linux/amd64, linux/arm64) locally
 docker buildx bake --allow=fs.read=../.git
@@ -181,7 +189,7 @@ Use different VERSION values or tags for each leg, then combine:
 ```sh
 cd docker/
 export BASE_VERSION=9
-export IMG_VERSION=v0.11.0
+export IMG_VERSION=v0.12.0
 
 # Build amd64 leg
 PLATFORMS=linux/amd64 VERSION=${IMG_VERSION}-amd64 docker buildx bake --allow=fs.read=../.git --push
@@ -191,10 +199,10 @@ PLATFORMS=linux/arm64 VERSION=${IMG_VERSION}-arm64 docker buildx bake --allow=fs
 
 # Combine into multi-platform manifest
 docker buildx imagetools create \
-  -t codieplusplus/elykseer-ml:latest \
-  -t codieplusplus/elykseer-ml:${IMG_VERSION} \
-  codieplusplus/elykseer-ml:${IMG_VERSION}-amd64 \
-  codieplusplus/elykseer-ml:${IMG_VERSION}-arm64
+  -t ghcr.io/elykseer/elykseer-ml:latest \
+  -t ghcr.io/elykseer/elykseer-ml:${IMG_VERSION} \
+  ghcr.io/elykseer/elykseer-ml:${IMG_VERSION}-amd64 \
+  ghcr.io/elykseer/elykseer-ml:${IMG_VERSION}-arm64
 ```
 
 The main image contains a shallow clone of the committed `HEAD` only (no other branches, reflogs, or remotes of the build machine).
@@ -212,7 +220,7 @@ BASE_VERSION=9  # increment on every upgrade
 docker buildx build -f Dockerfile.base --platform linux/amd64,linux/arm64 \
   --build-context ext=../ext \
   --build-arg OCAML_VERSION=5.2.1 --build-arg COQ_VERSION=9.0.0 \
-  -t codieplusplus/elykseer-ml:base_${BASE_VERSION} \
+  -t ghcr.io/elykseer/elykseer-ml-base:${BASE_VERSION} \
   --push .
 ```
 
@@ -225,19 +233,19 @@ BASE_VERSION=9
 # amd64 leg
 docker buildx build -f Dockerfile.base --platform linux/amd64 \
   --build-context ext=../ext \
-  -t codieplusplus/elykseer-ml:base_amd64_${BASE_VERSION} \
+  -t ghcr.io/elykseer/elykseer-ml-base:amd64_${BASE_VERSION} \
   --push .
 
 # arm64 leg (e.g. native Apple Silicon)
 docker buildx build -f Dockerfile.base --platform linux/arm64 \
   --build-context ext=../ext \
-  -t codieplusplus/elykseer-ml:base_arm64_${BASE_VERSION} \
+  -t ghcr.io/elykseer/elykseer-ml-base:arm64_${BASE_VERSION} \
   --push .
 
 docker buildx imagetools create \
-  -t codieplusplus/elykseer-ml:base_${BASE_VERSION} \
-  codieplusplus/elykseer-ml:base_amd64_${BASE_VERSION} \
-  codieplusplus/elykseer-ml:base_arm64_${BASE_VERSION}
+  -t ghcr.io/elykseer/elykseer-ml-base:${BASE_VERSION} \
+  ghcr.io/elykseer/elykseer-ml-base:amd64_${BASE_VERSION} \
+  ghcr.io/elykseer/elykseer-ml-base:arm64_${BASE_VERSION}
 ```
 
 #### 2. main image
@@ -250,50 +258,50 @@ in one step, both architectures:
 
 ```sh
 cd docker/
-VERSION="v0.11.0"  # adapt
+VERSION="v0.12.0"  # adapt
 BASE_VERSION=9
 
 docker buildx build --build-context elykseer-ml-git=../.git \
   --build-arg BASE_VERSION=${BASE_VERSION} \
   --platform linux/amd64,linux/arm64 \
-  -t codieplusplus/elykseer-ml:latest \
-  -t codieplusplus/elykseer-ml:${VERSION} \
+  -t ghcr.io/elykseer/elykseer-ml:latest \
+  -t ghcr.io/elykseer/elykseer-ml:${VERSION} \
   --push -f Dockerfile .
 ```
 
-or, in two separate steps, then combined (the legs pull `base_${BASE_VERSION}` from the registry, so push the base image first):
+or, in two separate steps, then combined (the legs pull `elykseer-ml-base:${BASE_VERSION}` from the registry, so push the base image first):
 
 ```sh
 cd docker/
-VERSION="v0.11.0"  # adapt
+VERSION="v0.12.0"  # adapt
 BASE_VERSION=9
 
 # inspect base image
-docker buildx imagetools inspect codieplusplus/elykseer-ml:base_${BASE_VERSION}
+docker buildx imagetools inspect ghcr.io/elykseer/elykseer-ml-base:${BASE_VERSION}
 
 # amd64 leg
 docker buildx build --build-context elykseer-ml-git=../.git \
   --build-arg BASE_VERSION=${BASE_VERSION} --platform linux/amd64 \
-  -t codieplusplus/elykseer-ml:amd64_${VERSION} \
+  -t ghcr.io/elykseer/elykseer-ml:amd64_${VERSION} \
   --push -f Dockerfile .
 
 # arm64 leg (e.g. native Apple Silicon)
 docker buildx build --build-context elykseer-ml-git=../.git \
   --build-arg BASE_VERSION=${BASE_VERSION} --platform linux/arm64 \
-  -t codieplusplus/elykseer-ml:arm64_${VERSION} \
+  -t ghcr.io/elykseer/elykseer-ml:arm64_${VERSION} \
   --push -f Dockerfile .
 
 docker buildx imagetools create \
-  -t codieplusplus/elykseer-ml:latest \
-  -t codieplusplus/elykseer-ml:${VERSION} \
-  codieplusplus/elykseer-ml:amd64_${VERSION} \
-  codieplusplus/elykseer-ml:arm64_${VERSION}
+  -t ghcr.io/elykseer/elykseer-ml:latest \
+  -t ghcr.io/elykseer/elykseer-ml:${VERSION} \
+  ghcr.io/elykseer/elykseer-ml:amd64_${VERSION} \
+  ghcr.io/elykseer/elykseer-ml:arm64_${VERSION}
 ```
 
 check that both architectures are present:
 
 ```sh
-docker buildx imagetools inspect codieplusplus/elykseer-ml:${VERSION}
+docker buildx imagetools inspect ghcr.io/elykseer/elykseer-ml:${VERSION}
 ```
 
 Each two-platform build needs about 20 GB in the Docker VM. If space is short, run the legs one after the other and clear the build cache in between (`docker buildx prune -af`); every leg is pushed, so nothing is lost.

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Rebuilds dot.local-$(uname -m).tgz: static Boost 1.83.0 and zlib 1.3,
 # installed into ~/.local, from upstream sources with verified checksums.
-# Run in the base image (codieplusplus/elykseer-ml:base_*) as user coq:
+# Run in the base image (ghcr.io/elykseer/elykseer-ml-base:*) as user coq:
 #   bash build-dot-local.sh
 # then update SHA256SUMS (the build is not bit-for-bit reproducible).
 

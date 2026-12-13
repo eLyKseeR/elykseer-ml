@@ -7232,7 +7232,7 @@ module Version =
   (** val minor : string **)
 
   let minor =
-    "11"
+    "12"
 
   (** val build : string **)
 

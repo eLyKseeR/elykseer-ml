@@ -2,8 +2,13 @@
 
 ## [Unreleased]
 
+## [0.12.0] - 2026-12-13
+
 ### Add
 
+- Image `ghcr.io/elykseer/elykseer-ml-binaries`: the programs, GnuPG and FUSE without the toolchain
+  (`docker/Dockerfile.binaries`, built on the base image, published with the main image). The Dockerfiles and READMEs use the images on
+  ghcr.io; those on Docker Hub are outdated
 - CSI plugin: dynamic provisioning. A `StorageClass` with `repositoryRef` (and `snapshot`, `subPath`) makes
   claims (`ReadOnlyMany`) volumes of a repository; controller service and `csi-provisioner` in the chart
 - CSI plugin: `LxrSnapshot` objects, mirrored (read-only) from the git branches `snapshot/<id>/<time>` of each

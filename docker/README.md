@@ -18,12 +18,10 @@ docker volume create elykseer_chunks
 
 ### run the container
 
-`$ARCH` indicates the platform (arm64 | amd64)
 `$SRCDIR` points to a directory that will be mounted readonly into the container at /data; this will be the data to backup
 `$TGTDIR` points to a directory which will contain the restored files
 
 ```sh
-ARCH=$(uname -m)
 SRCDIR=/Users/alex/Documents
 TGTDIR=/tmp/test_restore
 
@@ -32,7 +30,10 @@ docker run -it --rm \
   -v elykseer_chunks:/home/coq/elykseer.chunks \
   --mount type=bind,source="${SRCDIR}",target=/data,readonly \
   --mount type=bind,source="${TGTDIR}",target=/restore \
-  codieplusplus/elykseer-ml-binaries:${ARCH}
+  ghcr.io/elykseer/elykseer-ml-binaries:main
+```
+
+(the image is for linux/amd64 and linux/arm64; docker takes the one of your machine)
 
 in the container:
 

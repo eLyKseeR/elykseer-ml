@@ -1,8 +1,8 @@
 # Builds the base and the main image in one go; the main image uses the
 # base image from this build (no need to push the base image first).
 # run from within docker/:
-#   BASE_VERSION=9 VERSION=v0.11.0 docker buildx bake --allow=fs.read=../.git main     # build only (stays in the build cache)
-#   BASE_VERSION=9 VERSION=v0.11.0 docker buildx bake --allow=fs.read=../.git --push main  # build and push both
+#   BASE_VERSION=9 VERSION=v0.12.0 docker buildx bake --allow=fs.read=../.git main     # build only (stays in the build cache)
+#   BASE_VERSION=9 VERSION=v0.12.0 docker buildx bake --allow=fs.read=../.git --push main  # build and push both
 
 variable "BASE_VERSION" {
   default = "9"
@@ -24,7 +24,7 @@ target "base" {
   context    = "."
   dockerfile = "Dockerfile.base"
   platforms  = split(",", PLATFORMS)
-  tags       = ["codieplusplus/elykseer-ml:base_${BASE_VERSION}"]
+  tags       = ["ghcr.io/elykseer/elykseer-ml-base:${BASE_VERSION}"]
 }
 
 target "main" {
@@ -36,9 +36,9 @@ target "main" {
   }
   contexts = {
     # the FROM in Dockerfile resolves to the base target of this build
-    "codieplusplus/elykseer-ml:base_${BASE_VERSION}" = "target:base"
+    "ghcr.io/elykseer/elykseer-ml-base:${BASE_VERSION}" = "target:base"
     # the committed state of the repository
     elykseer-ml-git = "../.git"
   }
-  tags = ["codieplusplus/elykseer-ml:${VERSION}"]
+  tags = ["ghcr.io/elykseer/elykseer-ml:${VERSION}"]
 }
