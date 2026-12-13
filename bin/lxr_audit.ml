@@ -16,6 +16,7 @@ open Elykseer_utils
 
 let arg_verbose = ref false
 let arg_dbpath = ref ""
+let arg_signer = ref ""
 let arg_metricspath = ref ""
 let arg_configpath = ref ""
 let arg_myid = ref Cli.default_myid
@@ -28,6 +29,7 @@ let arg_discard = ref false
 
 let argspec =
   [
+    Keysetup.signer_spec arg_signer;
     ("-v", Arg.Set arg_verbose, "verbose output");
     ("-d", Arg.Set_string arg_dbpath, "sets path of the meta data database");
     ("-m", Arg.Set_string arg_metricspath, "sets path of the repository for the results (created if missing)");
@@ -373,6 +375,7 @@ let main () = Arg.parse argspec anon_args_fun usage_msg;
                   path_db     = !arg_dbpath;
                   my_id       = !arg_myid;
                   trace       = if !arg_verbose then Tracer.stdoutTracerDebug else Tracer.stdoutTracerWarning } in
+  Lwt_main.run (Keysetup.unlock ~signer:!arg_signer ~db:!arg_dbpath ~my_id:!arg_myid);
   let mconf = { conf with path_db = !arg_metricspath } in
   let jconf, sinks = match Sinkconfig.load ~insecure:!arg_insecure conf !arg_configpath with
     | Ok r -> r

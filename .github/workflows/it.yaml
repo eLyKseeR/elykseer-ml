@@ -27,13 +27,14 @@ jobs:
     runs-on: ubuntu-latest
     container:
       # keep the tag in sync with ARG BASE_VERSION in docker/Dockerfile
-      image: ghcr.io/elykseer/elykseer-ml-base:7
+      image: ghcr.io/elykseer/elykseer-ml-base:9
       credentials:
         username: ${{ github.actor }}
         password: ${{ secrets.GITHUB_TOKEN }}
       # the workspace belongs to the runner, not to the image user "coq":
       # actions run as root, run steps drop to "coq" (defaults below)
-      options: --user root
+      # the device and capability are for the FUSE mounts of test/test_mount.sh
+      options: --user root --device /dev/fuse --cap-add SYS_ADMIN --security-opt apparmor:unconfined
     defaults:
       run:
         shell: runuser -u coq -- bash -eo pipefail {0}
@@ -54,6 +55,8 @@ jobs:
         shell: bash
         run: |
           apt-get update -q && apt-get install -y -q jq
+          # lets "coq" mount with allow_other (test/test_mount.sh)
+          echo user_allow_other >> /etc/fuse.conf
           chown -R coq:coq "$GITHUB_WORKSPACE"
 
       - name: Build binaries from committed lxr.ml / lxr.mli
@@ -66,6 +69,13 @@ jobs:
           eval "$(opam env)"
           dune exec test/test.exe -- test PBT 2 -v  # Show benchmark timing
           dune test  # Run all tests
+
+      - name: Mount tests (lxr_mount)
+        env:
+          LXR_REQUIRE_FUSE: "1"
+        run: |
+          eval "$(opam env)"
+          bash test/test_mount.sh _build/default/bin
 
       - name: Test coverage (bisect_ppx)
         run: |
@@ -110,7 +120,32 @@ jobs:
           MYID=$((RANDOM * RANDOM))
           FILES=$(cat files.list)
           B=../_build/default/bin
+          # keys of the meta data: a GnuPG home of its own, sets GNUPGHOME and LXR_SIGNER
+          . ../test/keys.sh
+          lxr_keys_setup
+          $B/lxr_keyring.exe init -d ./elykseer.db -i "$MYID" --recipient "$LXR_READER" --recipient "$LXR_RECOVERY"
           $B/lxr_backup.exe -x ./elykseer.chunks -d ./elykseer.db -n "$NCHUNKS" -i "$MYID" $FILES
           $B/lxr_restore.exe --verify -v -x ./elykseer.chunks -d ./elykseer.db -n "$NCHUNKS" -i "$MYID"
           $B/lxr_restore.exe -x ./elykseer.chunks -d ./elykseer.db -n "$NCHUNKS" -o ./temp/ -i "$MYID" $FILES
           cd temp && md5sum -c ../md5sums
+
+  # the sidecar of deploy/sidecar/ in a kind cluster; the runner has docker, kind and kubectl
+  sidecar:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # the base image may be private
+      - name: Log into registry ghcr.io
+        uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4.6.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Sidecar in a kind cluster
+        run: bash test/test_kind.sh

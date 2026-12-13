@@ -31,8 +31,8 @@ let new_map (config : Configuration.configuration) =
   Git_store.main repo
 
 let repo_path aid =
-  let d1 = String.sub aid 4 2 in
-  [!my_id;"relmetrics";"audit";d1;aid]
+  let h = Metacrypt.name "audit" aid in
+  [!my_id;"relmetrics";"audit";String.sub h 4 2;h]
 
 let version_obj : Git_store.contents =
   `O [ "major", `String Version.major
@@ -56,12 +56,13 @@ let record2json checks : Git_store.contents =
 let msg_info msg = Git_info.v ~author:!my_log "%s" msg
 
 let add_all records db =
-  let msg = Fmt.str "audit of %d assemblies" (List.length records) in
+  let msg = "update" in
   try%lwt
     let%lwt () = Git_store.with_tree_exn ~info:(msg_info msg) db [] (fun t ->
       let t0 = Option.value t ~default:(Git_store.Tree.empty ()) in
       let%lwt t' = Lwt_list.fold_left_s (fun t (aid, checks) ->
-                     Git_store.Tree.add t (repo_path aid) (record2json checks)) t0 records in
+                     let path = repo_path aid in
+                     Git_store.Tree.add t path (Metacrypt.seal path (record2json checks))) t0 records in
       Lwt.return (Some t')) in
     Lwt.return (Ok db)
   with e -> Lwt.return (Error (Printf.sprintf "cannot store the results of the audit: %s" (Printexc.to_string e)))
@@ -83,12 +84,15 @@ let json2record = function
   | _ -> failwith "not an object"
 
 let find aid db =
-  match%lwt Git_store.find db (repo_path aid) with
+  let path = repo_path aid in
+  match%lwt Git_store.find db path with
   | None -> Lwt.return (Ok [])
   | Some j ->
-    Lwt.return (try Ok (json2record j)
+    Lwt.return (try Ok (json2record (Metacrypt.unseal path j))
                 with Failure _ | Not_found ->
-                  Error (Printf.sprintf "the audit results of assembly %s are damaged" (Assembly.short_aid aid)))
+                       Error (Printf.sprintf "the audit results of assembly %s are damaged" (Assembly.short_aid aid))
+                   | Metacrypt.Unreadable why ->
+                     Error (Printf.sprintf "the audit results of assembly %s cannot be read: %s" (Assembly.short_aid aid) why))
 
 type measured = { stats : Distribution.stats; updated_s : int }
 
@@ -99,7 +103,8 @@ let no_transfer = { get = None; put = None }
 (* a '/' would start another level of the tree *)
 let step s = String.map (function '/' -> '_' | c -> c) s
 
-let transfer_path ~host sink = [!my_id;"relmetrics";"transfer";step host;step sink]
+let transfer_path ~host sink =
+  [!my_id;"relmetrics";"transfer"; Metacrypt.name "host" (step host); Metacrypt.name "sink" (step sink)]
 
 let measured2json (m : measured) : Git_store.contents =
   let s = m.stats in
@@ -142,22 +147,26 @@ let json2transfer = function
   | _ -> failwith "not an object"
 
 let add_transfers ~host entries db =
-  let msg = Fmt.str "transfers with %d sinks" (List.length entries) in
+  let msg = "update" in
   try%lwt
     let%lwt () = Git_store.with_tree_exn ~info:(msg_info msg) db [] (fun t ->
       let t0 = Option.value t ~default:(Git_store.Tree.empty ()) in
       let%lwt t' = Lwt_list.fold_left_s (fun t (sink, e) ->
-                     Git_store.Tree.add t (transfer_path ~host sink) (transfer2json e)) t0 entries in
+                     let path = transfer_path ~host sink in
+                     Git_store.Tree.add t path (Metacrypt.seal path (transfer2json e))) t0 entries in
       Lwt.return (Some t')) in
     Lwt.return (Ok db)
   with e -> Lwt.return (Error (Printf.sprintf "cannot store the transfer measurements: %s" (Printexc.to_string e)))
 
 let find_transfer ~host sink db =
-  match%lwt Git_store.find db (transfer_path ~host sink) with
+  let path = transfer_path ~host sink in
+  match%lwt Git_store.find db path with
   | None -> Lwt.return (Ok no_transfer)
   | Some j ->
-    Lwt.return (try Ok (json2transfer j)
+    Lwt.return (try Ok (json2transfer (Metacrypt.unseal path j))
                 with Failure _ | Not_found ->
-                  Error (Printf.sprintf "the transfer measurements of sink '%s' are damaged" sink))
+                       Error (Printf.sprintf "the transfer measurements of sink '%s' are damaged" sink)
+                   | Metacrypt.Unreadable why ->
+                     Error (Printf.sprintf "the transfer measurements of sink '%s' cannot be read: %s" sink why))
 
 let close_map db = Git_store.Repo.close (Git_store.repo db)

@@ -2,6 +2,9 @@
 
 # call this script from the root of the project
 
+# NOTE: out of date. It reads the meta data with irmin; the entries are encrypted now (see
+# lxr_keyring), and the tools need LXR_SIGNER. Its checks are covered by test/test_cli.sh.
+
 # this test is backing up a file of around 1 MB size
 # then, it incrementally backs up this file again but this time with more data appended at the end
 # last, it incrementally backs up the shorter file again

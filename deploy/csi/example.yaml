@@ -1,0 +1,52 @@
+# A backup as a read-only volume, for an application that is not privileged.
+# See README.md next to this file. The secret `lxr-keys-example` is in the namespace of the
+# driver (lxr-system), where no application can read it:
+#   kubectl -n lxr-system create secret generic lxr-keys-example \
+#     --from-file=reader.asc --from-file=signer.asc --from-file=sinks.json
+---
+apiVersion: v1
+kind: PersistentVolume
+metadata:
+  name: lxr-example
+spec:
+  capacity: { storage: 1Gi }          # not used
+  accessModes: [ReadOnlyMany]
+  persistentVolumeReclaimPolicy: Retain
+  storageClassName: ""
+  claimRef: { namespace: default, name: lxr-example }   # only this claim may use it
+  csi:
+    driver: lxr.csi.elykseer.org
+    volumeHandle: lxr-example         # any name that is not used by another volume
+    readOnly: true
+    volumeAttributes:
+      repository: example/db          # below the repositories of the driver
+      identity: change-me             # the identifier of the backup (-i)
+      signer: change-me-signer        # full fingerprint of the key that signed the keyring (public)
+      snapshot: latest                # or the name of a snapshot
+      # subPath: docs                 # a directory of the snapshot only
+    nodePublishSecretRef: { name: lxr-keys-example, namespace: lxr-system }
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: lxr-example
+spec:
+  accessModes: [ReadOnlyMany]
+  storageClassName: ""
+  volumeName: lxr-example
+  resources: { requests: { storage: 1Gi } }
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: lxr-csi-example
+spec:
+  containers:
+    - name: app                       # replace with your application
+      image: debian:trixie-slim
+      command: ["sleep", "infinity"]
+      volumeMounts:
+        - { name: backup, mountPath: /lxr/data, readOnly: true }
+  volumes:
+    - name: backup
+      persistentVolumeClaim: { claimName: lxr-example, readOnly: true }

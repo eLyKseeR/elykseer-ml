@@ -1,0 +1,68 @@
+name: IT kind
+
+# The sidecar of deploy/sidecar/ and the CSI plugin of deploy/csi/ in a kind cluster (test/test_kind.sh).
+# The job image is built from docker/Dockerfile.kind. It talks to the docker
+# daemon of the runner, which does not see the files of the job: the cluster and
+# the test containers run next to the job, not inside it.
+on:
+  push:
+    branches: [ main ]
+    paths:
+      - 'bin/**'
+      - 'elykseer-base/**'
+      - 'elykseer-utils/**'
+      - 'lxr.ml'
+      - 'lxr.mli'
+      - 'deploy/**'
+      - 'docker/Dockerfile.mount*'
+      - 'docker/Dockerfile.csi*'
+      - 'csi/**'
+      - 'docker/Dockerfile.kind'
+      - 'test/test_kind.sh'
+      - '.forgejo/workflows/IT-kind.yaml'
+  pull_request:
+    paths:
+      - 'bin/**'
+      - 'elykseer-base/**'
+      - 'elykseer-utils/**'
+      - 'lxr.ml'
+      - 'lxr.mli'
+      - 'deploy/**'
+      - 'docker/Dockerfile.mount*'
+      - 'docker/Dockerfile.csi*'
+      - 'csi/**'
+      - 'docker/Dockerfile.kind'
+      - 'test/test_kind.sh'
+      - '.forgejo/workflows/IT-kind.yaml'
+  workflow_dispatch: {}
+
+jobs:
+  sidecar:
+    runs-on: ubuntu-latest
+    container:
+      # keep the tag in sync with docker/Dockerfile.kind
+      image: ghcr.io/elykseer/elykseer-ml-kind:2
+      # for the inotify limits below
+      options: >-
+        --privileged
+        --security-opt seccomp=unconfined
+      env:
+        DOCKER_HOST: tcp://localhost:2375
+        DOCKER_TLS_CERTDIR: ""
+    timeout-minutes: 45
+    steps:
+      - name: Checkout
+        uses: https://code.sbclab.net/actions/forgejo_checkout@v4
+
+      # kube-proxy needs inotify instances, and the default of the host is shared
+      # by all its containers. The limits are host wide: only ever raise them
+      - name: Raise the inotify limits
+        run: |
+          raise() { [ "$(cat "$1")" -ge "$2" ] || echo "$2" > "$1"; echo "$1: $(cat "$1")"; }
+          raise /proc/sys/fs/inotify/max_user_instances 8192
+          raise /proc/sys/fs/inotify/max_user_watches 524288
+
+      - name: Sidecar in a kind cluster
+        env:
+          LXR_KIND_VIA_NODE_IP: "1"
+        run: bash test/test_kind.sh

@@ -45,7 +45,7 @@ jobs:
     runs-on: docker
     container:
       # keep the tag in sync with ARG BASE_VERSION in docker/Dockerfile
-      image: ghcr.io/elykseer/elykseer-ml-base:7
+      image: ghcr.io/elykseer/elykseer-ml-base:9
     timeout-minutes: 45
     steps:
       - name: Checkout
@@ -109,20 +109,24 @@ jobs:
           eval "$(opam env)"
           MYID=$((RANDOM * RANDOM))
           echo "MYID=$MYID" >> "$GITHUB_ENV"
+          # keys of the meta data: a GnuPG home of its own; the later steps get it from the environment
+          . ../test/keys.sh
+          lxr_keys_setup
+          echo "GNUPGHOME=$GNUPGHOME" >> "$GITHUB_ENV"
+          echo "LXR_SIGNER=$LXR_SIGNER" >> "$GITHUB_ENV"
+          ../_build/default/bin/lxr_keyring.exe init -d ./elykseer.db -i "$MYID" --recipient "$LXR_READER" --recipient "$LXR_RECOVERY"
           FILES=$(cat files.list)
           ../_build/default/bin/lxr_backup.exe -v -x ./elykseer.chunks -d ./elykseer.db -n "$NCHUNKS" -i "$MYID" $FILES
 
-      - name: Check first file was recorded (irmin metadata)
+      - name: Check first file was recorded (blocks listed by lxr_relfiles)
         working-directory: it
         run: |
           set -ex -o pipefail
           eval "$(opam env)"
           set -- $(cat files.list)
-          FIRST=$1
-          FHASH=$(../_build/default/bin/lxr_filehash.exe -f "$FIRST" -i "$MYID" | cut -d ' ' -f 2)
-          test -n "$FHASH"
-          # without these options irmin uses an empty default store and finds nothing
-          irmin list --store git --contents json-value --root ./elykseer.db "${MYID}/relfiles/${FHASH:4:2}" | grep -q "$FHASH"
+          # no grep -q: it ends early and pipefail then reports the SIGPIPE of the writer
+          N=$(../_build/default/bin/lxr_relfiles.exe -d ./elykseer.db -i "$MYID" "$1" | tail -n +2 | wc -l)
+          test "$N" -gt 0
 
       - name: Restore
         working-directory: it
@@ -142,3 +146,45 @@ jobs:
       - name: Verify roundtrip checksums
         working-directory: it/temp
         run: md5sum -c ../md5sums
+
+  # FUSE needs a device, a capability and one line set by root; the runner does not
+  # give a job container another user. So, as in Sinks.yaml, a container next to the
+  # job is started through the docker daemon, with a copy of the checkout
+  mount-tests:
+    runs-on: ubuntu-latest
+    container:
+      image: node:22-bookworm
+      env:
+        DOCKER_HOST: tcp://localhost:2375
+    timeout-minutes: 30
+    env:
+      # keep the tag in sync with ARG BASE_VERSION in docker/Dockerfile
+      BASE_IMAGE: ghcr.io/elykseer/elykseer-ml-base:9
+    steps:
+      - name: Checkout
+        uses: https://code.sbclab.net/actions/forgejo_checkout@v4
+
+      - name: Install the docker CLI
+        run: apt-get update -q && apt-get install -y -q docker.io
+
+      - name: Build, and mount tests (lxr_mount)
+        run: |
+          # a job that timed out leaves its container: the daemon is the host's
+          docker rm -f lxr-mount-test || true
+          docker run -d --name lxr-mount-test --user root --device /dev/fuse --cap-add SYS_ADMIN \
+            --security-opt apparmor:unconfined "${BASE_IMAGE}" sleep infinity
+          docker cp . lxr-mount-test:/work
+          docker exec lxr-mount-test bash -ec '
+            echo user_allow_other >> /etc/fuse.conf
+            chown -R coq:coq /work
+            runuser -u coq -- bash -ec "
+              export HOME=/home/coq OPAMROOT=/home/coq/.opam OPAMSWITCH=lxr OPAMROOTISOK=1 LXR_REQUIRE_FUSE=1
+              cd /work
+              eval \$(opam env)
+              dune build
+              bash test/test_mount.sh _build/default/bin
+            "'
+
+      - name: Remove the test container
+        if: always()
+        run: docker rm -f lxr-mount-test || true

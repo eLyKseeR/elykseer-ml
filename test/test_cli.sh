@@ -6,12 +6,38 @@
 
 set -u
 
-BIN="$(cd "${1:-_build/default/bin}" && pwd)"
+REALBIN="$(cd "${1:-_build/default/bin}" && pwd)"
 HERE="$(cd "$(dirname "$0")" && pwd)"
-SINKCTL="${BIN}/../test/sinkctl.exe"
+SINKCTL="${REALBIN}/../test/sinkctl.exe"
+DBTOOL="${REALBIN}/../test/dbtool.exe"
 WORK="$(mktemp -d)"
-trap '[ -n "${SRV:-}" ] && kill "${SRV}"; rm -rf "${WORK}"' EXIT
+. "${HERE}/keys.sh" || exit 1
+lxr_keys_setup
+trap '[ -n "${SRV:-}" ] && kill "${SRV}"; lxr_keys_cleanup; rm -rf "${WORK}"' EXIT
 cd "${WORK}"
+
+# The tools refuse a database that has no keyring for the identity. So that the tests
+# need not make one for every database, a backup (the only tool that makes a database)
+# first gets a keyring of the writer. lxr_keyring is tested with the real tools.
+BIN="${WORK}/shim"
+mkdir "${BIN}"
+for f in "${REALBIN}"/*.exe; do ln -s "$f" "${BIN}/$(basename "$f")"; done
+rm "${BIN}/lxr_backup.exe"
+cat > "${BIN}/lxr_backup.exe" <<SHIM
+#!/usr/bin/env bash
+db= id=1234567890 prev= dry=
+for a in "\$@"; do
+  case \$prev in -d) db=\$a ;; -i) id=\$a ;; esac
+  [ "\$a" = -y ] && dry=1
+  prev=\$a
+done
+if [ -n "\$db" ] && [ -z "\$dry" ]; then
+  "${REALBIN}/lxr_keyring.exe" show -d "\$db" -i "\$id" > /dev/null 2>&1 \\
+    || "${REALBIN}/lxr_keyring.exe" init -d "\$db" -i "\$id" --recipient "\${LXR_READER}" --recipient "\${LXR_RECOVERY}" > /dev/null 2>&1
+fi
+exec "${REALBIN}/lxr_backup.exe" "\$@"
+SHIM
+chmod +x "${BIN}/lxr_backup.exe"
 
 MYID=clitest
 NFAIL=0
@@ -463,11 +489,11 @@ if command -v python3 > /dev/null; then
   chmod 600 two.json
   expect 0 "PUT to two S3 sinks" distribute -d PUT -D db -x chunks -c two.json -m transfers.s3 16 16
   check "both received all chunks" test "$(find s3two -name '*.lxr' | wc -l | tr -d ' ')" -eq 32
-  rm -rf gs && expect 0 "GET from two S3 sinks" distribute -d GET -x gs -c two.json -m transfers.s3 8 8
+  rm -rf gs && expect 0 "GET from two S3 sinks" distribute -d GET -D db -x gs -c two.json -m transfers.s3 8 8
   check "16 chunks fetched" test "$(find gs -name '*.lxr' | wc -l | tr -d ' ')" -eq 16
   if command -v git > /dev/null; then
     check "time to the first byte is measured" \
-      grep -qE '"get":\{"lat_us":"[1-9]' <(git --git-dir=transfers.s3/.git show "main:${MYID}/relmetrics/transfer/$(hostname)/t1")
+      grep -qE '^get lat_us=[1-9]' <("${DBTOOL}" transfer -d transfers.s3 -k db -i "${MYID}" "$(hostname)" t1)
   fi
   kill "${SRV}"; wait "${SRV}" 2> /dev/null; SRV=
   # a sink that turns slow: after twice its usual time the other one is asked too
@@ -480,12 +506,12 @@ if command -v python3 > /dev/null; then
   chmod 600 hedge.json
   mkdir -p sink1
   expect 0 "PUT to both" distribute -d PUT -D db -x chunks -c hedge.json 16 16
-  rm -rf gh && expect 0 "GET measures them" distribute -d GET -x gh -c hedge.json -m transfers.hedge 16 16
+  rm -rf gh && expect 0 "GET measures them" distribute -d GET -D db -x gh -c hedge.json -m transfers.hedge 16 16
   kill "${SRV}"; wait "${SRV}" 2> /dev/null
   start_s3 s3hedge 30
   sed "s/\"port\": \"[0-9]*\"/\"port\": \"$(cat s3port2)\"/" hedge.json > hedge2.json && chmod 600 hedge2.json
   rm -rf gh && START=$(date +%s)
-  expect 0 "GET with a sink that turned slow" distribute -d GET -x gh -c hedge2.json -m transfers.hedge -v 16 16
+  expect 0 "GET with a sink that turned slow" distribute -d GET -D db -x gh -c hedge2.json -m transfers.hedge -v 16 16
   check "does not wait for it" test $(($(date +%s) - START)) -lt 25
   check "16 chunks fetched" test "$(find gh -name '*.lxr' | wc -l | tr -d ' ')" -eq 16
   check "the slow transfers are given up" grep -q "S3 h1 .*: given up, another sink was faster" out.log
@@ -542,17 +568,13 @@ grep -q "obsolete" <("${BIN}/lxr_restore.exe" --verify -x chunks.mix -d db.mix -
 expect 0 "restore still accepts the obsolete -n" "${BIN}/lxr_restore.exe" --verify -x chunks.mix -d db.mix -n 32 -i "${MYID}" mix.bin
 
 # a missing key fails only the files that need it
-if command -v git > /dev/null; then
+if true; then
   head -c 1000 /dev/urandom > k1.bin
   head -c 1000 /dev/urandom > k2.bin
   "${BIN}/lxr_backup.exe" -x chunks.key -d db.key -n 16 -i "${MYID}" k1.bin > /dev/null 2>&1
   "${BIN}/lxr_backup.exe" -x chunks.key -d db.key -n 16 -i "${MYID}" k2.bin > /dev/null 2>&1
   KAID=$("${BIN}/lxr_relfiles.exe" -d db.key -i "${MYID}" k1.bin | sed -n 2p | cut -d, -f6 | tr -d '"')
-  # CI has no git identity configured
-  (export GIT_INDEX_FILE="${WORK}/key.idx" GIT_AUTHOR_NAME=test GIT_AUTHOR_EMAIL=test@localhost \
-          GIT_COMMITTER_NAME=test GIT_COMMITTER_EMAIL=test@localhost; G="git --git-dir=db.key/.git"
-   set -e; $G read-tree main; $G rm -q --cached -r "${MYID}/relkeys/${KAID:4:2}/${KAID}"
-   $G update-ref refs/heads/main "$($G commit-tree "$($G write-tree)" -p main -m "drop key")") > /dev/null 2>&1
+  "${DBTOOL}" dropkey -d db.key -i "${MYID}" "${KAID}" > /dev/null 2>&1
   check "key removed from the database" test $? -eq 0
   mkdir -p okey
   expect 1 "restore with a missing key fails without crashing" "${BIN}/lxr_restore.exe" -x chunks.key -d db.key -i "${MYID}" -o okey k1.bin k2.bin
@@ -564,19 +586,14 @@ else
 fi
 
 # a meta data entry that points to the wrong place in the assembly is detected
-if command -v git > /dev/null; then
+if true; then
   head -c 1000 /dev/urandom > w1.bin
   head -c 1000 /dev/urandom > w2.bin
   "${BIN}/lxr_backup.exe" -x chunks.wrong -d db.wrong -n 16 -i "${MYID}" w1.bin w2.bin > /dev/null 2>&1
   W1APOS=$("${BIN}/lxr_relfiles.exe" -d db.wrong -i "${MYID}" w1.bin | sed -n 2p | cut -d, -f7)
   W2HASH=$("${BIN}/lxr_relfiles.exe" -d db.wrong -i "${MYID}" w2.bin | sed -n 2p | cut -d, -f2 | tr -d '"')
   # w2's block now points to w1's data
-  (export GIT_INDEX_FILE="${WORK}/wrong.idx" GIT_AUTHOR_NAME=test GIT_AUTHOR_EMAIL=test@localhost \
-          GIT_COMMITTER_NAME=test GIT_COMMITTER_EMAIL=test@localhost; G="git --git-dir=db.wrong/.git"
-   set -e; P="${MYID}/relfiles/${W2HASH:4:2}/${W2HASH}"; $G read-tree main
-   BLOB=$($G cat-file -p "main:${P}" | sed -E "s/\"blockapos\":\"[0-9]+\"/\"blockapos\":\"${W1APOS}\"/" | $G hash-object -w --stdin)
-   $G update-index --cacheinfo "100644,${BLOB},${P}"
-   $G update-ref refs/heads/main "$($G commit-tree "$($G write-tree)" -p main -m "wrong apos")") > /dev/null 2>&1
+  "${DBTOOL}" setapos -d db.wrong -i "${MYID}" "${W2HASH}" "${W1APOS}" > /dev/null 2>&1
   check "meta data points to the wrong block" test $? -eq 0
   mkdir -p owrong
   expect 1 "restore with a wrong block position fails" "${BIN}/lxr_restore.exe" -x chunks.wrong -d db.wrong -i "${MYID}" -o owrong w2.bin
@@ -585,11 +602,11 @@ else
   echo "  skip  wrong block position (no git)"
 fi
 
-# the meta data of a backup is written in one commit for the keys and one for the files
+# the meta data of a backup is written in one commit for the keys and one for the files, after the keyring
 if command -v git > /dev/null; then
   head -c 1000 /dev/urandom > c1.bin; head -c 1000 /dev/urandom > c2.bin; head -c 1000 /dev/urandom > c3.bin
   expect 0 "backup of three files" "${BIN}/lxr_backup.exe" -x chunks.commits -d db.commits -n 16 -i "${MYID}" c1.bin c2.bin c3.bin
-  check "meta data written in 2 commits" test "$(git --git-dir=db.commits/.git rev-list --count main)" -eq 2
+  check "meta data written in 3 commits" test "$(git --git-dir=db.commits/.git rev-list --count main)" -eq 3
   mkdir -p ocommits
   expect 0 "restore of the three files" "${BIN}/lxr_restore.exe" -x chunks.commits -d db.commits -i "${MYID}" -o ocommits c1.bin c2.bin c3.bin
   check "three files restored identical" cmp -s c3.bin ocommits/c3.bin
@@ -601,6 +618,121 @@ fi
 mkdir -p loop.src && head -c 1000 /dev/urandom > loop.src/f && ln -s . loop.src/loop
 expect 0 "recursive backup with a symlink loop" "${BIN}/lxr_backup.exe" -x chunks.loop -d db.loop -n 16 -i "${MYID}" -D loop.src -R
 check "symlink loop is not entered" test "$(grep -c 'recurse into' out.log)" -eq 1
+
+echo "directory listings and snapshots"
+lbackup() { "${BIN}/lxr_backup.exe" -x chunks.l -d db.l -n 16 -i "${MYID}" "$@"; }
+lrestore() { "${BIN}/lxr_restore.exe" -x chunks.l -d db.l -i "${MYID}" "$@"; }
+mkdir -p src/sub/deep src/emptydir && echo hello > src/f && : > src/empty && echo g > src/sub/g && echo d > src/sub/deep/d && ln -s f src/link
+chmod 644 src/f
+expect 0 "backup of a tree" lbackup -D src -R
+mkdir -p ol
+expect 0 "restore of an empty file" lrestore -o ol src/empty
+check "it is empty" test -f ol/src/empty -a ! -s ol/src/empty
+expect 0 "verify of an empty file" lrestore --verify src/empty
+if command -v git > /dev/null; then
+  G="git --git-dir=db.l/.git"
+  snapshots() { $G for-each-ref --format='%(refname:short)' "refs/heads/snapshot/${MYID}" | sort; }
+  # listing <revision> <directory>: the stored value; has <revision> <directory> <name>
+  # the listing of a directory in a revision (main: the head), as dbtool prints it
+  listing() { if [ "$1" = main ]; then "${DBTOOL}" list -d db.l -i "${MYID}" "$2"; else "${DBTOOL}" list -d db.l -i "${MYID}" -r "$1" "$2"; fi; }
+  has() { listing "$1" "$2" | grep -q "^name=$3 "; }
+  lacks() { ! has "$@"; }
+  FIRST=$(snapshots | head -n1)
+  check "one snapshot" test "$(snapshots | wc -l | tr -d ' ')" -eq 1
+  check "the top directory lists the tree" has main "" src
+  for n in f empty emptydir link sub; do check "listed: ${n}" has main src "${n}"; done
+  check "empty directory has a listing" test -n "$(listing main src/emptydir)"
+  check "symlink with its target" grep -q '^name=link kind=symlink .*target=f$' <(listing main src)
+  check "mode of f" grep -qE '^name=f kind=file mode=420 ' <(listing main src)
+
+  mkdir -p raw && ln -s $'x\xffy' raw/link && : > raw/e
+  expect 0 "symlink target that is not UTF-8" lbackup -D raw -R
+  rm -rf or.raw && mkdir or.raw
+  expect 0 "its directory listing can still be read" lrestore -o or.raw raw/e
+
+  NCOMMITS=$($G rev-list --count main)
+  expect 0 "unchanged tree" lbackup -D src -R
+  check "writes no commit" test "$($G rev-list --count main)" -eq "${NCOMMITS}"
+  check "but names a snapshot" test "$(snapshots | wc -l | tr -d ' ')" -eq 3
+
+  chmod 600 src/f
+  expect 0 "backup after chmod only" lbackup -D src -R
+  check "new mode is recorded" grep -qE '^name=f kind=file mode=384 ' <(listing main src)
+
+  rm -rf src/sub src/empty
+  expect 0 "backup after deletions" lbackup -D src -R
+  check "deleted file is gone" lacks main src empty
+  check "deleted directory is gone" lacks main src sub
+  check "with the listings below it" test -z "$(listing main src/sub)$(listing main src/sub/deep)"
+  check "the first snapshot still has it" has "${FIRST}" src/sub/deep d
+
+  mkdir -p src/sub && echo g > src/sub/g
+  expect 0 "backup of a new subdirectory" lbackup -D src -R
+  expect 0 "backup of one directory only" lbackup -D src
+  check "keeps the subdirectory" has main src sub
+  check "and its listing" has main src/sub g
+  rm src/f
+  expect 0 "backup of a single file" lbackup src/sub/g
+  check "does not remove others" has main src f
+
+  : > src/sub/g
+  expect 0 "backup of a truncated file" lbackup src/sub/g
+  rm -rf ol && mkdir ol
+  expect 0 "restore of a truncated file" lrestore -o ol src/sub/g
+  check "it is empty, not the former content" test -f ol/src/sub/g -a ! -s ol/src/sub/g
+
+  if [ "$(id -u)" -ne 0 ]; then
+    echo changed > src/sub/g && chmod 000 src/sub/g
+    expect 1 "backup of an unreadable file fails" lbackup -D src -R
+    check "it keeps its previous entry" grep -q '^name=g kind=file .* size=0 ' <(listing main src/sub)
+    chmod 644 src/sub/g
+  fi
+else
+  echo "  skip  listing contents (no git)"
+fi
+
+echo "lxr_keyring, and the tools without keys"
+if command -v gpg > /dev/null; then
+  gpg --batch --pinentry-mode loopback --passphrase '' --quick-gen-key other default default never > /dev/null 2>&1
+  fpr() { gpg --batch --with-colons --list-keys "=$1" 2> /dev/null | awk -F: '$1=="fpr"{print $10; exit}'; }
+  W=${LXR_SIGNER} R=${LXR_READER} C=${LXR_RECOVERY} O=$(fpr other)
+  K="${REALBIN}/lxr_keyring.exe"
+  kr() { local c=$1; shift; "${K}" "$c" -d krdb -i "${MYID}" "$@"; }
+  expect 2 "no command is a usage error" "${K}" -d krdb --signer "$W"
+  expect 2 "no signer is a usage error" env -u LXR_SIGNER "${K}" init -d krdb -i "${MYID}" --recipient "$R" --recipient "$C"
+  expect 2 "show without a database is a usage error" kr show --signer "$W"
+  expect 1 "init with one recipient fails" kr init --signer "$W" --recipient "$R"
+  expect 1 "init with a name instead of a fingerprint fails" kr init --signer "$W" --recipient reader --recipient "$C"
+  expect 0 "init (the signer from LXR_SIGNER)" kr init --recipient "$R" --recipient "$C"
+  expect 1 "init again fails" kr init --signer "$W" --recipient "$R" --recipient "$C"
+  expect 0 "show" kr show --signer "$W"
+  check "show lists the recipients" bash -c "grep -q '${R}' out.log && grep -q '${C}' out.log"
+  check "show does not print keys" bash -c "! grep -qiE '[0-9a-f]{64}' out.log"
+  expect 1 "another signer is refused" kr show --signer "$O"
+  expect 0 "change of recipients" kr recipients --signer "$W" --recipient "$R" --recipient "$C" --recipient "$O"
+  expect 1 "one recipient only is refused" kr recipients --signer "$W" --recipient "$R"
+
+  # the real tools with a database that has no keyring, a wrong signer, and no signer
+  head -c 50000 /dev/urandom > k.bin
+  mkdir -p ok
+  expect 1 "backup without a keyring is refused" "${REALBIN}/lxr_backup.exe" -x chunks.k -d db.k -n 16 -i "${MYID}" k.bin
+  check "it says what to do" grep -q 'lxr_keyring init' out.log
+  expect 0 "backup with a keyring" "${BIN}/lxr_backup.exe" -x chunks.k -d db.k -n 16 -i "${MYID}" k.bin
+  expect 1 "backup with another signer is refused" env LXR_SIGNER="$O" "${REALBIN}/lxr_backup.exe" -x chunks.k -d db.k -n 16 -i "${MYID}" k.bin
+  expect 1 "restore without the signer is refused" env -u LXR_SIGNER "${REALBIN}/lxr_restore.exe" -x chunks.k -d db.k -i "${MYID}" -o ok k.bin
+  check "it says so" grep -q 'LXR_SIGNER' out.log
+  expect 1 "restore with another signer is refused" "${REALBIN}/lxr_restore.exe" --signer "$O" -x chunks.k -d db.k -i "${MYID}" -o ok k.bin
+  expect 0 "restore with the signer as option" "${REALBIN}/lxr_restore.exe" --signer "$W" -x chunks.k -d db.k -i "${MYID}" -o ok k.bin
+  mkdir -m 700 nokeys.gnupg
+  expect 1 "restore without a private key is refused" env GNUPGHOME="$PWD/nokeys.gnupg" "${REALBIN}/lxr_restore.exe" --signer "$W" -x chunks.k -d db.k -i "${MYID}" -o ok k.bin
+  expect 1 "another identity has no keyring" "${REALBIN}/lxr_restore.exe" -x chunks.k -d db.k -i nobody -o ok k.bin
+  # no file name in the repository
+  if command -v git > /dev/null; then
+    check "no file name in the database" bash -c "! git --git-dir db.k/.git cat-file --batch-all-objects --batch | grep -aq 'k\.bin'"
+  fi
+else
+  echo "  skip  keyring (no gpg)"
+fi
 
 if [ "${NFAIL}" -gt 0 ]; then
   echo "${NFAIL} command line test(s) failed"

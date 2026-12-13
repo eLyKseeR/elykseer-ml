@@ -7,6 +7,7 @@
 | item | option | if lost |
 |---|---|---|
 | meta data database (irmin git store) | `-d` (`-D` of `lxr_distribute`) | **nothing can be restored**: it holds the encryption keys and the file → block → assembly mapping, and the record of which sink holds which chunk |
+| a private key of a recipient of the keyring (GnuPG), and the fingerprint of the signer | `GNUPGHOME`, `--signer` or `LXR_SIGNER` | **nothing can be read**: the entries of the database are encrypted with keys that only the recipients of the keyring can open ([lxr_keyring](../README.md#lxr_keyring---keys-that-encrypt-the-meta-data-of-an-identity)). Make at least two recipients, one of them a recovery key that is kept offline, and copy the private keys off the machine as you would the database |
 | chunks | `-x` (and sinks of `lxr_distribute`) | files with blocks in a lost assembly cannot be restored |
 | identifier | `-i` | meta data and chunks cannot be found (all identifiers depend on it) |
 | number of chunks per assembly | `-n` | assemblies cannot be read; use the same value for backup, restore and distribute (`lxr_distribute` requires it without `-D`, with `-D` it takes it from the database) |
@@ -16,7 +17,7 @@ Record `-i` and `-n` next to the database, they are not secret.
 
 ## Protecting the database
 
-The keys are stored in plain text (see [Format](08_Format.md#meta-data-database)). Treat the database like the data itself:
+The entries are encrypted (see [Format](08_Format.md#meta-data-database)), but the database is what restore starts from, and losing it loses everything. Treat it like the data itself:
 
 - keep it on trusted storage, readable only by the backup user: `chmod -R go-rwx <dbpath>`
 - copy it off the machine after every backup run, encrypted, and never next to the chunks; it is a git repository (in `<dbpath>/.git`), so either of these works while no backup is running:

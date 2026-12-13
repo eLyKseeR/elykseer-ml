@@ -1,0 +1,11 @@
+# build context of Dockerfile.mount is the repository root: only what lxr_mount
+# is built from
+*
+!bin
+!elykseer-base
+!elykseer-utils
+!lxr.ml
+!lxr.mli
+!dune
+!dune-project
+!*.opam

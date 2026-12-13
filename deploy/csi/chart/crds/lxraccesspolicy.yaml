@@ -1,0 +1,40 @@
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: lxraccesspolicies.lxr.elykseer.org
+spec:
+  group: lxr.elykseer.org
+  scope: Cluster
+  names: { kind: LxrAccessPolicy, listKind: LxrAccessPolicyList, plural: lxraccesspolicies, singular: lxraccesspolicy, shortNames: [lxrpolicy] }
+  versions:
+    - name: v1alpha1
+      served: true
+      storage: true
+      additionalPrinterColumns:
+        - { name: Repository, type: string, jsonPath: .spec.repository }
+        - { name: Namespaces, type: string, jsonPath: .spec.namespaces }
+      schema:
+        openAPIV3Schema:
+          type: object
+          required: [spec]
+          properties:
+            spec:
+              type: object
+              required: [repository, namespaces]
+              description: >
+                Without a policy that names its namespace, a pod gets nothing of the repository.
+              properties:
+                repository: { type: string, description: the name of an LxrRepository }
+                namespaces:
+                  type: array
+                  minItems: 1
+                  items: { type: string }
+                  description: namespaces that may mount it; "*" is every namespace
+                snapshots:
+                  type: array
+                  items: { type: string }
+                  description: snapshots that may be mounted, as globs ("latest", "2026-*"); none means all
+                subPaths:
+                  type: array
+                  items: { type: string }
+                  description: directories of the snapshot that may be mounted, with everything below; none means the whole repository

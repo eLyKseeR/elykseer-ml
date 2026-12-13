@@ -62,13 +62,16 @@ Chunk number cid holds the physical bytes `[(cid − 1)·262144, cid·262144)` o
 
 ## Meta data database
 
-An [irmin](https://irmin.org) git store (`-d`), contents are JSON values:
+An [irmin](https://irmin.org) git store (`-d`), contents are JSON values. Every entry is encrypted (AES-256-GCM, a random nonce, the path as authenticated data) and the names in the paths are hidden (HMAC-SHA3-256), with the keys of the identity's keyring (`<my_id>/keyring/keys`): an OpenPGP message that is encrypted to its readers and signed (`lxr_keyring`). What an entry holds, before it is encrypted:
 
-| path | content |
-|---|---|
-| `<my_id>/relkeys/<aid[4..5]>/<aid>` | `{ "version": {...}, "keys": { "ivec", "pkey", "localnchunks" } }` |
-| `<my_id>/relfiles/<fhash[4..5]>/<fhash>` | `{ "version": {...}, "fileinformation": {...}, "blocks": [ { "blockid", "bchecksum", "blocksize", "filepos", "blockaid", "blockapos" }, ... ] }` |
+| kind of entry | path (`h`: the hidden name, `h[4..5]`: its characters 4 and 5) | content |
+|---|---|---|
+| `relkeys` | `<my_id>/relkeys/<h[4..5]>/<h>` | `{ "version": {...}, "keys": { "ivec", "pkey", "localnchunks" } }` |
+| `relfiles` | `<my_id>/relfiles/<h[4..5]>/<h>` | `{ "version": {...}, "fileinformation": {...}, "blocks": [ { "blockid", "bchecksum", "blocksize", "filepos", "blockaid", "blockapos" }, ... ] }` |
+| `dirs` | `<my_id>/dirs/<h[4..5]>/<h>` | the entries of a directory with their attributes |
+| `relchunks` | `<my_id>/relchunks/<h[4..5]>/<h>` | which sink holds which chunk of an assembly (`aid` is in the entry) |
 
-- keys are stored in **plain text**; the database must be protected like the data itself ([Operations](09_Operations.md))
+- what an unreadable entry means: tampered with, moved, or encrypted with other keys. It is an error, never "not found"
+- still visible without the keys: the identifier, the times of the backups (snapshots), and the number and size of the entries
 - `blockaid` and `blockapos` locate a block in its assembly (logical position); `bchecksum` is its SHA3-256, verified on restore
-- export as CSV or XML with `lxr_relkeys` and `lxr_relfiles`; XML schemas in `schema/`
+- export as CSV or XML with `lxr_relkeys` and `lxr_relfiles` (they need the keys); XML schemas in `schema/`

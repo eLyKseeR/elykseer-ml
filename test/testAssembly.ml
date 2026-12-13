@@ -205,7 +205,7 @@ let test_backup_fails_if_finalise_fails () =
 (* close and flush fail if the open assembly cannot be written, but not if there is nothing to write *)
 let test_close_fails_if_finalise_fails () =
   let conf = { (gcm_config ()) with L.Configuration.path_chunks = unwritable_chunks } in
-  let proc = L.Processor.prepare_processor conf in
+  let proc = L.Processor.prepare_processor conf true in
   Alcotest.(check bool) "empty cache closes" true (Option.is_some (L.Processor.close proc));
   Alcotest.(check bool) "empty cache flushes" true (Option.is_some (L.AssemblyCache.flush proc.cache));
   let file = Filename.temp_file "lxr_test" ".bin" in
@@ -216,6 +216,24 @@ let test_close_fails_if_finalise_fails () =
   Alcotest.(check bool) "close fails" true (Option.is_none (L.Processor.close proc'));
   (* the failed close encrypted the buffer in place; None does not depend on its content *)
   Alcotest.(check bool) "flush fails" true (Option.is_none (L.AssemblyCache.flush proc'.cache))
+
+(* a processor that is not writeable reads, and refuses every write: the backup is aborted, and
+   nothing is written *)
+let test_readonly_refuses_backup () =
+  let chunks = Filename.temp_dir "lxr_ro" "" in
+  let conf = { (gcm_config ()) with L.Configuration.path_chunks = chunks } in
+  let proc = L.Processor.prepare_processor conf false in
+  Alcotest.(check bool) "no write environment" true (Option.is_none proc.cache.acwriteenv);
+  Alcotest.(check bool) "closes" true (Option.is_some (L.Processor.close proc));
+  Alcotest.(check bool) "flushes" true (Option.is_some (L.AssemblyCache.flush proc.cache));
+  let file = Filename.temp_file "lxr_test" ".bin" in
+  Out_channel.with_open_bin file (fun oc -> output_string oc gcm_content);
+  let res = L.Processor.file_backup proc (fun _ -> None) (fun _ -> [])
+              (Mlcpp_filesystem.Filesystem.Path.from_string file) in
+  Sys.remove file;
+  Alcotest.(check bool) "the backup is refused" true (Option.is_none res);
+  Alcotest.(check int) "nothing is written" 0 (Array.length (Sys.readdir chunks));
+  Sys.rmdir chunks
 
 (* a file that shrinks during its backup, after an assembly was finalised within it: the
    backup goes on, the key of that assembly is kept, and the next file restores *)
@@ -232,7 +250,7 @@ let test_failed_file_keeps_state () =
              ; trace = { L.Tracer.nullTracer with logInfo } } in
   let backup proc f = Option.get (L.Processor.file_backup proc (fun _ -> None) (fun _ -> [])
                                     (Mlcpp_filesystem.Filesystem.Path.from_string f)) in
-  let proc = backup (backup (L.Processor.prepare_processor conf) file) file2 in
+  let proc = backup (backup (L.Processor.prepare_processor conf true) file) file2 in
   let ac = (Option.get (L.Processor.close proc)).cache in
   Alcotest.(check bool) "file shrank during its backup" true !shrunk;
   Alcotest.(check (list string)) "only the second file is recorded" [ file2 ]
@@ -315,6 +333,7 @@ let test =
     test_case "full assembly restores" `Quick test_full_assembly_restores;
     test_case "backup fails if finalise fails" `Quick test_backup_fails_if_finalise_fails;
     test_case "close fails if finalise fails" `Quick test_close_fails_if_finalise_fails;
+    test_case "a processor that is not writeable refuses to back up" `Quick test_readonly_refuses_backup;
     test_case "failed file keeps state" `Quick test_failed_file_keeps_state;
     test_case "key and nonce uniqueness" `Quick test_key_uniqueness;
     test_case "finalise uses fresh keys" `Quick test_finalise_fresh_keys;

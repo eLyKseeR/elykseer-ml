@@ -1,5 +1,38 @@
 # Changelog
 
+## [Unreleased]
+
+## [0.12.0] - 2026-12-13
+
+### Add
+
+- Image `ghcr.io/elykseer/elykseer-ml-binaries`: the programs, GnuPG and FUSE without the toolchain
+  (`docker/Dockerfile.binaries`, built on the base image, published with the main image). The Dockerfiles and READMEs use the images on
+  ghcr.io; those on Docker Hub are outdated
+- CSI plugin: dynamic provisioning. A `StorageClass` with `repositoryRef` (and `snapshot`, `subPath`) makes
+  claims (`ReadOnlyMany`) volumes of a repository; controller service and `csi-provisioner` in the chart
+- CSI plugin: `LxrSnapshot` objects, mirrored (read-only) from the git branches `snapshot/<id>/<time>` of each
+  `LxrRepository`; no key needed
+- CSI node plugin (`csi/`, Go) and Helm chart (`deploy/csi/`): a pod that is not privileged uses a backup
+  as a read-only volume, from a persistent volume or inline. Only the plugin pod is privileged. The keys of
+  the keyring come from a Secret, and are in memory from the mount to the unmount. New image
+  `docker/Dockerfile.csi`; the kind job image has helm now (`elykseer-ml-kind:2`)
+- CSI plugin: access control from Kubernetes. Objects `LxrRepository` (path, identity, signer and key secret of a
+  repository) and `LxrAccessPolicy` (which namespaces may mount it, which snapshots and sub paths); a volume
+  names its repository (`repositoryRef`) and has no secret. Default deny; with `directVolumes: false` in the
+  chart only such volumes are mounted
+
+### Change
+
+- `AssemblyCache`: the write environment is optional (`prepare_assemblycache c size writeable`). `lxr_restore`, `lxr_mount` and `Reader` use a cache without it: it refuses every write, and no write buffer is allocated. `Processor.prepare_processor` takes the same flag
+- **the meta data is encrypted**: the entries of the database (`-d`) are encrypted with AES-256-GCM
+  and their names are hidden, with the keys of a keyring that is stored in the database as an
+  OpenPGP message, encrypted to its readers and signed. New program "lxr_keyring" (`init`, `show`,
+  `recipients`); every other tool needs the fingerprint of the signer (`--signer` or the environment
+  variable `LXR_SIGNER`) and a secret key of a recipient in GnuPG. A database of an earlier version is
+  not read: back up again. Needs `gnupg` and gpgme (elykseer-crypto 3.1.0)
+- "lxr_distribute": `-m` needs `-D`
+
 ## [0.11.0] - 2026-12-08
 
 ### Add

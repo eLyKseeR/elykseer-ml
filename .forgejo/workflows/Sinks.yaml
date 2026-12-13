@@ -41,7 +41,7 @@ jobs:
     timeout-minutes: 60
     env:
       # keep the tag in sync with ARG BASE_VERSION in docker/Dockerfile
-      BASE_IMAGE: ghcr.io/elykseer/elykseer-ml-base:7
+      BASE_IMAGE: ghcr.io/elykseer/elykseer-ml-base:9
     steps:
       - name: Checkout
         uses: https://code.sbclab.net/actions/forgejo_checkout@v4

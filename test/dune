@@ -1,8 +1,8 @@
 (test
  (name test)
- (modules testPBT test testAssembly testRelkeys testSecurity testUtils testSlot)
+ (modules testPBT test testAssembly testRelkeys testSecurity testUtils testSlot testKeyring testMetacrypt)
  (preprocess (pps lwt_ppx))
- (deps ../sinks.json)
+ (deps ../sinks.json %{exe:../bin/lxr_backup.exe} %{exe:../bin/lxr_keyring.exe})
  (libraries alcotest alcotest-lwt qcheck qcheck-alcotest elykseer elykseer_base elykseer_utils elykseer_crypto mlcpp_cstdio mlcpp_chrono unix yojson)
 )
 ; command line tests of the lxr_* tools (exit codes, no partial restores)
@@ -11,18 +11,28 @@
  (deps
   test_cli.sh
   test_sinks.sh
+  keys.sh
   (glob_files servers/*)
   %{exe:sinkctl.exe}
+  %{exe:dbtool.exe}
   %{exe:../bin/lxr_backup.exe}
   %{exe:../bin/lxr_restore.exe}
   %{exe:../bin/lxr_relfiles.exe}
   %{exe:../bin/lxr_distribute.exe}
   %{exe:../bin/lxr_probe.exe}
   %{exe:../bin/lxr_audit.exe}
-  %{exe:../bin/lxr_respond.exe})
+  %{exe:../bin/lxr_respond.exe}
+  %{exe:../bin/lxr_keyring.exe})
  (action (run bash %{dep:test_cli.sh} ../bin)))
 
 (executable
  (name sinkctl)
  (modules sinkctl)
+ (libraries elykseer elykseer_utils))
+
+; reads and changes encrypted meta data for test_cli.sh
+(executable
+ (name dbtool)
+ (modules dbtool)
+ (preprocess (pps lwt_ppx))
  (libraries elykseer elykseer_utils))

@@ -1,0 +1,14 @@
+# build context of Dockerfile.binaries is the repository root: only what the programs
+# are built from, and the files that go into the image
+*
+!bin
+!elykseer-base
+!elykseer-utils
+!lxr.ml
+!lxr.mli
+!dune
+!dune-project
+!*.opam
+!docker/irmin.yml
+!docker/sudoers.coq
+!docker/README.md

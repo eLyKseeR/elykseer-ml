@@ -204,3 +204,41 @@ let fetch t ~expected ~tagkey held =
     let missing = List.filter (fun (k, _) -> not (Distribution.restore_ok [k] results)) todo in
     { results; missing = stuck @ List.map fst missing }
   end
+
+(* brings the chunks of one assembly into the chunk directory, given its number of
+   chunks and its record. A problem is only reported here: who reads the
+   assembly finds out whether its data is there *)
+let fetch_assembly ~verbose t aid (nchunks, record) =
+  let keys = Distribution.enumerate_chunk_keys t.conf aid nchunks in
+  let short = Assembly.short_aid aid in
+  let get chunks held =
+    let r = fetch t ~expected:(expected chunks) ~tagkey:(Distribution.chunk_tag_key aid) held in
+    if r.missing <> [] then
+      Printf.eprintf "assembly %s: %d chunks could not be fetched\n%!" short (List.length r.missing)
+    else if verbose && r.results <> [] then
+      Printf.eprintf "assembly %s: chunks fetched from the sinks\n%!" short in
+  let local k =
+    Distribution.is_chunk_file (Mlcpp_filesystem.Filesystem.Path.from_string (Filename.concat t.conf.path_chunks k)) in
+  match record with
+  | Error msg -> Printf.eprintf "%s\n%!" msg
+  | Ok (Some chunks) -> get chunks (List.map (fun k -> (k, Relchunks.sinks_of k chunks)) keys)
+  (* nothing is recorded: the sinks are only asked if chunks are missing *)
+  | Ok None when List.for_all local keys -> ()
+  | Ok None ->
+    (* reading does not write the database: local chunks that may be damaged
+       must not become the recorded ones *)
+    match ask t aid keys with
+    | Error msg -> Printf.eprintf "%s\n%!" msg
+    | Ok found -> get [] found.held
+
+let on_demand ~verbose ~retry t =
+  let waiting = Hashtbl.create 16 in
+  Elykseer_base.Source_hook.hook := (fun aid ->
+      Option.iter (fun a ->
+          if not retry then Hashtbl.remove waiting aid;
+          fetch_assembly ~verbose t aid a) (Hashtbl.find_opt waiting aid));
+  fun aid (ki : Assembly.keyinformation) ->
+    let nchunks = Nchunks.from_int (Conversion.p2i ki.localnchunks) in
+    let%lwt record = find_record t.conf aid in
+    Hashtbl.replace waiting aid (nchunks, record);
+    Lwt.return ()

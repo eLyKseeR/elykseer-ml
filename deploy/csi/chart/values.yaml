@@ -1,0 +1,38 @@
+image:
+  repository: ghcr.io/elykseer/elykseer-ml-csi
+  tag: main
+  pullPolicy: IfNotPresent
+
+# registers the plugin with the kubelet
+registrar:
+  image: registry.k8s.io/sig-storage/csi-node-driver-registrar:v2.16.0
+
+# Dynamic provisioning: a StorageClass with the parameter repositoryRef (and optionally snapshot,
+# subPath) makes a claim a volume of that repository. Nothing is created: the repository exists.
+# The policies still decide at the mount, in the namespace of the pod.
+controller:
+  enabled: true
+  provisioner:
+    image: registry.k8s.io/sig-storage/csi-provisioner:v5.2.0
+
+# the kubelet directory of the nodes
+kubeletDir: /var/lib/kubelet
+
+# Where the meta data databases are, mounted read only at /repos of the plugin
+# (the attribute "repository" of a volume is a path below it). Set one of the two.
+repositories:
+  hostPath: ""     # a directory of every node
+  claimName: ""    # a claim that every node can mount (ReadOnlyMany)
+
+# Inline volumes in a pod: whoever writes the pod chooses the repository, and the secret
+# (in the namespace of the pod). The keys of the secret are what protects the backup.
+inlineVolumes: true
+
+# Volumes that carry the attributes of a repository themselves (see the examples, and their
+# secret with nodePublishSecretRef) are not under a policy. Set this to false so that only
+# volumes that name an LxrRepository ("repositoryRef") are mounted, and the policies apply.
+directVolumes: true
+
+nodeSelector: {}
+tolerations: []
+resources: {}

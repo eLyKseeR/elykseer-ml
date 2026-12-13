@@ -8,7 +8,9 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 BIN="$(cd "${1:-${ROOT}/_build/install/default/bin}" && pwd)"
 WORK="$(mktemp -d)"
-trap 'rm -rf "${WORK}"' EXIT
+# a GnuPG home of its own (short path: the socket of gpg-agent lies in it)
+export GNUPGHOME="$(mktemp -d /tmp/lxrk.XXXXXX)"
+trap 'gpgconf --kill all 2> /dev/null; rm -rf "${WORK}" "${GNUPGHOME}"' EXIT
 
 # extract the ```sh blocks
 awk '/^```sh$/ {inblock=1; next} /^```$/ {inblock=0; next} inblock {print}' "${ROOT}/EXAMPLES.md" > "${WORK}/examples.sh"

@@ -1,0 +1,42 @@
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: lxrrepositories.lxr.elykseer.org
+spec:
+  group: lxr.elykseer.org
+  scope: Cluster
+  names: { kind: LxrRepository, listKind: LxrRepositoryList, plural: lxrrepositories, singular: lxrrepository, shortNames: [lxrrepo] }
+  versions:
+    - name: v1alpha1
+      served: true
+      storage: true
+      additionalPrinterColumns:
+        - { name: Path, type: string, jsonPath: .spec.path }
+        - { name: Identity, type: string, jsonPath: .spec.identity }
+      schema:
+        openAPIV3Schema:
+          type: object
+          required: [spec]
+          properties:
+            spec:
+              type: object
+              required: [path, identity, signer, secretRef]
+              properties:
+                path:
+                  type: string
+                  description: the meta data database, a path below the repositories of the plugin
+                  pattern: '^[A-Za-z0-9._][A-Za-z0-9._/-]*$'
+                identity:
+                  type: string
+                  description: the identifier of the backup (-i)
+                  pattern: '^[A-Za-z0-9._-]{1,128}$'
+                signer:
+                  type: string
+                  description: full fingerprint of the key that signed the keyring (public)
+                  pattern: '^[0-9A-Fa-f]{40,64}$'
+                secretRef:
+                  type: object
+                  required: [name]
+                  description: a Secret in the namespace of the plugin, with reader.asc, signer.asc and sinks.json
+                  properties:
+                    name: { type: string }

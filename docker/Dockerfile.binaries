@@ -1,17 +1,26 @@
-# DOCKER_BUILDKIT=1 docker build -f Dockerfile.binaries --build-arg FROM_VERSION=v0.11.0 -t codieplusplus/elykseer-ml-binaries:arm64 .
+# syntax=docker/dockerfile:1
+# The programs only (lxr_*, irmin) on a plain Debian, with what they need at run time (GnuPG,
+# FUSE for lxr_mount): no OCaml, no Rocq, no sources. Built on the toolchain image, not on the
+# large image with the proofs: lxr.ml is part of the sources, the proofs are not run.
+# Published as ghcr.io/elykseer/elykseer-ml-binaries by .github/workflows/docker-publish.yaml.
+# Run from the repository root:
+#   docker build -f docker/Dockerfile.binaries -t elykseer-ml-binaries .
 
-# build from a released image, not from a moving tag
-ARG FROM_VERSION=v0.11.0
+# the toolchain; keep the tag in sync with ARG BASE_VERSION in docker/Dockerfile
+ARG BASE_IMAGE=ghcr.io/elykseer/elykseer-ml-base:9
 
-FROM codieplusplus/elykseer-ml:${FROM_VERSION} AS build-env
+FROM ${BASE_IMAGE} AS build
 
-RUN cp -iva /home/coq/.opam/lxr/bin/irmin /home/coq/.local/bin/irmin && chown 1000 /home/coq/.local/bin/irmin
-
-USER coq
-
-WORKDIR /home/coq
-
-RUN tar czf /tmp/coq.local.tgz .local
+# only the sources of the programs, see Dockerfile.binaries.dockerignore
+COPY --chown=1000 . /home/coq/src
+WORKDIR /home/coq/src
+RUN eval "$(opam env)" && dune build --profile release ./bin
+# the programs without .exe, irmin of opam, and the shared libraries of gpgme (Dockerfile.base):
+# programs find them through their rpath
+RUN mkdir -p /home/coq/out/bin /home/coq/out/gpglib \
+ && for f in _build/default/bin/*.exe; do cp "$f" "/home/coq/out/bin/$(basename "$f" .exe)"; done \
+ && strip --strip-unneeded -o /home/coq/out/bin/irmin /home/coq/.opam/lxr/bin/irmin \
+ && cp -a /home/coq/gpg/lib/libgpgme.so* /home/coq/gpg/lib/libassuan.so* /home/coq/gpg/lib/libgpg-error.so* /home/coq/out/gpglib/
 
 
 ###############################################################################
@@ -19,28 +28,32 @@ RUN tar czf /tmp/coq.local.tgz .local
 # pinned by version and digest, same as Dockerfile.base
 FROM debian:trixie-20261104@sha256:9c6e381421d0f48d1b8133e573f33c185ee16cbf505eda9c4a8a4791b25ea8a6
 
-# 
 LABEL org.opencontainers.image.source=https://github.com/eLyKseeR/elykseer-ml
 LABEL org.opencontainers.image.description="formally specified & verified implementation of eLyKseeR in Coq / OCaml; binaries only"
 LABEL org.opencontainers.image.licenses=GPL-3.0-or-later
 
-RUN apt update && apt upgrade -y && apt install -y sudo bash git jq less vim gettext sed curl libgmp-dev libffi-dev && apt autoremove -y
+# gnupg: the keys of the meta data (gpgme runs gpg); fuse3: lxr_mount; the libraries are those of the programs
+RUN apt-get update && apt-get upgrade -y \
+ && apt-get install -y --no-install-recommends sudo bash git jq less sed curl ca-certificates gnupg fuse3 \
+      libcurl3t64-gnutls libssl3t64 libgmp10 libffi8 libstdc++6 \
+ && apt-get autoremove -y && rm -rf /var/lib/apt/lists/*
 
 RUN addgroup --gid 1000 coq && adduser --disabled-password --uid 1000 --gid 1000 coq
 
-COPY sudoers.coq /etc/sudoers.d/coq
+COPY docker/sudoers.coq /etc/sudoers.d/coq
 
-COPY --chown=1000 --from=build-env /tmp/coq.local.tgz /tmp/coq.local.tgz
-
-COPY --chown=1000 irmin.yml /home/coq/
-COPY --chown=1000 README.md /home/coq/
-
-RUN tar xzf /tmp/coq.local.tgz -C /home/coq && chown -R coq:coq /home/coq/.local && rm /tmp/coq.local.tgz
+COPY --chown=1000 docker/irmin.yml docker/README.md /home/coq/
+# the rpath of the programs is /home/coq/gpg/lib
+COPY --chown=1000 --from=build /home/coq/out/bin/ /home/coq/.local/bin/
+COPY --chown=1000 --from=build /home/coq/out/gpglib/ /home/coq/gpg/lib/
 
 USER coq
 
 WORKDIR /home/coq
 
 RUN echo 'export PATH=$PATH:${HOME}/.local/bin' >> ~/.bashrc
+
+# a program that is started directly (docker run ... lxr_backup) finds them as well
+ENV PATH=${PATH}:/home/coq/.local/bin
 
 CMD ["bash"]

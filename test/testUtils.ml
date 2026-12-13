@@ -834,11 +834,206 @@ let test_transfers_roundtrip _ () =
   Alcotest.(check bool) "per machine" true (other = Ok Relmetrics.no_transfer);
   Relmetrics.close_map db
 
+(* a file name need not be UTF-8 *)
+let test_relfiles_bytes _ () =
+  let path_db = Filename.temp_dir "lxr_test_bytes" "" in
+  let fi : Filesupport.fileinformation =
+    { fname = "a\xffb"; fhash = "abcdef0123456789"; fsize = Conversion.i2n 1
+    ; fowner = "0"; fpermissions = Conversion.i2n 600; fmodified = ""; fchecksum = "c" } in
+  let%lwt db = Relfiles.new_map (config ~path_db ()) in
+  let%lwt _ = Relfiles.add fi.fhash { rfi = fi; rfbs = [] } db in
+  let%lwt found = Relfiles.find fi.fhash db in
+  let%lwt () = Relfiles.close_map db in
+  ignore (Sys.command (Filename.quote_command "rm" ["-rf"; path_db]));
+  Alcotest.(check (option string)) "name" (Some fi.fname)
+    (Option.map (fun (r : Relfiles.relation) -> r.rfi.fname) found);
+  Lwt.return ()
+
+(* a snapshot keeps the state it named, also after git packed the repository *)
+let test_snapshots _ () =
+  let path_db = Filename.temp_dir "lxr_test_snapshot" "" in
+  let c = config ~path_db () in
+  let fi n : Filesupport.fileinformation =
+    { fname = "f"; fhash = "abcdef0123456789"; fsize = Conversion.i2n n
+    ; fowner = "0"; fpermissions = Conversion.i2n 600; fmodified = ""; fchecksum = "c" } in
+  let store n db =
+    let%lwt _ = Relfiles.add (fi n).fhash { rfi = fi n; rfbs = [] } db in
+    let%lwt r = Relfiles.snapshot db in
+    Alcotest.(check (result unit string)) "snapshot" (Ok ()) r;
+    Lwt.return () in
+  let size db which =
+    match%lwt Relfiles.at_snapshot db which with
+    | Error _ -> Lwt.return None
+    | Ok view ->
+      let%lwt r = Relfiles.find (fi 0).fhash view in
+      Lwt.return (Option.map (fun (r : Relfiles.relation) -> Conversion.n2i r.rfi.fsize) r) in
+  let check_all db =
+    let%lwt names = Relfiles.snapshots db in
+    Alcotest.(check int) "two snapshots" 2 (List.length names);
+    let%lwt first = size db (List.hd names) in
+    let%lwt full = size db ("snapshot/" ^ c.my_id ^ "/" ^ List.hd names) in
+    let%lwt latest = size db "latest" in
+    let%lwt unknown = size db "19700101T000000.000000Z" in
+    let%lwt invalid = size db "../main" in
+    Alcotest.(check (list (option int))) "states"
+      [Some 1; Some 1; Some 2; None; None] [first; full; latest; unknown; invalid];
+    Lwt.return () in
+  let%lwt db = Relfiles.new_map c in
+  let%lwt none = size db "latest" in
+  Alcotest.(check (option int)) "no snapshot yet" None none;
+  let%lwt () = store 1 db in
+  let%lwt () = store 2 db in
+  let%lwt () = check_all db in
+  let%lwt () = Relfiles.close_map db in
+  let git = Filename.quote_command "git" ["--git-dir=" ^ Filename.concat path_db ".git"; "gc"; "-q"] in
+  let%lwt () =
+    if Sys.command git <> 0 then Lwt.return () else
+      let%lwt db = Relfiles.new_map c in
+      let%lwt () = check_all db in
+      Relfiles.close_map db in
+  ignore (Sys.command (Filename.quote_command "rm" ["-rf"; path_db]));
+  Lwt.return ()
+
+(* the chunk directory is filled when an assembly is read; with retry again later,
+   which a long running reader needs after a sink was not available *)
+let test_on_demand _ () =
+  let dir = Filename.temp_dir "lxr_test_demand" "" in
+  let sub name = let d = Filename.concat dir name in Sys.mkdir d 0o700; d in
+  let sink = sub "sink" and path_db = sub "db" in
+  let sinks = Filename.concat dir "sinks.json" in
+  Out_channel.with_open_text sinks (fun oc ->
+      Printf.fprintf oc {|{ "sinks": [ { "type": "FS", "name": "s", "credentials": { "user": "*" }, "access": { "basepath": "%s" } } ] }|} sink);
+  let aid = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef" in
+  let nchunks = Nchunks.from_int 16 in
+  let ki : Assembly.keyinformation = { ivec = ""; pkey = ""; localnchunks = Conversion.i2p 16 } in
+  let attempt ~retry =
+    let chunks = sub (if retry then "retry" else "once") in
+    let c = { (config ~path_db ()) with path_chunks = chunks } in
+    let keys = Distribution.enumerate_chunk_keys c aid nchunks in
+    let present () = List.length (List.filter (fun k -> Sys.file_exists (Filename.concat chunks k)) keys) in
+    let%lwt src = match%lwt Sourcing.load ~insecure:false c ~configpath:sinks ~metrics:"" Distribution.GET with
+      | Ok src -> Lwt.return src
+      | Error msg -> Alcotest.fail msg in
+    let%lwt () = Sourcing.on_demand ~verbose:false ~retry src aid ki in
+    ignore (Sys.command (Filename.quote_command "rm" ["-rf"; sink]));
+    Sys.mkdir sink 0o700;
+    !Elykseer_base.Source_hook.hook aid;
+    Alcotest.(check int) "the sink is empty" 0 (present ());
+    List.iter (fun k ->
+        let file = Filename.concat sink k in
+        ignore (Sys.command (Filename.quote_command "mkdir" ["-p"; Filename.dirname file]));
+        Out_channel.with_open_bin file (fun oc -> output_string oc (String.make 262144 'x'))) keys;
+    !Elykseer_base.Source_hook.hook aid;
+    Alcotest.(check int) (if retry then "fetched on the next read" else "only tried once")
+      (if retry then 16 else 0) (present ());
+    Lwt.return () in
+  let%lwt () = attempt ~retry:true in
+  let%lwt () = attempt ~retry:false in
+  Elykseer_base.Source_hook.hook := ignore;
+  ignore (Sys.command (Filename.quote_command "rm" ["-rf"; dir]));
+  Lwt.return ()
+
+(* Reader: any byte range of a backed up file, or an error *)
+let reader_test ~recipients () =
+  let dir = Filename.temp_dir "lxr_test_reader" "" in
+  let path name = Filename.concat dir name in
+  let random n = String.init n (fun _ -> Char.chr (Random.int 256)) in
+  (* more than one assembly of 16 chunks, NUL bytes, and nothing *)
+  let files = [ "small", random 100; "zeros", String.make 70000 '\000'; "empty", "";
+                "big", random (6 * 1024 * 1024 + 123) ] in
+  Sys.mkdir (path "src") 0o700;
+  List.iter (fun (n, data) ->
+      Out_channel.with_open_bin (path ("src/" ^ n)) (fun oc -> output_string oc data)) files;
+  let tool name =
+    let t = Filename.concat (Filename.dirname Sys.executable_name) ("../bin/" ^ name ^ ".exe") in
+    Filename.quote (if Filename.is_relative t then Filename.concat (Sys.getcwd ()) t else t) in
+  (* the keyring of the identity, signed by LXR_SIGNER, for the tool and for this process *)
+  let cmd = Printf.sprintf "cd %s && %s init -d db -i 4242 %s > keyring.log 2>&1"
+      (Filename.quote dir) (tool "lxr_keyring")
+      (String.concat " " (List.map (fun r -> "--recipient " ^ r) recipients)) in
+  Alcotest.(check int) "keyring" 0 (Sys.command cmd);
+  let cmd = Printf.sprintf "cd %s && %s -x chunks -d db -n 16 -i 4242 -D src > backup.log 2>&1"
+      (Filename.quote dir) (tool "lxr_backup") in
+  Alcotest.(check int) "backup" 0 (Sys.command cmd);
+  let%lwt () =
+    let%lwt kr = Keyring.open_repo (path "db") in
+    let%lwt loaded = Keyring.load kr ~my_id:"4242" ~signer:(Sys.getenv "LXR_SIGNER") in
+    let%lwt () = Keyring.close kr in
+    match loaded with
+    | Ok (keys, _) -> Metacrypt.install keys; Lwt.return ()
+    | Error msg -> Alcotest.fail msg in
+  let c = { (config ~path_db:(path "db") ()) with path_chunks = path "chunks" } in
+  let%lwt db = Relfiles.new_map c in
+  let%lwt keys = Relkeys.new_map c in
+  let%lwt view = match%lwt Relfiles.at_snapshot db "latest" with
+    | Ok v -> Lwt.return v
+    | Error msg -> Alcotest.fail msg in
+  let reader = Reader.create ~cached:1 c keys in
+  let lookup = Reldirs.lookup view in
+  let entry n = match%lwt lookup ("src/" ^ n) with
+    | Some e -> Lwt.return e
+    | None -> Alcotest.fail (n ^ " is not listed") in
+  let opened r n =
+    let%lwt e = entry n in
+    match%lwt Reader.open_file r view e with
+    | Ok f -> Lwt.return f
+    | Error msg -> Alcotest.fail msg in
+  let expect f data off len =
+    let n = max 0 (min len (String.length data - off)) in
+    let want = if n = 0 then "" else String.sub data off n in
+    match Reader.read reader f ~off ~len with
+    | Ok got -> if got <> want then Alcotest.failf "wrong data at %d, %d bytes" off len
+    | Error msg -> Alcotest.fail msg in
+  let%lwt () = Lwt_list.iter_s (fun (n, data) ->
+      let%lwt f = opened reader n in
+      let size = String.length data in
+      expect f data 0 (size + 10);
+      expect f data size 10;
+      expect f data (size + 100000) 10;
+      List.iter (fun off -> if off >= 0 then expect f data off 3)
+        [ 32767; 32768; 32769; 65535; size - 1 ];
+      for _ = 1 to 100 do expect f data (Random.int (size + 1)) (Random.int 200000) done;
+      Lwt.return ()) files in
+  let%lwt big = entry "big" in
+  let%lwt wrong = Reader.open_file reader view { big with fchecksum = "other" } in
+  Alcotest.(check bool) "meta data that does not agree" true (Result.is_error wrong);
+  (* without the chunks there is no data, and with them again there is *)
+  Sys.rename (path "chunks") (path "away");
+  let fresh = Reader.create ~cached:1 c keys in
+  let%lwt f = opened fresh "big" in
+  Alcotest.(check bool) "no chunks" true (Result.is_error (Reader.read fresh f ~off:0 ~len:10));
+  Sys.rename (path "away") (path "chunks");
+  Alcotest.(check (result string string)) "chunks are back"
+    (Ok (String.sub (List.assoc "big" files) 0 10)) (Reader.read fresh f ~off:0 ~len:10);
+  let%lwt () = Relkeys.close_map keys in
+  let%lwt () = Relfiles.close_map db in
+  ignore (Sys.command (Filename.quote_command "rm" ["-rf"; dir]));
+  Lwt.return ()
+
+(* the tools need a GnuPG home with keys; skipped without gpg *)
+let test_reader _ () =
+  if not (TestKeyring.have_gpg ()) then (print_endline "  no gpg: skipped"; Lwt.return ())
+  else begin
+    let home = TestKeyring.gpg_home () in
+    Unix.putenv "GNUPGHOME" home;
+    let writer = TestKeyring.new_key "writer" in
+    let recipients = [ TestKeyring.new_key "reader"; TestKeyring.new_key "recovery" ] in
+    Unix.putenv "LXR_SIGNER" writer;
+    Lwt.finalize (reader_test ~recipients) (fun () ->
+        Unix.putenv "LXR_SIGNER" "";
+        ignore (Sys.command ("GNUPGHOME=" ^ home ^ " gpgconf --kill all > /dev/null 2>&1; rm -rf " ^ home));
+        Lwt.return ())
+  end
+
 let test_lwt =
   let open Alcotest_lwt in
   "LXR Relfiles",
   [
     test_case "add and find" `Quick test_relfiles_roundtrip;
+    test_case "name that is not UTF-8" `Quick test_relfiles_bytes;
+    test_case "snapshots" `Quick test_snapshots;
+    test_case "chunks on demand" `Quick test_on_demand;
+    test_case "read byte ranges" `Quick test_reader;
     test_case "chunk record add and find" `Quick test_relchunks_roundtrip;
     test_case "audit results add and find" `Quick test_relmetrics_roundtrip;
     test_case "transfer measurements add and find" `Quick test_transfers_roundtrip;
