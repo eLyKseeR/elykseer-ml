@@ -19,7 +19,7 @@ RUN eval "$(opam env)" && dune build --profile release ./bin
 # programs find them through their rpath
 RUN mkdir -p /home/coq/out/bin /home/coq/out/gpglib \
  && for f in _build/default/bin/*.exe; do cp "$f" "/home/coq/out/bin/$(basename "$f" .exe)"; done \
- && cp /home/coq/.opam/lxr/bin/irmin /home/coq/out/bin/irmin \
+ && strip --strip-unneeded -o /home/coq/out/bin/irmin /home/coq/.opam/lxr/bin/irmin \
  && cp -a /home/coq/gpg/lib/libgpgme.so* /home/coq/gpg/lib/libassuan.so* /home/coq/gpg/lib/libgpg-error.so* /home/coq/out/gpglib/
 
 
@@ -34,7 +34,7 @@ LABEL org.opencontainers.image.licenses=GPL-3.0-or-later
 
 # gnupg: the keys of the meta data (gpgme runs gpg); fuse3: lxr_mount; the libraries are those of the programs
 RUN apt-get update && apt-get upgrade -y \
- && apt-get install -y --no-install-recommends sudo bash git jq less vim sed curl ca-certificates gnupg fuse3 \
+ && apt-get install -y --no-install-recommends sudo bash git jq less sed curl ca-certificates gnupg fuse3 \
       libcurl3t64-gnutls libssl3t64 libgmp10 libffi8 libstdc++6 \
  && apt-get autoremove -y && rm -rf /var/lib/apt/lists/*
 
