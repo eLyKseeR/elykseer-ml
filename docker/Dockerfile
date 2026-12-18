@@ -4,7 +4,7 @@
 # the base image comes from Dockerfile.base
 
 # bump BASE_VERSION when Dockerfile.base changes; CI builds ghcr.io/<repo>-base:<BASE_VERSION> if missing
-ARG BASE_VERSION=9
+ARG BASE_VERSION=10
 ARG BASE_IMAGE=ghcr.io/elykseer/elykseer-ml-base:${BASE_VERSION}
 
 FROM ${BASE_IMAGE} AS build-env
