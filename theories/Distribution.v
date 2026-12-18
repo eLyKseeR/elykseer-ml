@@ -7,6 +7,7 @@ From Stdlib Require Import ZArith NArith PArith.
 From Stdlib Require Import NArith.BinNat Lists.List Sorting.Permutation Strings.String Structures.OrderedTypeEx FSets.FMapList Lia.
 From Stdlib Require Import Sorting.Mergesort Structures.Orders.
 
+From Stdlib Require Strings.Ascii.
 From LXR Require Import Cstdio Assembly Configuration Filesystem Nchunks Utilities.
 
 Import ListNotations.
@@ -637,6 +638,68 @@ Module ObjectSink (T : TRANSPORT) <: SINK.
         destruct (T.result c); discriminate.
     Qed.
 End ObjectSink.
+
+(* the region that signs an S3 request *)
+Fixpoint split_on (sep : Ascii.ascii) (s : string) : list string :=
+    match s with
+    | EmptyString => [EmptyString]
+    | String c s' =>
+        let r := split_on sep s' in
+        if Ascii.eqb c sep then EmptyString :: r
+        else match r with
+             | h :: t => String c h :: t
+             | [] => [String c EmptyString]
+             end
+    end.
+
+Definition all_chars (f : Ascii.ascii -> bool) : string -> bool :=
+    fix go (s : string) : bool :=
+        match s with EmptyString => true | String c s' => f c && go s' end.
+
+Definition ch_dash : Ascii.ascii := Ascii.ascii_of_nat 45.
+Definition ch_dot : Ascii.ascii := Ascii.ascii_of_nat 46.
+
+(* "eu-west-3", "us-west-004": two letters, words, a number *)
+Definition is_region (label : string) : bool :=
+    match split_on ch_dash label with
+    | cc :: rest =>
+        let is_lower c := (97 <=? Ascii.nat_of_ascii c) && (Ascii.nat_of_ascii c <=? 122) in
+        let is_digit c := (48 <=? Ascii.nat_of_ascii c) && (Ascii.nat_of_ascii c <=? 57) in
+        (2 <=? List.length rest) && (String.length cc =? 2) && all_chars is_lower cc
+        && (let digits := List.last rest EmptyString in
+            negb (String.eqb digits EmptyString) && all_chars is_digit digits)
+        && List.forallb (fun w => negb (String.eqb w EmptyString)) rest
+    | [] => false
+    end.
+
+(* the region that signs a request: the label of the host that names one
+   (s3.eu-west-3.amazonaws.com), else the default of S3 servers *)
+Definition extract_s3_region (host : string) : string :=
+    match List.find is_region (split_on ch_dot host) with
+    | Some r => r
+    | None => "us-east-1"
+    end.
+
+(* a region that is not the default is a label of the host that is_region accepts *)
+Theorem extract_s3_region_label : forall host,
+    extract_s3_region host = "us-east-1" \/
+    (List.In (extract_s3_region host) (split_on ch_dot host) /\ is_region (extract_s3_region host) = true).
+Proof.
+    intros host. unfold extract_s3_region.
+    destruct (List.find is_region (split_on ch_dot host)) as [r|] eqn:E; [|left; reflexivity].
+    right. split.
+    - apply List.find_some in E as [Hin _]. exact Hin.
+    - apply List.find_some in E as [_ Hr]. exact Hr.
+Qed.
+
+Example extract_s3_region_aws : extract_s3_region "mybucket.s3.eu-west-3.amazonaws.com" = "eu-west-3".
+Proof. reflexivity. Qed.
+Example extract_s3_region_b2 : extract_s3_region "s3.us-west-004.backblazeb2.com" = "us-west-004".
+Proof. reflexivity. Qed.
+Example extract_s3_region_default : extract_s3_region "s3.example.com" = "us-east-1".
+Proof. reflexivity. Qed.
+Example extract_s3_region_ip : extract_s3_region "127.0.0.1" = "us-east-1".
+Proof. reflexivity. Qed.
 
 (* S3 Sink *)
 Record s3sink : Type :=

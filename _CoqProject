@@ -18,3 +18,10 @@ theories/MakeML.v
 theories/Version.v
 theories/Processor.v
 theories/CheckApos.v
+theories/Paths.v
+theories/SinkRules.v
+theories/KeyringRules.v
+theories/Relchunks.v
+theories/Reader.v
+theories/Policy.v
+theories/Listing.v

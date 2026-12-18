@@ -48,7 +48,7 @@ let test_fsutils () =
     Alcotest.(check string) "fchksum" (Elykseer_crypto.Sha3_256.string "hello, world") (Elykseer_base.Fsutils.fchksum fp))
 
 let test_s3_region () =
-  let region = Elykseer_base.S3access.extract_s3_region in
+  let region = Distribution.extract_s3_region in
   List.iter (fun (host, expected) -> Alcotest.(check string) host expected (region host))
     [ "mybucket.s3.eu-west-3.amazonaws.com", "eu-west-3"; "s3.us-west-004.backblazeb2.com", "us-west-004";
       "s3.eu-central-1.wasabisys.com", "eu-central-1"; "s3.amazonaws.com", "us-east-1";
@@ -849,6 +849,52 @@ let test_relfiles_bytes _ () =
     (Option.map (fun (r : Relfiles.relation) -> r.rfi.fname) found);
   Lwt.return ()
 
+(* a listing of a directory that cannot be read is no "not found": it is not written over,
+   unless the run is told to repair, and each one is named *)
+let test_listing_damaged _ () =
+  let dir = Filename.temp_dir "lxr_test_damaged" "" in
+  let path_db = Filename.concat dir "db" in
+  let src = Filename.concat dir "src" in
+  Sys.mkdir src 0o700;
+  Out_channel.with_open_bin (Filename.concat src "f") (fun oc -> output_string oc "x");
+  let%lwt db = Relfiles.new_map (config ~path_db ()) in
+  let scan size =
+    let s = Reldirs.new_scan () in
+    Reldirs.saw_file s (Filename.concat src "f") ~size ~fchecksum:"c" ~fhash:"h"; s in
+  let apply = function
+    | Ok changes -> let%lwt r = Relfiles.add_all ~changes [] db in Alcotest.(check bool) "stored" true (Result.is_ok r); Lwt.return ()
+    | Error msg -> Alcotest.fail msg in
+  let%lwt first = Reldirs.changes (scan 1) db in
+  let%lwt () = apply first in
+  let dirname = Option.get (Reldirs.norm src) in
+  let%lwt listed = Reldirs.find dirname db in
+  Alcotest.(check (option (list string))) "listed" (Some ["f"])
+    (Option.map (List.map (fun (e : Reldirs.entry) -> e.name)) listed);
+  (* damage it: a value that is encrypted for this place, but is no listing *)
+  let h = Metacrypt.name "dirs" (Elykseer_crypto.Sha3_256.string dirname) in
+  let p = [!Relfiles.my_id; "dirs"; String.sub h 4 2; h] in
+  let%lwt _ = Relfiles.add_all ~changes:[(p, Some (Metacrypt.seal p (`O ["version", `String "x"])))] [] db in
+  let%lwt () = match%lwt Reldirs.find dirname db with
+    | _ -> Alcotest.fail "a damaged listing was found"
+    | exception Metacrypt.Unreadable _ -> Lwt.return () in
+  let%lwt refused = Reldirs.changes (scan 2) db in
+  (match refused with
+   | Ok _ -> Alcotest.fail "a damaged listing was written over"
+   | Error msg ->
+     Alcotest.(check bool) "names the directory" true
+       (Re.execp (Re.compile (Re.str dirname)) msg);
+     Alcotest.(check bool) "says what to do" true (Re.execp (Re.compile (Re.str "--repair")) msg));
+  let named = ref [] in
+  let%lwt repaired = Reldirs.changes ~repair:true ~repaired:(fun m -> named := m :: !named) (scan 2) db in
+  Alcotest.(check int) "one repaired, and named" 1 (List.length !named);
+  let%lwt () = apply repaired in
+  let%lwt after = Reldirs.find dirname db in
+  Alcotest.(check (option (list int))) "listed again" (Some [2])
+    (Option.map (List.map (fun (e : Reldirs.entry) -> e.size)) after);
+  let%lwt () = Relfiles.close_map db in
+  ignore (Sys.command (Filename.quote_command "rm" ["-rf"; dir]));
+  Lwt.return ()
+
 (* a snapshot keeps the state it named, also after git packed the repository *)
 let test_snapshots _ () =
   let path_db = Filename.temp_dir "lxr_test_snapshot" "" in
@@ -1032,6 +1078,7 @@ let test_lwt =
     test_case "add and find" `Quick test_relfiles_roundtrip;
     test_case "name that is not UTF-8" `Quick test_relfiles_bytes;
     test_case "snapshots" `Quick test_snapshots;
+    test_case "damaged listing" `Quick test_listing_damaged;
     test_case "chunks on demand" `Quick test_on_demand;
     test_case "read byte ranges" `Quick test_reader;
     test_case "chunk record add and find" `Quick test_relchunks_roundtrip;

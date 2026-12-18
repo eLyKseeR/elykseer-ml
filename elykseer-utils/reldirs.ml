@@ -16,21 +16,16 @@ type entry = {
   target : string;
 }
 
-let norm path =
-  match Pathutils.restore_relpath path with
-  | Ok p -> Some p
-  | Error _ ->
-    (* "." and "/" are the top directory *)
-    if List.for_all (fun c -> c = "" || c = ".") (String.split_on_char '/' path) then Some "" else None
+(* "." and "/" are the top directory; the rules are in theories/Paths.v *)
+let norm = Paths.norm_dir
 
-let split p =
-  match String.rindex_opt p '/' with
-  | None -> ("", p)
-  | Some i -> (String.sub p 0 i, String.sub p (i + 1) (String.length p - i - 1))
+let split = Paths.split_dir
 
 (* what is known about one name in a directory: its new entry, or only that
    there is still something of this kind *)
-type seen = Seen of entry | Keep of kind
+type seen = (entry, kind) ListingRules.seen
+let seen_entry e : seen = ListingRules.Seen e
+let kept k : seen = ListingRules.Keep k
 
 type dir = {
   absolute : bool;                    (* to find the directory again *)
@@ -61,14 +56,14 @@ let see scan path what =
     let parent, name = split p in
     let d = dir_of scan ~absolute:(not (Filename.is_relative path)) parent in
     Hashtbl.replace d.names name
-      (match what with Seen e -> Seen { e with name } | k -> k)
+      (match what with ListingRules.Seen e -> ListingRules.Seen { e with name } | k -> k)
 
 let saw_file scan path ~size ~fchecksum ~fhash =
   match Unix.stat path with
-  | st -> see scan path (Seen { (entry_of File st) with size; fchecksum; fhash })
-  | exception Unix.Unix_error _ -> see scan path (Keep File)
+  | st -> see scan path (seen_entry { (entry_of File st) with size; fchecksum; fhash })
+  | exception Unix.Unix_error _ -> see scan path (kept File)
 
-let saw_failure scan path = see scan path (Keep File)
+let saw_failure scan path = see scan path (kept File)
 
 let saw_dir scan path ~recursive =
   match norm path with
@@ -84,10 +79,10 @@ let saw_dir scan path ~recursive =
           | exception Unix.Unix_error _ -> ()
           | st ->
             match st.st_kind with
-            | S_LNK -> see scan child (Seen { (entry_of Symlink st) with target = Unix.readlink child })
-            | S_DIR -> see scan child (if recursive then Seen (entry_of Dir st) else Keep Dir)
+            | S_LNK -> see scan child (seen_entry { (entry_of Symlink st) with target = Unix.readlink child })
+            | S_DIR -> see scan child (if recursive then seen_entry (entry_of Dir st) else kept Dir)
             (* the backup of the file has recorded it, unless it appeared since *)
-            | S_REG -> if not (Hashtbl.mem d.names name) then see scan child (Keep File)
+            | S_REG -> if not (Hashtbl.mem d.names name) then see scan child (kept File)
             | _ -> ()
         ) names;
       Ok ()
@@ -124,19 +119,27 @@ let listing2json path entries : Irmin.Contents.json =
      ; "path", Relutils.of_bytes path
      ; "entries", `A (List.map entry2json entries) ]
 
-let find path db =
+(* Ok None: there is no listing. Error: there is a value that cannot be read *)
+let read path db =
   let repo_path = repo_path path in
+  let damaged why = Error (Printf.sprintf "listing of directory '%s' is unreadable: %s" path why) in
   Lwt.map (function
-      | Some (`O _ as v) ->
-        let o = match Metacrypt.unseal repo_path v with `O o -> o | _ -> [] in
-        (* as for the other relations, a damaged value reads as not found *)
-        (try
-           match Relutils.get_int "major" (Relutils.get_obj "version" o) with
-           | 0 | 1 -> Some (List.map json2entry (Relutils.get_arr "entries" o))
-           | _ -> None
-         with Failure _ | Not_found -> None)
-      | _ -> None)
+      | None -> Ok None
+      | Some v ->
+        try
+          match Metacrypt.unseal repo_path v with
+          | `O o ->
+            (match Relutils.get_int "major" (Relutils.get_obj "version" o) with
+             | 0 | 1 -> Ok (Some (List.map json2entry (Relutils.get_arr "entries" o)))
+             | n -> damaged (Printf.sprintf "version %d is not known" n))
+          | _ -> damaged "not an object"
+        with Metacrypt.Unreadable why | Failure why -> damaged why
+           | Not_found -> damaged "a field is missing")
     (Relfiles.value repo_path db)
+
+(* raises Metacrypt.Unreadable when there is a value that cannot be read: it is not "not found" *)
+let find path db =
+  Lwt.map (function Ok l -> l | Error msg -> raise (Metacrypt.Unreadable msg)) (read path db)
 
 let lookup db =
   let listings = Hashtbl.create 16 in
@@ -162,49 +165,77 @@ let add_parents (scan : scan) =
       let parent, name = split path in
       let d = dir_of scan ~absolute parent in
       (match Hashtbl.find_opt d.names name with
-       | Some (Seen { kind = Dir; _ }) -> ()
+       | Some (ListingRules.Seen { kind = Dir; _ }) -> ()
        | _ ->
          match Unix.stat (if absolute then "/" ^ path else path) with
-         | st -> Hashtbl.replace d.names name (Seen { (entry_of Dir st) with name })
+         | st -> Hashtbl.replace d.names name (seen_entry { (entry_of Dir st) with name })
          | exception Unix.Unix_error _ -> ());
       up parent absolute
     end in
   List.iter (fun (path, d) -> up path d.absolute) (List.of_seq (Hashtbl.to_seq scan))
 
-(* removals of the listings of a directory and of those below it *)
-let rec removals path db =
-  match%lwt find path db with
-  | None -> Lwt.return []
-  | Some entries ->
+(* what the run could not do, as the messages of the unreadable listings, unless [repair] *)
+exception Refused of string list
+
+(* the state of a listing: the message of a damaged one is kept for the report *)
+let state path db =
+  Lwt.map (function
+      | Ok None -> ListingRules.Absent, ""
+      | Ok (Some l) -> ListingRules.Listed l, ""
+      | Error msg -> ListingRules.Damaged, msg) (read path db)
+
+(* removals of the listings of a directory and of those below it. The entries of a damaged
+   listing cannot be read: only that one goes, with [repair] *)
+let rec removals ~repair ~repaired path db =
+  match%lwt state path db with
+  | ListingRules.Absent, _ -> Lwt.return []
+  | ListingRules.Damaged, msg ->
+    if repair then (repaired msg; Lwt.return [(repo_path path, None)]) else raise (Refused [msg])
+  | ListingRules.Listed entries, _ ->
     let%lwt below = Lwt_list.map_s (fun e ->
-        if e.kind = Dir then removals (if path = "" then e.name else path ^ "/" ^ e.name) db
+        if e.kind = Dir then removals ~repair ~repaired (if path = "" then e.name else path ^ "/" ^ e.name) db
         else Lwt.return []) entries in
     Lwt.return ((repo_path path, None) :: List.concat below)
 
-let changes (scan : scan) db =
+let decide = ListingRules.decide (fun e -> e.kind) (=)
+
+(* [repair]: an unreadable listing is replaced (and removed, below a directory that is gone), each
+   one reported to [repaired]. Without it the run is refused, with the messages of all of them *)
+let changes ?(repair = false) ?(repaired = ignore) (scan : scan) db =
   add_parents scan;
+  let is_dir e = e.kind = Dir in
+  let child path name = if path = "" then name else path ^ "/" ^ name in
+  let refused = ref [] in
+  let guard f = try%lwt f () with Refused l -> refused := l @ !refused; Lwt.return [] in
   let%lwt per_dir = Lwt_list.map_s (fun (path, d) ->
-      let%lwt old = find path db in
+      let%lwt st, msg = state path db in
+      let old = match st with ListingRules.Listed l -> l | _ -> [] in
       let previous = Hashtbl.create 16 in
-      List.iter (fun e -> Hashtbl.replace previous e.name e) (Option.value old ~default:[]);
-      let now = if d.walked then Hashtbl.create 16 else Hashtbl.copy previous in
-      Hashtbl.iter (fun name -> function
-          | Seen e -> Hashtbl.replace now name e
-          | Keep k ->
-            match Hashtbl.find_opt previous name with
-            | Some e when e.kind = k -> Hashtbl.replace now name e
-            | _ -> ()
-        ) d.names;
+      List.iter (fun e -> Hashtbl.replace previous e.name e) old;
+      let now = Hashtbl.create 16 in
+      let add name = match decide d.walked (Hashtbl.find_opt previous name) (Hashtbl.find_opt d.names name) with
+        | Some e -> Hashtbl.replace now name e
+        | None -> () in
+      Hashtbl.iter (fun name _ -> add name) previous;
+      Hashtbl.iter (fun name _ -> add name) d.names;
       let entries = Hashtbl.fold (fun _ e acc -> e :: acc) now []
                     |> List.sort (fun a b -> compare a.name b.name) in
       let%lwt gone = Lwt_list.map_s (fun e ->
-          match Hashtbl.find_opt now e.name with
-          | Some { kind = Dir; _ } -> Lwt.return []
-          | _ when e.kind = Dir -> removals (if path = "" then e.name else path ^ "/" ^ e.name) db
-          | _ -> Lwt.return []) (Option.value old ~default:[]) in
-      let update = if old = Some entries then []
-        else let p = repo_path path in [(p, Some (Metacrypt.seal p (listing2json path entries)))] in
+          if ListingRules.dir_gone is_dir e (Hashtbl.find_opt now e.name)
+          then guard (fun () -> removals ~repair ~repaired (child path e.name) db)
+          else Lwt.return []) old in
+      let p = repo_path path in
+      let update = match ListingRules.plan repair (fun l -> l = entries) st with
+        | ListingRules.NoWrite -> []
+        | ListingRules.Write ->
+          if st = ListingRules.Damaged then repaired msg;
+          [(p, Some (Metacrypt.seal p (listing2json path entries)))]
+        | ListingRules.Refuse -> refused := msg :: !refused; [] in
       Lwt.return (List.concat gone, update)
     ) (List.of_seq (Hashtbl.to_seq scan)) in
-  (* removals first: a listing that is written again wins *)
-  Lwt.return (List.concat_map fst per_dir @ List.concat_map snd per_dir)
+  if !refused <> [] then
+    Lwt.return (Error (String.concat "\n" (List.rev !refused)
+                       ^ "\nnothing is written; to replace the unreadable listings run with --repair"))
+  else
+    (* removals first: a listing that is written again wins *)
+    Lwt.return (Ok (List.concat_map fst per_dir @ List.concat_map snd per_dir))

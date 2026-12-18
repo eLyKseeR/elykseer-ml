@@ -65,7 +65,7 @@ metadata: { name: team-data-team-a }
 spec:
   repository: team-data
   namespaces: [team-a]
-  snapshots: ["latest", "2026-*"]   # globs; none: all
+  snapshots: ["latest", "2026-*"]   # "*" is the only wildcard; none: all
   subPaths: ["docs"]                # with everything below; none: the whole repository
 ```
 

@@ -2,6 +2,32 @@
 
 ## [Unreleased]
 
+### Change
+
+- Rules that depend on data alone moved from OCaml into Rocq, with proofs, and are extracted: `Paths.v` (restore
+  of file names, `is_below`, directory names), `SinkRules.v` (protocols, hosts, paths, secrets, retry limits, unique
+  sink names), `KeyringRules.v` (fingerprints, recipients, the plain text of a keyring), `Environment.consolidate_files`
+  (now one sort, n log n) and the S3 region (`Distribution.extract_s3_region`). The OCaml modules keep their
+  interfaces and call the extracted code. The trust base (`theories/Assumptions.expected`) did not grow.
+  QCheck tests compare the extracted code with the OCaml it replaced
+- Phase 2 of the same move: `Relchunks.v` (merge of the record of an assembly: no copy lost, first hashes kept, conflicts reported, `merge r r = r`;
+  taking a challenge removes exactly one challenge of exactly one chunk, by key instead of physical equality) and `Reader.v`
+  (coverage of a file by its blocks, number of bytes of a read, the plan of a read is a slice of the file). A block of length 0
+  in a file's blocks is now refused when the file is opened. QCheck tests for the line formats of `lxr_probe`/`lxr_audit` and for the
+  encryption of the meta data
+- Phase 3: `Policy.v`, the access check of the CSI plugin (default deny, other repositories grant nothing, `..` cannot leave the
+  granted sub path, `data` does not grant `data2`), proven in Rocq; `dune test` generates 800 test vectors from it
+  (`csi/testdata/policy_vectors.json`) that `csi/policy_test.go` checks the Go code against.
+  **Behaviour:** the snapshots of an `LxrAccessPolicy` allow only `*` as wildcard; a policy with `?`, `[` or `\` in a pattern is
+  ignored (it grants nothing, and the refusal names it) instead of being interpreted by `path.Match`
+- Phase 4: `Listing.v`: what a backup run writes into the listing of a directory (per name: seen wins, a directory that was
+  walked lists exactly what was seen, a file that could not be read keeps its entry) and when it is written (never over a
+  listing that cannot be read; not when unchanged). **Behaviour:** a directory listing in the meta data that cannot be read
+  (damaged, of an unknown version) is no longer taken for "not found" and silently replaced by the next backup:
+  `lxr_backup` stops, names each such listing, and writes nothing. `lxr_backup --repair` replaces them, naming each one.
+  `Reldirs.find` raises `Metacrypt.Unreadable` for such a listing (`lxr_mount` reports it). Other relations (Relfiles, Relkeys,
+  Relchunks, Relmetrics) still read a value that does not parse as not found
+
 ## [0.12.0] - 2026-12-13
 
 ### Add

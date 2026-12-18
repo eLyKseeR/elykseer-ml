@@ -17,7 +17,7 @@
  To accept a change on purpose: `theories/assumptions.sh update` and commit the result.
  *)
 
-From LXR Require Import Assembly AssemblyCache CheckApos Distribution DistributionReplicas Environment Nchunks Processor.
+From LXR Require Import Assembly AssemblyCache CheckApos Distribution DistributionReplicas Environment Nchunks Processor Paths SinkRules KeyringRules Relchunks Reader Policy Listing.
 
 (** * Proved statements
 
@@ -204,3 +204,167 @@ Locate Distribution.get_tags.
 Print Assumptions Distribution.get_tags.
 Locate Distribution.probe.
 Print Assumptions Distribution.probe.
+
+(** * Rules moved from OCaml (Paths, SinkRules, KeyringRules, consolidate_files, S3 region) *)
+
+Locate Paths.split_join.
+Print Assumptions Paths.split_join.
+Locate Paths.split_no_slash.
+Print Assumptions Paths.split_no_slash.
+Locate Paths.split_join_components.
+Print Assumptions Paths.split_join_components.
+Locate Paths.restore_relpath_no_dotdot.
+Print Assumptions Paths.restore_relpath_no_dotdot.
+Locate Paths.restore_relpath_idempotent.
+Print Assumptions Paths.restore_relpath_idempotent.
+Locate Paths.restore_relpath_relative.
+Print Assumptions Paths.restore_relpath_relative.
+Locate Paths.is_below_refl.
+Print Assumptions Paths.is_below_refl.
+Locate Paths.is_below_trans.
+Print Assumptions Paths.is_below_trans.
+Locate Paths.is_below_boundary.
+Print Assumptions Paths.is_below_boundary.
+Locate Paths.split_dir_join.
+Print Assumptions Paths.split_dir_join.
+Locate SinkRules.check_protocol_secure.
+Print Assumptions SinkRules.check_protocol_secure.
+Locate SinkRules.check_protocol_no_clear.
+Print Assumptions SinkRules.check_protocol_no_clear.
+Locate SinkRules.valid_path_safe.
+Print Assumptions SinkRules.valid_path_safe.
+Locate SinkRules.valid_remote_safe.
+Print Assumptions SinkRules.valid_remote_safe.
+Locate SinkRules.valid_host_safe.
+Print Assumptions SinkRules.valid_host_safe.
+Locate SinkRules.valid_port_digits.
+Print Assumptions SinkRules.valid_port_digits.
+Locate SinkRules.valid_prefix_ascii.
+Print Assumptions SinkRules.valid_prefix_ascii.
+Locate SinkRules.resolve_secret_env_wins.
+Print Assumptions SinkRules.resolve_secret_env_wins.
+Locate SinkRules.inline_secret_resolved.
+Print Assumptions SinkRules.inline_secret_resolved.
+Locate SinkRules.config_mode_refuses.
+Print Assumptions SinkRules.config_mode_refuses.
+Locate SinkRules.with_retry_bounded.
+Print Assumptions SinkRules.with_retry_bounded.
+Locate SinkRules.unique_names_nodup.
+Print Assumptions SinkRules.unique_names_nodup.
+Locate SinkRules.unique_names_keeps.
+Print Assumptions SinkRules.unique_names_keeps.
+Locate KeyringRules.fingerprint_spec.
+Print Assumptions KeyringRules.fingerprint_spec.
+Locate KeyringRules.fingerprint_idempotent.
+Print Assumptions KeyringRules.fingerprint_idempotent.
+Locate KeyringRules.sort_uniq_sorted.
+Print Assumptions KeyringRules.sort_uniq_sorted.
+Locate KeyringRules.sort_uniq_in.
+Print Assumptions KeyringRules.sort_uniq_in.
+Locate KeyringRules.recipient_list_ok.
+Print Assumptions KeyringRules.recipient_list_ok.
+Locate KeyringRules.check_payload_ok.
+Print Assumptions KeyringRules.check_payload_ok.
+Locate KeyringRules.load_keyring_signed.
+Print Assumptions KeyringRules.load_keyring_signed.
+Locate Environment.consolidate_files_blocks.
+Print Assumptions Environment.consolidate_files_blocks.
+Locate Environment.number_down_ids.
+Print Assumptions Environment.number_down_ids.
+Locate Distribution.extract_s3_region_label.
+Print Assumptions Distribution.extract_s3_region_label.
+
+(** * Rules moved from OCaml (Relchunks, Reader) *)
+
+Locate RelchunksRules.merge_chunk_conflict.
+Print Assumptions RelchunksRules.merge_chunk_conflict.
+Locate RelchunksRules.merge_chunk_first.
+Print Assumptions RelchunksRules.merge_chunk_first.
+Locate RelchunksRules.merge_chunk_copies.
+Print Assumptions RelchunksRules.merge_chunk_copies.
+Locate RelchunksRules.sort_cid_perm.
+Print Assumptions RelchunksRules.sort_cid_perm.
+Locate RelchunksRules.sort_cid_sorted.
+Print Assumptions RelchunksRules.sort_cid_sorted.
+Locate RelchunksRules.merge_sorted.
+Print Assumptions RelchunksRules.merge_sorted.
+Locate RelchunksRules.merge_keys_nodup.
+Print Assumptions RelchunksRules.merge_keys_nodup.
+Locate RelchunksRules.merge_conflicts.
+Print Assumptions RelchunksRules.merge_conflicts.
+Locate RelchunksRules.merge_idempotent.
+Print Assumptions RelchunksRules.merge_idempotent.
+Locate RelchunksRules.merge_keeps_sinks_old.
+Print Assumptions RelchunksRules.merge_keeps_sinks_old.
+Locate RelchunksRules.merge_keeps_sinks_fresh.
+Print Assumptions RelchunksRules.merge_keeps_sinks_fresh.
+Locate RelchunksRules.take_challenge_spec.
+Print Assumptions RelchunksRules.take_challenge_spec.
+Locate RelchunksRules.take_challenge_was_unused.
+Print Assumptions RelchunksRules.take_challenge_was_unused.
+Locate RelchunksRules.extend_challenges_last.
+Print Assumptions RelchunksRules.extend_challenges_last.
+Locate RelchunksRules.sinks_of_spec.
+Print Assumptions RelchunksRules.sinks_of_spec.
+Locate ReaderRules.covers_total.
+Print Assumptions ReaderRules.covers_total.
+Locate ReaderRules.read_len_spec.
+Print Assumptions ReaderRules.read_len_spec.
+Locate ReaderRules.plan_ok.
+Print Assumptions ReaderRules.plan_ok.
+Locate ReaderRules.plan_is_slice.
+Print Assumptions ReaderRules.plan_is_slice.
+Locate ReaderRules.search_spec.
+Print Assumptions ReaderRules.search_spec.
+
+(** * Access policy of the CSI plugin (Policy) *)
+
+Locate PolicyRules.clean_stack_good.
+Print Assumptions PolicyRules.clean_stack_good.
+Locate PolicyRules.clean_sub_no_dotdot.
+Print Assumptions PolicyRules.clean_sub_no_dotdot.
+Locate PolicyRules.clean_sub_idempotent.
+Print Assumptions PolicyRules.clean_sub_idempotent.
+Locate PolicyRules.default_deny.
+Print Assumptions PolicyRules.default_deny.
+Locate PolicyRules.allowed_monotone.
+Print Assumptions PolicyRules.allowed_monotone.
+Locate PolicyRules.allowed_from_policy.
+Print Assumptions PolicyRules.allowed_from_policy.
+Locate PolicyRules.other_repository_grants_nothing.
+Print Assumptions PolicyRules.other_repository_grants_nothing.
+Locate PolicyRules.invalid_policy_grants_nothing.
+Print Assumptions PolicyRules.invalid_policy_grants_nothing.
+Locate PolicyRules.subpath_below_granted.
+Print Assumptions PolicyRules.subpath_below_granted.
+
+(** * Directory listings (Listing) *)
+
+Locate ListingRules.decide_seen.
+Print Assumptions ListingRules.decide_seen.
+Locate ListingRules.decide_keep.
+Print Assumptions ListingRules.decide_keep.
+Locate ListingRules.decide_walked_unseen.
+Print Assumptions ListingRules.decide_walked_unseen.
+Locate ListingRules.decide_walked_keep_other.
+Print Assumptions ListingRules.decide_walked_keep_other.
+Locate ListingRules.decide_walked_keep_new.
+Print Assumptions ListingRules.decide_walked_keep_new.
+Locate ListingRules.decide_unwalked_unseen.
+Print Assumptions ListingRules.decide_unwalked_unseen.
+Locate ListingRules.decide_unwalked_keep.
+Print Assumptions ListingRules.decide_unwalked_keep.
+Locate ListingRules.decide_from.
+Print Assumptions ListingRules.decide_from.
+Locate ListingRules.dir_gone_spec.
+Print Assumptions ListingRules.dir_gone_spec.
+Locate ListingRules.plan_damaged_not_overwritten.
+Print Assumptions ListingRules.plan_damaged_not_overwritten.
+Locate ListingRules.plan_refuse_only_damaged.
+Print Assumptions ListingRules.plan_refuse_only_damaged.
+Locate ListingRules.plan_unchanged_no_write.
+Print Assumptions ListingRules.plan_unchanged_no_write.
+Locate ListingRules.plan_changed_write.
+Print Assumptions ListingRules.plan_changed_write.
+Locate ListingRules.plan_repair_writes.
+Print Assumptions ListingRules.plan_repair_writes.

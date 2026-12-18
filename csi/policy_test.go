@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -260,5 +261,47 @@ func TestSyncSnapshots(t *testing.T) {
 	// one new, one gone; the repository that is not on this node is left alone
 	if strings.Count(all, "POST") != 1 || !strings.Contains(all, "DELETE /apis/lxr.elykseer.org/v1alpha1/lxrsnapshots/r-gone") || strings.Count(all, "DELETE") != 1 || strings.Contains(all, "far") {
 		t.Errorf("calls:\n%s", all)
+	}
+}
+
+// the vectors are generated from theories/Policy.v (test/policyvectors.ml)
+func TestAllowedVectors(t *testing.T) {
+	data, err := os.ReadFile("testdata/policy_vectors.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var v struct {
+		Cases []struct {
+			Policies []struct {
+				Repository string   `json:"repository"`
+				Namespaces []string `json:"namespaces"`
+				Snapshots  []string `json:"snapshots"`
+				SubPaths   []string `json:"subPaths"`
+			} `json:"policies"`
+			Repository, Namespace, Snapshot, SubPath string
+			Allowed                                  bool `json:"allowed"`
+		} `json:"cases"`
+	}
+	if err := json.Unmarshal(data, &v); err != nil {
+		t.Fatal(err)
+	}
+	if len(v.Cases) < 100 {
+		t.Fatalf("only %d vectors", len(v.Cases))
+	}
+	for i, c := range v.Cases {
+		var ps []policyObj
+		for _, p := range c.Policies {
+			ps = append(ps, policy(p.Repository, p.Namespaces, p.Snapshots, p.SubPaths))
+		}
+		if got := allowed(ps, c.Repository, c.Namespace, c.Snapshot, c.SubPath); got != c.Allowed {
+			t.Errorf("vector %d %+v: got %v", i, c, got)
+		}
+	}
+}
+
+func TestInvalidPatternIgnored(t *testing.T) {
+	ps := []policyObj{policy("r", []string{"*"}, []string{"a?"}, nil)}
+	if allowed(ps, "r", "x", "ab", "") {
+		t.Error("a policy with '?' must grant nothing")
 	}
 }

@@ -1,4 +1,5 @@
 open Lwt.Syntax
+open Elykseer__Lxr
 
 module Gpg = Elykseer_crypto_gpg.Gpg
 module Git_store = Irmin_git_unix.FS.KV(Irmin.Contents.Json_value)
@@ -8,7 +9,7 @@ type keys = { kid : string; data_key : string; name_key : string }
 
 type t = Git_store.t
 
-let version = "1"
+let version = KeyringRules.keyring_version
 
 let open_repo path =
   let* repo = Git_store.Repo.v (Irmin_git.config ~bare:true path) in
@@ -18,28 +19,20 @@ let close db = Git_store.Repo.close (Git_store.repo db)
 
 let repo_path my_id = [my_id; "keyring"; "keys"]
 
-let is_hex s = s <> "" && String.for_all (function '0'..'9' | 'a'..'f' | 'A'..'F' -> true | _ -> false) s
+(* the rules are in theories/KeyringRules.v *)
 
 (* the full fingerprint, in upper case *)
-let fingerprint s =
-  let s = String.concat "" (String.split_on_char ' ' (String.trim s)) in
-  if is_hex s && (String.length s = 40 || String.length s = 64)
-  then Ok (String.uppercase_ascii s)
-  else Error (Printf.sprintf "'%s' is not a full fingerprint (40 or 64 hexadecimal digits)" s)
+let not_a_fingerprint s =
+  Printf.sprintf "'%s' is not a full fingerprint (40 or 64 hexadecimal digits)" (KeyringRules.fingerprint_clean s)
 
-let all_ok l =
-  List.fold_right (fun r acc -> match r, acc with
-      | Ok x, Ok xs -> Ok (x :: xs)
-      | Error e, _ | _, Error e -> Error e) l (Ok [])
+let fingerprint s =
+  match KeyringRules.fingerprint s with Some f -> Ok f | None -> Error (not_a_fingerprint s)
 
 let recipient_list l =
-  match all_ok (List.map fingerprint l) with
-  | Error e -> Error e
-  | Ok fprs ->
-    let fprs = List.sort_uniq compare fprs in
-    if List.length fprs < 2
-    then Error "at least two different recipients are needed: the second one is for recovery, kept offline"
-    else Ok fprs
+  match KeyringRules.recipient_list l with
+  | KeyringRules.RecOk fprs -> Ok fprs
+  | KeyringRules.RecBad s -> Error (not_a_fingerprint s)
+  | KeyringRules.RecFew -> Error "at least two different recipients are needed: the second one is for recovery, kept offline"
 
 (* what is signed and encrypted. my_id and kid bind it to its place, so that a
    copy under another identity is refused *)
@@ -64,23 +57,17 @@ let store db my_id k recipients signer =
       Lwt.return (Ok ())
     with e -> Lwt.return (Error ("cannot store the keyring: " ^ Printexc.to_string e))
 
-let hex_key what s =
-  if String.length s = 64 && is_hex s then Ok s else Error (what ^ " is damaged")
-
 let parse my_id ~kid payload =
   try
     let open Yojson.Safe.Util in
     let j = Yojson.Safe.from_string payload in
     let str f = j |> member f |> to_string in
-    if str "version" <> version then Error "unknown version of the keyring"
-    else if str "my_id" <> my_id then Error "the keyring belongs to another identity"
-    else if str "kid" <> kid then Error "the keyring does not match its key id"
-    else
-      match hex_key "the data key" (str "data_key"), hex_key "the name key" (str "name_key") with
-      | Ok data_key, Ok name_key ->
-        let recipients = j |> member "recipients" |> to_list |> List.map to_string in
-        Ok ({ kid; data_key; name_key }, recipients)
-      | Error e, _ | _, Error e -> Error e
+    let p = { KeyringRules.p_version = str "version"; p_my_id = str "my_id"; p_kid = str "kid"
+            ; p_data_key = str "data_key"; p_name_key = str "name_key"
+            ; p_recipients = j |> member "recipients" |> to_list |> List.map to_string } in
+    match KeyringRules.check_payload my_id kid p with
+    | KeyringRules.KrOk (data_key, name_key, recipients) -> Ok ({ kid; data_key; name_key }, recipients)
+    | KeyringRules.KrErr msg -> Error msg
   with Yojson.Json_error _ | Yojson.Safe.Util.Type_error _ -> Error "the keyring is damaged"
 
 let load db ~my_id ~signer =

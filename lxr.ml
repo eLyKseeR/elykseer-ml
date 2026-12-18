@@ -136,6 +136,12 @@ module MakeOrderTac =
 
 module Nat =
  struct
+  (** val pred : nat -> nat **)
+
+  let pred n0 = match n0 with
+  | O -> n0
+  | S u -> u
+
   (** val eqb : nat -> nat -> bool **)
 
   let rec eqb n0 m =
@@ -160,6 +166,17 @@ module Nat =
 
   let ltb n0 m =
     leb (S n0) m
+
+  (** val compare : nat -> nat -> comparison **)
+
+  let rec compare n0 m =
+    match n0 with
+    | O -> (match m with
+            | O -> Eq
+            | S _ -> Lt)
+    | S n' -> (match m with
+               | O -> Gt
+               | S m' -> compare n' m')
 
   (** val max : nat -> nat -> nat **)
 
@@ -204,6 +221,45 @@ module Pos =
   | XI p -> XO (succ p)
   | XO p -> XI p
   | XH -> XO XH
+
+  (** val add : positive -> positive -> positive **)
+
+  let rec add x y =
+    match x with
+    | XI p ->
+      (match y with
+       | XI q -> XO (add_carry p q)
+       | XO q -> XI (add p q)
+       | XH -> XO (succ p))
+    | XO p ->
+      (match y with
+       | XI q -> XI (add p q)
+       | XO q -> XO (add p q)
+       | XH -> XI p)
+    | XH -> (match y with
+             | XI q -> XO (succ q)
+             | XO q -> XI q
+             | XH -> XO XH)
+
+  (** val add_carry : positive -> positive -> positive **)
+
+  and add_carry x y =
+    match x with
+    | XI p ->
+      (match y with
+       | XI q -> XI (add_carry p q)
+       | XO q -> XO (add_carry p q)
+       | XH -> XI (succ p))
+    | XO p ->
+      (match y with
+       | XI q -> XO (add_carry p q)
+       | XO q -> XI (add p q)
+       | XH -> XO (succ p))
+    | XH ->
+      (match y with
+       | XI q -> XI (succ q)
+       | XO q -> XO (succ q)
+       | XH -> XI XH)
 
   (** val pred_double : positive -> positive **)
 
@@ -315,6 +371,36 @@ module Pos =
              | XH -> true
              | _ -> false)
 
+  (** val coq_Nsucc_double : n -> n **)
+
+  let coq_Nsucc_double = function
+  | N0 -> Npos XH
+  | Npos p -> Npos (XI p)
+
+  (** val coq_Ndouble : n -> n **)
+
+  let coq_Ndouble = function
+  | N0 -> N0
+  | Npos p -> Npos (XO p)
+
+  (** val coq_land : positive -> positive -> n **)
+
+  let rec coq_land p q =
+    match p with
+    | XI p0 ->
+      (match q with
+       | XI q0 -> coq_Nsucc_double (coq_land p0 q0)
+       | XO q0 -> coq_Ndouble (coq_land p0 q0)
+       | XH -> Npos XH)
+    | XO p0 ->
+      (match q with
+       | XI q0 -> coq_Ndouble (coq_land p0 q0)
+       | XO q0 -> coq_Ndouble (coq_land p0 q0)
+       | XH -> N0)
+    | XH -> (match q with
+             | XO _ -> N0
+             | _ -> Npos XH)
+
   (** val iter_op : ('a1 -> 'a1 -> 'a1) -> positive -> 'a1 -> 'a1 **)
 
   let rec iter_op op p a =
@@ -326,7 +412,7 @@ module Pos =
   (** val to_nat : positive -> nat **)
 
   let to_nat x =
-    iter_op add x (S O)
+    iter_op Coq__1.add x (S O)
 
   (** val of_succ_nat : nat -> positive **)
 
@@ -526,6 +612,15 @@ module N =
                     | XH -> ((Npos XH), N0)
                     | _ -> (N0, (Npos XH))))
 
+  (** val coq_land : n -> n -> n **)
+
+  let coq_land n0 m =
+    match n0 with
+    | N0 -> N0
+    | Npos p -> (match m with
+                 | N0 -> N0
+                 | Npos q -> Pos.coq_land p q)
+
   (** val add : n -> n -> n **)
 
   let add n0 m =
@@ -633,6 +728,75 @@ module N =
 
 module Z =
  struct
+  (** val double : z -> z **)
+
+  let double = function
+  | Z0 -> Z0
+  | Zpos p -> Zpos (XO p)
+  | Zneg p -> Zneg (XO p)
+
+  (** val succ_double : z -> z **)
+
+  let succ_double = function
+  | Z0 -> Zpos XH
+  | Zpos p -> Zpos (XI p)
+  | Zneg p -> Zneg (Pos.pred_double p)
+
+  (** val pred_double : z -> z **)
+
+  let pred_double = function
+  | Z0 -> Zneg XH
+  | Zpos p -> Zpos (Pos.pred_double p)
+  | Zneg p -> Zneg (XI p)
+
+  (** val pos_sub : positive -> positive -> z **)
+
+  let rec pos_sub x y =
+    match x with
+    | XI p ->
+      (match y with
+       | XI q -> double (pos_sub p q)
+       | XO q -> succ_double (pos_sub p q)
+       | XH -> Zpos (XO p))
+    | XO p ->
+      (match y with
+       | XI q -> pred_double (pos_sub p q)
+       | XO q -> double (pos_sub p q)
+       | XH -> Zpos (Pos.pred_double p))
+    | XH ->
+      (match y with
+       | XI q -> Zneg (XO q)
+       | XO q -> Zneg (Pos.pred_double q)
+       | XH -> Z0)
+
+  (** val add : z -> z -> z **)
+
+  let add x y =
+    match x with
+    | Z0 -> y
+    | Zpos x' ->
+      (match y with
+       | Z0 -> x
+       | Zpos y' -> Zpos (Pos.add x' y')
+       | Zneg y' -> pos_sub x' y')
+    | Zneg x' ->
+      (match y with
+       | Z0 -> x
+       | Zpos y' -> pos_sub y' x'
+       | Zneg y' -> Zneg (Pos.add x' y'))
+
+  (** val opp : z -> z **)
+
+  let opp = function
+  | Z0 -> Z0
+  | Zpos x0 -> Zneg x0
+  | Zneg x0 -> Zpos x0
+
+  (** val sub : z -> z -> z **)
+
+  let sub m n0 =
+    add m (opp n0)
+
   (** val compare : z -> z -> comparison **)
 
   let compare x y =
@@ -676,6 +840,32 @@ module Z =
     | Zneg p -> (match y with
                  | Zneg q -> Pos.eqb p q
                  | _ -> false)
+
+  (** val max : z -> z -> z **)
+
+  let max n0 m =
+    match compare n0 m with
+    | Lt -> m
+    | _ -> n0
+
+  (** val min : z -> z -> z **)
+
+  let min n0 m =
+    match compare n0 m with
+    | Gt -> m
+    | _ -> n0
+
+  (** val to_nat : z -> nat **)
+
+  let to_nat = function
+  | Zpos p -> Pos.to_nat p
+  | _ -> O
+
+  (** val to_N : z -> n **)
+
+  let to_N = function
+  | Zpos p -> Npos p
+  | _ -> N0
  end
 
 (** val map : ('a1 -> 'a2) -> 'a1 list -> 'a2 list **)
@@ -725,6 +915,12 @@ let rec skipn n0 l =
              | [] -> []
              | _ :: l0 -> skipn n1 l0)
 
+(** val tl : 'a1 list -> 'a1 list **)
+
+let tl = function
+| [] -> []
+| _ :: l' -> l'
+
 (** val nth_error : 'a1 list -> nat -> 'a1 option **)
 
 let rec nth_error l = function
@@ -734,6 +930,15 @@ let rec nth_error l = function
 | S n1 -> (match l with
            | [] -> None
            | _ :: l' -> nth_error l' n1)
+
+(** val last : 'a1 list -> 'a1 -> 'a1 **)
+
+let rec last l d =
+  match l with
+  | [] -> d
+  | a :: l' -> (match l' with
+                | [] -> a
+                | _ :: _ -> last l' d)
 
 (** val removelast : 'a1 list -> 'a1 list **)
 
@@ -796,22 +1001,83 @@ let rec filter f = function
 
 let rec find f = function
 | [] -> None
-| x :: tl -> if f x then Some x else find f tl
+| x :: tl0 -> if f x then Some x else find f tl0
 
 (** val combine : 'a1 list -> 'a2 list -> ('a1 * 'a2) list **)
 
 let rec combine l l' =
   match l with
   | [] -> []
-  | x :: tl ->
+  | x :: tl0 ->
     (match l' with
      | [] -> []
-     | y :: tl' -> (x, y) :: (combine tl tl'))
+     | y :: tl' -> (x, y) :: (combine tl0 tl'))
 
 (** val list_sum : nat list -> nat **)
 
 let list_sum l =
   fold_right add O l
+
+(** val zero : char **)
+
+let zero = '\000'
+
+(** val one : char **)
+
+let one = '\001'
+
+(** val shift : bool -> char -> char **)
+
+let shift = fun b c -> Char.chr (((Char.code c) lsl 1) land 255 + if b then 1 else 0)
+
+(** val ascii_of_pos : positive -> char **)
+
+let ascii_of_pos =
+  let rec loop n0 p =
+    match n0 with
+    | O -> zero
+    | S n' ->
+      (match p with
+       | XI p' -> shift true (loop n' p')
+       | XO p' -> shift false (loop n' p')
+       | XH -> one)
+  in loop (S (S (S (S (S (S (S (S O))))))))
+
+(** val ascii_of_N : n -> char **)
+
+let ascii_of_N = function
+| N0 -> zero
+| Npos p -> ascii_of_pos p
+
+(** val ascii_of_nat : nat -> char **)
+
+let ascii_of_nat a =
+  ascii_of_N (N.of_nat a)
+
+(** val n_of_digits : bool list -> n **)
+
+let rec n_of_digits = function
+| [] -> N0
+| b :: l' ->
+  N.add (if b then Npos XH else N0) (N.mul (Npos (XO XH)) (n_of_digits l'))
+
+(** val n_of_ascii : char -> n **)
+
+let n_of_ascii a =
+  (* If this appears, you're using Ascii internals. Please don't *)
+ (fun f c ->
+  let n = Char.code c in
+  let h i = (n land (1 lsl i)) <> 0 in
+  f (h 0) (h 1) (h 2) (h 3) (h 4) (h 5) (h 6) (h 7))
+    (fun a0 a1 a2 a3 a4 a5 a6 a7 ->
+    n_of_digits
+      (a0 :: (a1 :: (a2 :: (a3 :: (a4 :: (a5 :: (a6 :: (a7 :: [])))))))))
+    a
+
+(** val nat_of_ascii : char -> nat **)
+
+let nat_of_ascii a =
+  N.to_nat (n_of_ascii a)
 
 (** val compare0 : char -> char -> comparison **)
 
@@ -891,6 +1157,8 @@ let rec substring n0 m s =
        (fun _ -> s)
        (fun _ s' -> substring n' m s')
        s)
+
+
 
 module Conversion =
  struct
@@ -2236,6 +2504,63 @@ module Assembly =
       (Utilities.make_list a.nchunks) N0
  end
 
+module Sort =
+ functor (X:TotalLeBool') ->
+ struct
+  (** val merge : X.t list -> X.t list -> X.t list **)
+
+  let rec merge l1 l2 =
+    let rec merge_aux l3 =
+      match l1 with
+      | [] -> l3
+      | a1 :: l1' ->
+        (match l3 with
+         | [] -> l1
+         | a2 :: l2' ->
+           if X.leb a1 a2 then a1 :: (merge l1' l3) else a2 :: (merge_aux l2'))
+    in merge_aux l2
+
+  (** val merge_list_to_stack :
+      X.t list option list -> X.t list -> X.t list option list **)
+
+  let rec merge_list_to_stack stack l =
+    match stack with
+    | [] -> (Some l) :: []
+    | y :: stack' ->
+      (match y with
+       | Some l' -> None :: (merge_list_to_stack stack' (merge l' l))
+       | None -> (Some l) :: stack')
+
+  (** val merge_stack : X.t list option list -> X.t list **)
+
+  let rec merge_stack = function
+  | [] -> []
+  | y :: stack' ->
+    (match y with
+     | Some l -> merge l (merge_stack stack')
+     | None -> merge_stack stack')
+
+  (** val iter_merge : X.t list option list -> X.t list -> X.t list **)
+
+  let rec iter_merge stack = function
+  | [] -> merge_stack stack
+  | a :: l' -> iter_merge (merge_list_to_stack stack (a :: [])) l'
+
+  (** val sort : X.t list -> X.t list **)
+
+  let sort =
+    iter_merge []
+
+  (** val flatten_stack : X.t list option list -> X.t list **)
+
+  let rec flatten_stack = function
+  | [] -> []
+  | o :: stack' ->
+    (match o with
+     | Some l -> app l (flatten_stack stack')
+     | None -> flatten_stack stack')
+ end
+
 module Filesupport =
  struct
   type filename = string
@@ -2608,6 +2933,73 @@ module Environment =
          | None -> None)
       | None -> None
    end
+
+  module BlockKey =
+   struct
+    type t = nat * (string * Assembly.blockinformation)
+
+    (** val lex : comparison -> comparison -> comparison **)
+
+    let lex c1 c2 =
+      match c1 with
+      | Eq -> c2
+      | _ -> c1
+
+    (** val cmp : t -> t -> comparison **)
+
+    let cmp a b =
+      lex (compare1 (fst (snd b)) (fst (snd a)))
+        (lex
+          (N.compare (snd (snd b)).Assembly.filepos
+            (snd (snd a)).Assembly.filepos)
+          (Nat.compare (fst b) (fst a)))
+
+    (** val leb : t -> t -> bool **)
+
+    let leb a b =
+      match cmp a b with
+      | Gt -> false
+      | _ -> true
+   end
+
+  module BlockSort = Sort(BlockKey)
+
+  (** val group_runs :
+      (string * Assembly.blockinformation) list ->
+      (string * Assembly.blockinformation list) list **)
+
+  let rec group_runs = function
+  | [] -> []
+  | p :: t0 ->
+    let (f, b) = p in
+    (match group_runs t0 with
+     | [] -> (f, (b :: [])) :: []
+     | p0 :: gs ->
+       let (f', bs) = p0 in
+       if (=) f f'
+       then (f, (b :: bs)) :: gs
+       else (f, (b :: [])) :: ((f', bs) :: gs))
+
+  (** val number_down :
+      nat -> Assembly.blockinformation list -> Assembly.blockinformation list **)
+
+  let rec number_down n0 = function
+  | [] -> []
+  | b :: t0 ->
+    { Assembly.blockid = (Coq_Pos.of_nat n0); Assembly.bchecksum =
+      b.Assembly.bchecksum; Assembly.blocksize = b.Assembly.blocksize;
+      Assembly.filepos = b.Assembly.filepos; Assembly.blockaid =
+      b.Assembly.blockaid; Assembly.blockapos =
+      b.Assembly.blockapos } :: (number_down (Nat.pred n0) t0)
+
+  (** val consolidate_files :
+      (string * Assembly.blockinformation) list ->
+      (string * Assembly.blockinformation list) list **)
+
+  let consolidate_files bis =
+    let sorted = BlockSort.sort (combine (seq O (length bis)) bis) in
+    map (fun g -> ((fst g), (number_down (length (snd g)) (snd g))))
+      (group_runs (map snd sorted))
  end
 
 module AssemblyCache =
@@ -3396,63 +3788,6 @@ module Make =
     Raw.equal
  end
 
-module Sort =
- functor (X:TotalLeBool') ->
- struct
-  (** val merge : X.t list -> X.t list -> X.t list **)
-
-  let rec merge l1 l2 =
-    let rec merge_aux l3 =
-      match l1 with
-      | [] -> l3
-      | a1 :: l1' ->
-        (match l3 with
-         | [] -> l1
-         | a2 :: l2' ->
-           if X.leb a1 a2 then a1 :: (merge l1' l3) else a2 :: (merge_aux l2'))
-    in merge_aux l2
-
-  (** val merge_list_to_stack :
-      X.t list option list -> X.t list -> X.t list option list **)
-
-  let rec merge_list_to_stack stack l =
-    match stack with
-    | [] -> (Some l) :: []
-    | y :: stack' ->
-      (match y with
-       | Some l' -> None :: (merge_list_to_stack stack' (merge l' l))
-       | None -> (Some l) :: stack')
-
-  (** val merge_stack : X.t list option list -> X.t list **)
-
-  let rec merge_stack = function
-  | [] -> []
-  | y :: stack' ->
-    (match y with
-     | Some l -> merge l (merge_stack stack')
-     | None -> merge_stack stack')
-
-  (** val iter_merge : X.t list option list -> X.t list -> X.t list **)
-
-  let rec iter_merge stack = function
-  | [] -> merge_stack stack
-  | a :: l' -> iter_merge (merge_list_to_stack stack (a :: [])) l'
-
-  (** val sort : X.t list -> X.t list **)
-
-  let sort =
-    iter_merge []
-
-  (** val flatten_stack : X.t list option list -> X.t list **)
-
-  let rec flatten_stack = function
-  | [] -> []
-  | o :: stack' ->
-    (match o with
-     | Some l -> app l (flatten_stack stack')
-     | None -> flatten_stack stack')
- end
-
 module Distribution =
  struct
   module SMap = Make(String_as_OT)
@@ -3469,8 +3804,8 @@ module Distribution =
   let copy_result_rect f f0 f1 f2 = function
   | Copied -> f
   | Present -> f0
-  | Retry code -> f1 code
-  | Failed code -> f2 code
+  | Retry code0 -> f1 code0
+  | Failed code0 -> f2 code0
 
   (** val copy_result_rec :
       'a1 -> 'a1 -> (z -> 'a1) -> (z -> 'a1) -> copy_result -> 'a1 **)
@@ -3478,8 +3813,8 @@ module Distribution =
   let copy_result_rec f f0 f1 f2 = function
   | Copied -> f
   | Present -> f0
-  | Retry code -> f1 code
-  | Failed code -> f2 code
+  | Retry code0 -> f1 code0
+  | Failed code0 -> f2 code0
 
   (** val is_ok : copy_result -> bool **)
 
@@ -3499,7 +3834,7 @@ module Distribution =
   let lookup_rect f f0 f1 = function
   | Found a -> f a
   | Missing -> f0
-  | Unreachable code -> f1 code
+  | Unreachable code0 -> f1 code0
 
   (** val lookup_rec :
       ('a1 -> 'a2) -> 'a2 -> (z -> 'a2) -> 'a1 lookup -> 'a2 **)
@@ -3507,7 +3842,7 @@ module Distribution =
   let lookup_rec f f0 f1 = function
   | Found a -> f a
   | Missing -> f0
-  | Unreachable code -> f1 code
+  | Unreachable code0 -> f1 code0
 
   type direction =
   | PUT
@@ -3980,29 +4315,30 @@ module Distribution =
 
   (** val is_2xx : z -> bool **)
 
-  let is_2xx code =
-    (&&) (Z.leb (Zpos (XO (XO (XO (XI (XO (XO (XI XH)))))))) code)
-      (Z.ltb code (Zpos (XO (XO (XI (XI (XO (XI (XO (XO XH))))))))))
+  let is_2xx code0 =
+    (&&) (Z.leb (Zpos (XO (XO (XO (XI (XO (XO (XI XH)))))))) code0)
+      (Z.ltb code0 (Zpos (XO (XO (XI (XI (XO (XI (XO (XO XH))))))))))
 
   (** val s3_result : z -> copy_result **)
 
-  let s3_result code =
-    if is_2xx code
+  let s3_result code0 =
+    if is_2xx code0
     then Copied
     else if (||)
               ((||)
-                ((||) (Z.ltb code Z0)
+                ((||) (Z.ltb code0 Z0)
                   (Z.leb (Zpos (XO (XO (XI (XO (XI (XI (XI (XI XH)))))))))
-                    code))
-                (Z.eqb code (Zpos (XI (XO (XI (XI (XO (XI (XO (XI XH)))))))))))
-              (Z.eqb code (Zpos (XO (XO (XO (XI (XI (XO (XO (XI XH))))))))))
-         then Retry code
-         else Failed code
+                    code0))
+                (Z.eqb code0 (Zpos (XI (XO (XI (XI (XO (XI (XO (XI
+                  XH)))))))))))
+              (Z.eqb code0 (Zpos (XO (XO (XO (XI (XI (XO (XO (XI XH))))))))))
+         then Retry code0
+         else Failed code0
 
   (** val http_absent : z -> bool **)
 
-  let http_absent code =
-    Z.eqb code (Zpos (XO (XO (XI (XO (XI (XO (XO (XI XH)))))))))
+  let http_absent code0 =
+    Z.eqb code0 (Zpos (XO (XO (XI (XO (XI (XO (XO (XI XH)))))))))
 
   (** val curl_permanent : z list **)
 
@@ -4014,16 +4350,16 @@ module Distribution =
 
   (** val curl_result : z -> copy_result **)
 
-  let curl_result code =
-    if existsb (Z.eqb code) curl_permanent
-    then Failed code
-    else s3_result code
+  let curl_result code0 =
+    if existsb (Z.eqb code0) curl_permanent
+    then Failed code0
+    else s3_result code0
 
   (** val curl_absent : z -> bool **)
 
-  let curl_absent code =
-    (||) (Z.eqb code (Zpos (XO (XO (XI (XO (XI (XO (XO (XI XH))))))))))
-      (Z.eqb code (Zneg (XO (XI (XI (XI (XO (XO XH))))))))
+  let curl_absent code0 =
+    (||) (Z.eqb code0 (Zpos (XO (XO (XI (XO (XI (XO (XO (XI XH))))))))))
+      (Z.eqb code0 (Zneg (XO (XI (XI (XI (XO (XO XH))))))))
 
   (** val rclone_permanent : z list **)
 
@@ -4035,30 +4371,30 @@ module Distribution =
 
   (** val rclone_result : z -> copy_result **)
 
-  let rclone_result code =
-    if Z.eqb code Z0
+  let rclone_result code0 =
+    if Z.eqb code0 Z0
     then Copied
-    else if existsb (Z.eqb code) rclone_permanent
-         then Failed code
-         else Retry code
+    else if existsb (Z.eqb code0) rclone_permanent
+         then Failed code0
+         else Retry code0
 
   (** val rclone_absent : z -> bool **)
 
-  let rclone_absent code =
-    (||) (Z.eqb code (Zpos (XI XH))) (Z.eqb code (Zpos (XO (XO XH))))
+  let rclone_absent code0 =
+    (||) (Z.eqb code0 (Zpos (XI XH))) (Z.eqb code0 (Zpos (XO (XO XH))))
 
   (** val object_lookup :
       (z -> copy_result) -> (z -> bool) -> z -> 'a1 -> 'a1 lookup **)
 
-  let object_lookup result0 absent0 code a =
-    if is_ok (result0 code)
+  let object_lookup result0 absent0 code0 a =
+    if is_ok (result0 code0)
     then Found a
-    else if absent0 code then Missing else Unreachable code
+    else if absent0 code0 then Missing else Unreachable code0
 
   (** val s3_lookup : z -> 'a1 -> 'a1 lookup **)
 
-  let s3_lookup code a =
-    object_lookup s3_result http_absent code a
+  let s3_lookup code0 a =
+    object_lookup s3_result http_absent code0 a
 
   (** val s3_default_retry : retrypolicy **)
 
@@ -4132,8 +4468,8 @@ module Distribution =
     (** val size : coq_K -> coq_Sink -> coq_Sink * n lookup **)
 
     let size k s =
-      let (code, n0) = T.head s.connection s.creds (resource s k) in
-      (s, (object_lookup T.result T.absent code n0))
+      let (code0, n0) = T.head s.connection s.creds (resource s k) in
+      (s, (object_lookup T.result T.absent code0 n0))
 
     (** val held : coq_K -> coq_Sink -> bool **)
 
@@ -4188,22 +4524,22 @@ module Distribution =
         coq_K -> string -> n -> n -> coq_Sink -> coq_Sink * string lookup **)
 
     let hash_range k key0 offset len s =
-      let (code, p) =
+      let (code0, p) =
         T.range s.connection s.creds (resource s k) key0 offset len
       in
       let (n0, h) = p in
       (s,
-      (match object_lookup T.result T.absent code h with
+      (match object_lookup T.result T.absent code0 h with
        | Found h' ->
          if N.eqb n0 len then Found h' else Unreachable read_failed
        | x -> x))
 
     (** val delete_result : z -> copy_result **)
 
-    let delete_result code =
-      if is_ok (T.result code)
+    let delete_result code0 =
+      if is_ok (T.result code0)
       then Copied
-      else if T.absent code then Present else T.result code
+      else if T.absent code0 then Present else T.result code0
 
     (** val remove : coq_K -> coq_Sink -> coq_Sink * copy_result **)
 
@@ -4253,6 +4589,110 @@ module Distribution =
          | Unreachable c -> Unreachable c))
    end
 
+  (** val split_on : char -> string -> string list **)
+
+  let rec split_on sep s =
+    (* If this appears, you're using String internals. Please don't *)
+ (fun f0 f1 s ->
+    let l = String.length s in
+    if l = 0 then f0 () else f1 (String.get s 0) (String.sub s 1 (l-1)))
+
+      (fun _ -> "" :: [])
+      (fun c s' ->
+      let r = split_on sep s' in
+      if (=) c sep
+      then "" :: r
+      else (match r with
+            | [] ->
+              ((* If this appears, you're using String internals. Please don't *)
+  (fun (c, s) -> String.make 1 c ^ s)
+
+                (c, "")) :: []
+            | h :: t0 ->
+              ((* If this appears, you're using String internals. Please don't *)
+  (fun (c, s) -> String.make 1 c ^ s)
+
+                (c, h)) :: t0))
+      s
+
+  (** val all_chars : (char -> bool) -> string -> bool **)
+
+  let rec all_chars f s =
+    (* If this appears, you're using String internals. Please don't *)
+ (fun f0 f1 s ->
+    let l = String.length s in
+    if l = 0 then f0 () else f1 (String.get s 0) (String.sub s 1 (l-1)))
+
+      (fun _ -> true)
+      (fun c s' -> (&&) (f c) (all_chars f s'))
+      s
+
+  (** val ch_dash : char **)
+
+  let ch_dash =
+    ascii_of_nat (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S
+      (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S
+      (S O)))))))))))))))))))))))))))))))))))))))))))))
+
+  (** val ch_dot : char **)
+
+  let ch_dot =
+    ascii_of_nat (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S
+      (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S
+      (S (S O))))))))))))))))))))))))))))))))))))))))))))))
+
+  (** val is_region : string -> bool **)
+
+  let is_region label =
+    match split_on ch_dash label with
+    | [] -> false
+    | cc :: rest ->
+      let is_lower = fun c ->
+        (&&)
+          (Nat.leb (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S
+            (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S
+            (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S
+            (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S
+            (S (S (S (S (S (S (S (S (S (S (S (S
+            O)))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))
+            (nat_of_ascii c))
+          (Nat.leb (nat_of_ascii c) (S (S (S (S (S (S (S (S (S (S (S (S (S (S
+            (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S
+            (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S
+            (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S
+            (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S
+            (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S
+            O)))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))
+      in
+      let is_digit0 = fun c ->
+        (&&)
+          (Nat.leb (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S
+            (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S
+            (S (S (S (S (S (S (S
+            O))))))))))))))))))))))))))))))))))))))))))))))))
+            (nat_of_ascii c))
+          (Nat.leb (nat_of_ascii c) (S (S (S (S (S (S (S (S (S (S (S (S (S (S
+            (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S
+            (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S
+            O))))))))))))))))))))))))))))))))))))))))))))))))))))))))))
+      in
+      (&&)
+        ((&&)
+          ((&&)
+            ((&&) (Nat.leb (S (S O)) (length rest))
+              (Nat.eqb (length0 cc) (S (S O))))
+            (all_chars is_lower cc))
+          (let digits = last rest "" in
+           (&&) (negb ((=) digits "")) (all_chars is_digit0 digits)))
+        (forallb (fun w -> negb ((=) w "")) rest)
+
+  (** val extract_s3_region : string -> string **)
+
+  let extract_s3_region host =
+    match find is_region (split_on ch_dot host) with
+    | Some r -> r
+    | None -> "us-east-1"
+
   type s3sink = { s3protocol : string; s3host : string; s3port : string;
                   s3bucket : string; s3prefix : string }
 
@@ -4296,26 +4736,26 @@ module Distribution =
   (** val s3_put_object : s3sink -> s3credentials -> string -> string -> z **)
 
   let s3_put_object = fun c cr res lp ->
-   Elykseer_base.S3access.put_object ~protocol:c.s3protocol ~host:c.s3host ~port:c.s3port
+   Elykseer_base.S3access.put_object ~protocol:c.s3protocol ~host:c.s3host ~region:(extract_s3_region c.s3host) ~port:c.s3port
      ~user:cr.s3user ~password:cr.s3password ~resource:res ~file:lp |> Conversion.i2z
 
   (** val s3_get_object : s3sink -> s3credentials -> string -> string -> z **)
 
   let s3_get_object = fun c cr res lp ->
-   Elykseer_base.S3access.get_object ~protocol:c.s3protocol ~host:c.s3host ~port:c.s3port
+   Elykseer_base.S3access.get_object ~protocol:c.s3protocol ~host:c.s3host ~region:(extract_s3_region c.s3host) ~port:c.s3port
      ~user:cr.s3user ~password:cr.s3password ~resource:res ~file:lp |> Conversion.i2z
 
   (** val s3_list_objects :
       s3sink -> s3credentials -> string -> string list **)
 
   let s3_list_objects = fun c cr prefix ->
-   Elykseer_base.S3access.list_objects ~protocol:c.s3protocol ~host:c.s3host ~port:c.s3port
+   Elykseer_base.S3access.list_objects ~protocol:c.s3protocol ~host:c.s3host ~region:(extract_s3_region c.s3host) ~port:c.s3port
      ~user:cr.s3user ~password:cr.s3password ~prefix
 
   (** val s3_head_object : s3sink -> s3credentials -> string -> z * n **)
 
   let s3_head_object = fun c cr res ->
-   let code, n = Elykseer_base.S3access.head_object ~protocol:c.s3protocol ~host:c.s3host ~port:c.s3port
+   let code, n = Elykseer_base.S3access.head_object ~protocol:c.s3protocol ~host:c.s3host ~region:(extract_s3_region c.s3host) ~port:c.s3port
      ~user:cr.s3user ~password:cr.s3password ~resource:res in
    (Conversion.i2z code, Conversion.i2n n)
 
@@ -4324,7 +4764,7 @@ module Distribution =
       z * (n * string) **)
 
   let s3_get_range = fun c cr res key offset len ->
-   let code, n, h = Elykseer_base.S3access.get_range ~protocol:c.s3protocol ~host:c.s3host ~port:c.s3port
+   let code, n, h = Elykseer_base.S3access.get_range ~protocol:c.s3protocol ~host:c.s3host ~region:(extract_s3_region c.s3host) ~port:c.s3port
      ~user:cr.s3user ~password:cr.s3password ~resource:res
      ~key ~offset:(Conversion.n2i offset) ~length:(Conversion.n2i len) in
    (Conversion.i2z code, (Conversion.i2n n, h))
@@ -4332,14 +4772,14 @@ module Distribution =
   (** val s3_delete_object : s3sink -> s3credentials -> string -> z **)
 
   let s3_delete_object = fun c cr res ->
-   Elykseer_base.S3access.delete_object ~protocol:c.s3protocol ~host:c.s3host ~port:c.s3port
+   Elykseer_base.S3access.delete_object ~protocol:c.s3protocol ~host:c.s3host ~region:(extract_s3_region c.s3host) ~port:c.s3port
      ~user:cr.s3user ~password:cr.s3password ~resource:res |> Conversion.i2z
 
   (** val make_sink :
       Configuration.configuration -> string SMap.t -> retrypolicy -> 'a1
       option -> 'a2 option -> ('a1, 'a2) sink option **)
 
-  let make_sink c s policy conn cred =
+  let make_sink c s policy0 conn cred =
     match SMap.find "name" s with
     | Some n0 ->
       (match conn with
@@ -4347,7 +4787,7 @@ module Distribution =
          (match cred with
           | Some y ->
             Some { name = n0; creds = y; connection = x; localchunks =
-              c.Configuration.path_chunks; retry = policy }
+              c.Configuration.path_chunks; retry = policy0 }
           | None -> None)
        | None -> None)
     | None -> None
@@ -5308,8 +5748,8 @@ module Distribution =
       ('a1 -> retrypolicy) -> ('a1, 'a2) entry -> n -> n -> copy_result ->
       ('a1, 'a2) decision **)
 
-  let decide policy e first t' r =
-    let pol = policy e.e_sink in
+  let decide policy0 e first t' r =
+    let pol = policy0 e.e_sink in
     let a = S e.e_attempt in
     (match r with
      | Retry c ->
@@ -5330,7 +5770,7 @@ module Distribution =
       entry list -> ('a1, 'a2) final list -> 'a1 event list -> ('a3 * ('a1,
       'a2) final list) * 'a1 event list **)
 
-  let rec schedule policy copy0 now sleep_until0 fuel st q fs log0 =
+  let rec schedule policy0 copy0 now sleep_until0 fuel st q fs log0 =
     match fuel with
     | O -> ((st, (app (rev fs) (map give_up q))), (rev log0))
     | S fuel' ->
@@ -5339,36 +5779,36 @@ module Distribution =
          let (e, q') = p in
          let (st1, t0) = sleep_until0 st e.e_due in
          let first = if Nat.eqb e.e_attempt O then t0 else e.e_first in
-         if N.ltb (N.add first (policy e.e_sink).deadline_ms) t0
-         then schedule policy copy0 now sleep_until0 fuel' st1 q'
+         if N.ltb (N.add first (policy0 e.e_sink).deadline_ms) t0
+         then schedule policy0 copy0 now sleep_until0 fuel' st1 q'
                 ((give_up e) :: fs) log0
          else let (st2, r) = copy0 st1 e.e_sink e.e_key in
               let ev = { v_sink = e.e_sink; v_attempt = (S e.e_attempt);
                 v_start = t0; v_first = first }
               in
               let (st3, t') = now st2 in
-              (match decide policy e first t' r with
+              (match decide policy0 e first t' r with
                | Requeue e' ->
-                 schedule policy copy0 now sleep_until0 fuel' st3
+                 schedule policy0 copy0 now sleep_until0 fuel' st3
                    (app q' (e' :: [])) fs (ev :: log0)
                | Final f ->
-                 schedule policy copy0 now sleep_until0 fuel' st3 q'
+                 schedule policy0 copy0 now sleep_until0 fuel' st3 q'
                    (f :: fs) (ev :: log0))
        | None -> ((st, (rev fs)), (rev log0)))
 
   (** val fuel_for : ('a1 -> retrypolicy) -> ('a1, 'a2) entry list -> nat **)
 
-  let fuel_for policy q =
-    S (list_sum (map (fun e -> max_att (policy e.e_sink)) q))
+  let fuel_for policy0 q =
+    S (list_sum (map (fun e -> max_att (policy0 e.e_sink)) q))
 
   (** val run_plan :
       ('a1 -> retrypolicy) -> ('a3 -> 'a1 -> 'a2 -> 'a3 * copy_result) ->
       ('a3 -> 'a3 * n) -> ('a3 -> n -> 'a3 * n) -> 'a3 -> ('a1 * 'a2 list)
       list -> ('a3 * ('a1, 'a2) final list) * 'a1 event list **)
 
-  let run_plan policy copy0 now sleep_until0 st p =
+  let run_plan policy0 copy0 now sleep_until0 st p =
     let q = initial_queue p in
-    schedule policy copy0 now sleep_until0 (fuel_for policy q) st q [] []
+    schedule policy0 copy0 now sleep_until0 (fuel_for policy0 q) st q [] []
 
   (** val distribution_ok : ('a1, 'a2) final list -> bool **)
 
@@ -5387,8 +5827,8 @@ module Distribution =
 
   (** val remaining : ('a1 -> retrypolicy) -> ('a1, 'a2) entry -> nat **)
 
-  let remaining policy e =
-    sub (max_att (policy e.e_sink)) e.e_attempt
+  let remaining policy0 e =
+    sub (max_att (policy0 e.e_sink)) e.e_attempt
 
   (** val sink_policy : sink_type -> retrypolicy **)
 
@@ -5611,14 +6051,14 @@ module Distribution =
 
   (** val sink_transient : sink_type -> z -> bool **)
 
-  let sink_transient s code =
+  let sink_transient s code0 =
     match match s with
-          | S3 _ -> S3Transport.result code
-          | FS _ -> Retry code
-          | DAV _ -> DavTransport.result code
-          | SFTP _ -> SftpTransport.result code
-          | RCLONE _ -> RcloneTransport.result code
-          | IMAP _ -> ImapTransport.result code with
+          | S3 _ -> S3Transport.result code0
+          | FS _ -> Retry code0
+          | DAV _ -> DavTransport.result code0
+          | SFTP _ -> SftpTransport.result code0
+          | RCLONE _ -> RcloneTransport.result code0
+          | IMAP _ -> ImapTransport.result code0 with
     | Retry _ -> true
     | _ -> false
 
@@ -5686,7 +6126,7 @@ module Distribution =
   | Lost -> f0
   | WrongSize -> f1
   | Damaged -> f2
-  | NoAnswer code -> f3 code
+  | NoAnswer code0 -> f3 code0
 
   (** val probe_result_rec :
       'a1 -> 'a1 -> 'a1 -> 'a1 -> (z -> 'a1) -> probe_result -> 'a1 **)
@@ -5696,7 +6136,7 @@ module Distribution =
   | Lost -> f0
   | WrongSize -> f1
   | Damaged -> f2
-  | NoAnswer code -> f3 code
+  | NoAnswer code0 -> f3 code0
 
   (** val probe_data : probe_mode -> ((n * n) * string) option **)
 
@@ -5942,8 +6382,8 @@ module Distribution =
 
   (** val new_challenges : n -> n -> n -> n list **)
 
-  let new_challenges last now unused =
-    map (fun j -> N.add (N.max (N.add last (Npos XH)) now) (N.of_nat j))
+  let new_challenges last0 now unused =
+    map (fun j -> N.add (N.max (N.add last0 (Npos XH)) now) (N.of_nat j))
       (seq O (N.to_nat (N.sub challenges_kept unused)))
 
   (** val make_challenges :
@@ -7243,4 +7683,1365 @@ module Version =
 
   let version =
     (^) major ((^) "." ((^) minor ((^) "." build)))
+ end
+
+module Paths =
+ struct
+  (** val contains : char -> string -> bool **)
+
+  let rec contains c s =
+    (* If this appears, you're using String internals. Please don't *)
+ (fun f0 f1 s ->
+    let l = String.length s in
+    if l = 0 then f0 () else f1 (String.get s 0) (String.sub s 1 (l-1)))
+
+      (fun _ -> false)
+      (fun c' s' -> (||) ((=) c' c) (contains c s'))
+      s
+
+  (** val split : string -> string list **)
+
+  let rec split s =
+    (* If this appears, you're using String internals. Please don't *)
+ (fun f0 f1 s ->
+    let l = String.length s in
+    if l = 0 then f0 () else f1 (String.get s 0) (String.sub s 1 (l-1)))
+
+      (fun _ -> "" :: [])
+      (fun c s' ->
+      let r = split s' in
+      if (=) c '/'
+      then "" :: r
+      else (match r with
+            | [] ->
+              ((* If this appears, you're using String internals. Please don't *)
+  (fun (c, s) -> String.make 1 c ^ s)
+
+                (c, "")) :: []
+            | h :: t0 ->
+              ((* If this appears, you're using String internals. Please don't *)
+  (fun (c, s) -> String.make 1 c ^ s)
+
+                (c, h)) :: t0))
+      s
+
+  (** val join : string list -> string **)
+
+  let join l =
+    String.concat "/" l
+
+  (** val keep_component : string -> bool **)
+
+  let keep_component p =
+    (&&) (negb ((=) p "")) (negb ((=) p "."))
+
+  (** val components : string -> string list **)
+
+  let components s =
+    filter keep_component (split s)
+
+  type relpath =
+  | RelOk of string
+  | RelDotDot
+  | RelEmpty
+
+  (** val relpath_rect : (string -> 'a1) -> 'a1 -> 'a1 -> relpath -> 'a1 **)
+
+  let relpath_rect f f0 f1 = function
+  | RelOk p -> f p
+  | RelDotDot -> f0
+  | RelEmpty -> f1
+
+  (** val relpath_rec : (string -> 'a1) -> 'a1 -> 'a1 -> relpath -> 'a1 **)
+
+  let relpath_rec f f0 f1 = function
+  | RelOk p -> f p
+  | RelDotDot -> f0
+  | RelEmpty -> f1
+
+  (** val restore_relpath : string -> relpath **)
+
+  let restore_relpath fname0 =
+    let parts = components fname0 in
+    if existsb ((=) "..") parts
+    then RelDotDot
+    else (match parts with
+          | [] -> RelEmpty
+          | _ :: _ -> RelOk (join parts))
+
+  (** val ends_slash : string -> bool **)
+
+  let rec ends_slash s =
+    (* If this appears, you're using String internals. Please don't *)
+ (fun f0 f1 s ->
+    let l = String.length s in
+    if l = 0 then f0 () else f1 (String.get s 0) (String.sub s 1 (l-1)))
+
+      (fun _ -> false)
+      (fun c s' ->
+      (* If this appears, you're using String internals. Please don't *)
+ (fun f0 f1 s ->
+    let l = String.length s in
+    if l = 0 then f0 () else f1 (String.get s 0) (String.sub s 1 (l-1)))
+
+        (fun _ -> (=) c '/')
+        (fun _ _ -> ends_slash s')
+        s')
+      s
+
+  (** val with_slash : string -> string **)
+
+  let with_slash base =
+    if ends_slash base then base else (^) base "/"
+
+  (** val is_below : string -> string -> bool **)
+
+  let is_below base p =
+    (||) ((=) p base)
+      ((fun s1 s2 ->
+     let l1 = String.length s1 and l2 = String.length s2 in
+     l1 <= l2 && String.sub s2 0 l1 = s1)
+        (with_slash base) p)
+
+  (** val norm_dir : string -> string option **)
+
+  let norm_dir path0 =
+    match restore_relpath path0 with
+    | RelOk p -> Some p
+    | RelDotDot -> None
+    | RelEmpty -> Some ""
+
+  (** val split_dir : string -> string * string **)
+
+  let split_dir p =
+    let l = split p in ((join (removelast l)), (last l ""))
+ end
+
+module SinkRules =
+ struct
+  (** val code : char -> nat **)
+
+  let code =
+    nat_of_ascii
+
+  (** val lower : char -> char **)
+
+  let lower c =
+    if (&&)
+         (Nat.leb (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S
+           (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S
+           (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S
+           (S
+           O)))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))
+           (code c))
+         (Nat.leb (code c) (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S
+           (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S
+           (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S
+           (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S
+           (S (S (S (S (S (S (S
+           O)))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))
+    then ascii_of_nat
+           (add (code c) (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S
+             (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S
+             O)))))))))))))))))))))))))))))))))
+    else c
+
+  (** val lowercase : string -> string **)
+
+  let rec lowercase s =
+    (* If this appears, you're using String internals. Please don't *)
+ (fun f0 f1 s ->
+    let l = String.length s in
+    if l = 0 then f0 () else f1 (String.get s 0) (String.sub s 1 (l-1)))
+
+      (fun _ -> "")
+      (fun c s' ->
+      (* If this appears, you're using String internals. Please don't *)
+  (fun (c, s) -> String.make 1 c ^ s)
+
+      ((lower c), (lowercase s')))
+      s
+
+  (** val printable : char -> bool **)
+
+  let printable c =
+    (&&)
+      (Nat.leb (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S
+        (S (S (S (S (S (S (S (S (S (S (S O))))))))))))))))))))))))))))))))
+        (code c))
+      (negb
+        (Nat.eqb (code c) (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S
+          (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S
+          (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S
+          (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S
+          (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S
+          (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S
+          O)))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))
+
+  (** val str_forall : (char -> bool) -> string -> bool **)
+
+  let rec str_forall f s =
+    (* If this appears, you're using String internals. Please don't *)
+ (fun f0 f1 s ->
+    let l = String.length s in
+    if l = 0 then f0 () else f1 (String.get s 0) (String.sub s 1 (l-1)))
+
+      (fun _ -> true)
+      (fun c s' -> (&&) (f c) (str_forall f s'))
+      s
+
+  (** val is_digit : char -> bool **)
+
+  let is_digit c =
+    (&&)
+      (Nat.leb (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S
+        (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S
+        (S (S (S (S O))))))))))))))))))))))))))))))))))))))))))))))))
+        (code c))
+      (Nat.leb (code c) (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S
+        (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S
+        (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S
+        O))))))))))))))))))))))))))))))))))))))))))))))))))))))))))
+
+  (** val is_lower_letter : char -> bool **)
+
+  let is_lower_letter c =
+    (&&)
+      (Nat.leb (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S
+        (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S
+        (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S
+        (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S
+        (S (S (S (S (S (S (S
+        O)))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))
+        (code c))
+      (Nat.leb (code c) (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S
+        (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S
+        (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S
+        (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S
+        (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S
+        (S (S (S (S (S (S (S (S (S (S (S (S
+        O)))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))
+
+  (** val is_local_host : string -> bool **)
+
+  let is_local_host host =
+    let h = lowercase host in
+    (||) ((||) ((||) ((=) h "localhost") ((=) h "::1")) ((=) h "[::1]"))
+      ((fun s1 s2 ->
+     let l1 = String.length s1 and l2 = String.length s2 in
+     l1 <= l2 && String.sub s2 0 l1 = s1)
+        "127." h)
+
+  type protocol_check =
+  | ProtoOk
+  | ProtoClear
+  | ProtoUnsupported
+
+  (** val protocol_check_rect : 'a1 -> 'a1 -> 'a1 -> protocol_check -> 'a1 **)
+
+  let protocol_check_rect f f0 f1 = function
+  | ProtoOk -> f
+  | ProtoClear -> f0
+  | ProtoUnsupported -> f1
+
+  (** val protocol_check_rec : 'a1 -> 'a1 -> 'a1 -> protocol_check -> 'a1 **)
+
+  let protocol_check_rec f f0 f1 = function
+  | ProtoOk -> f
+  | ProtoClear -> f0
+  | ProtoUnsupported -> f1
+
+  (** val check_protocol :
+      string -> string -> bool -> string -> string -> protocol_check **)
+
+  let check_protocol secure plain insecure host protocol =
+    let p = lowercase protocol in
+    if (=) p secure
+    then ProtoOk
+    else if (=) p plain
+         then if (||) insecure (is_local_host host)
+              then ProtoOk
+              else ProtoClear
+         else ProtoUnsupported
+
+  (** val host_char : char -> bool **)
+
+  let host_char c =
+    (||)
+      ((||)
+        ((||)
+          ((||)
+            ((||)
+              ((||)
+                ((||)
+                  ((||) (is_lower_letter c)
+                    ((&&)
+                      (Nat.leb (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S
+                        (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S
+                        (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S
+                        (S (S (S (S (S (S (S (S (S (S (S (S (S (S
+                        O)))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))
+                        (code c))
+                      (Nat.leb (code c) (S (S (S (S (S (S (S (S (S (S (S (S
+                        (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S
+                        (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S
+                        (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S
+                        (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S
+                        (S (S (S (S (S (S
+                        O)))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))
+                  (is_digit c))
+                ((=) c '.'))
+              ((=) c '-'))
+            ((=) c ':'))
+          ((=) c '['))
+        ((=) c ']'))
+      ((=) c '_')
+
+  (** val valid_host : string -> bool **)
+
+  let valid_host h =
+    (&&)
+      ((&&) (negb ((=) h ""))
+        (negb
+          ((fun s1 s2 ->
+     let l1 = String.length s1 and l2 = String.length s2 in
+     l1 <= l2 && String.sub s2 0 l1 = s1)
+            "-" h)))
+      (str_forall host_char h)
+
+  (** val valid_port : string -> bool **)
+
+  let valid_port p =
+    (&&) ((&&) (negb ((=) p "")) (Nat.leb (length0 p) (S (S (S (S (S O)))))))
+      (str_forall is_digit p)
+
+  (** val valid_path : string -> bool **)
+
+  let valid_path p =
+    str_forall (fun c ->
+      (&&) ((&&) (printable c) (negb ((=) c '"'))) (negb ((=) c '\\'))) p
+
+  (** val valid_remote : string -> bool **)
+
+  let valid_remote r =
+    (&&)
+      ((&&) (negb ((=) r ""))
+        (negb
+          ((fun s1 s2 ->
+     let l1 = String.length s1 and l2 = String.length s2 in
+     l1 <= l2 && String.sub s2 0 l1 = s1)
+            "-" r)))
+      (str_forall printable r)
+
+  (** val valid_prefix : string -> bool **)
+
+  let valid_prefix p =
+    (&&) (valid_path p)
+      (str_forall (fun c ->
+        (&&)
+          ((&&)
+            (Nat.ltb (code c) (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S
+              (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S
+              (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S
+              (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S
+              (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S
+              (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S
+              (S (S (S (S (S (S (S
+              O)))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))
+            (negb ((=) c '[')))
+          (negb ((=) c ']')))
+        p)
+
+  (** val resolve_secret :
+      (string -> string option) -> string option -> string option -> string
+      option **)
+
+  let resolve_secret getenv env_name inline =
+    match env_name with
+    | Some var -> getenv var
+    | None -> inline
+
+  (** val has_inline_secret : string option -> string option -> bool **)
+
+  let has_inline_secret env_name inline =
+    match env_name with
+    | Some _ -> false
+    | None -> (match inline with
+               | Some _ -> true
+               | None -> false)
+
+  (** val config_mode_ok : bool -> bool -> n -> bool **)
+
+  let config_mode_ok insecure inline_secrets perm =
+    negb
+      ((&&) ((&&) inline_secrets (negb insecure))
+        (negb (N.eqb (N.coq_land perm (Npos (XI (XI (XI (XI (XI XH))))))) N0)))
+
+  (** val max_max_attempts : z **)
+
+  let max_max_attempts =
+    Zpos (XO (XO (XI (XO (XO (XI XH))))))
+
+  (** val retry_int_ok : bool -> z -> bool **)
+
+  let retry_int_ok is_attempts i =
+    (&&) (Z.leb Z0 i) ((||) (negb is_attempts) (Z.leb i max_max_attempts))
+
+  (** val with_retry :
+      Distribution.retrypolicy -> z option -> z option -> z option -> z
+      option -> Distribution.retrypolicy **)
+
+  let with_retry p attempts base_delay max_delay deadline =
+    let n0 = fun o d -> match o with
+                        | Some i -> Z.to_N i
+                        | None -> d in
+    { Distribution.max_attempts =
+    (match attempts with
+     | Some i -> Z.to_nat i
+     | None -> p.Distribution.max_attempts);
+    Distribution.base_delay_ms =
+    (n0 base_delay p.Distribution.base_delay_ms); Distribution.max_delay_ms =
+    (n0 max_delay p.Distribution.max_delay_ms); Distribution.deadline_ms =
+    (n0 deadline p.Distribution.deadline_ms) }
+
+  (** val unique_names_from :
+      ('a1 -> string) -> string list -> 'a1 option list -> 'a1 option list **)
+
+  let rec unique_names_from name0 seen0 = function
+  | [] -> []
+  | o :: t0 ->
+    (match o with
+     | Some s ->
+       if existsb ((=) (name0 s)) seen0
+       then None :: (unique_names_from name0 seen0 t0)
+       else (Some s) :: (unique_names_from name0 ((name0 s) :: seen0) t0)
+     | None -> None :: (unique_names_from name0 seen0 t0))
+
+  (** val unique_names :
+      ('a1 -> string) -> 'a1 option list -> 'a1 option list **)
+
+  let unique_names name0 l =
+    unique_names_from name0 [] l
+
+  (** val names_of : ('a1 -> string) -> 'a1 option list -> string list **)
+
+  let names_of name0 l =
+    flat_map (fun o -> match o with
+                       | Some s -> (name0 s) :: []
+                       | None -> []) l
+ end
+
+module KeyringRules =
+ struct
+  (** val in_range : nat -> nat -> char -> bool **)
+
+  let in_range lo hi c =
+    (&&) (Nat.leb lo (SinkRules.code c)) (Nat.leb (SinkRules.code c) hi)
+
+  (** val is_hex : char -> bool **)
+
+  let is_hex c =
+    (||)
+      ((||) (SinkRules.is_digit c)
+        (in_range (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S
+          (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S
+          (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S
+          (S
+          O)))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))
+          (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S
+          (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S
+          (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S
+          (S (S (S (S
+          O))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))
+          c))
+      (in_range (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S
+        (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S
+        (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S
+        (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S
+        (S (S (S (S (S (S (S (S
+        O)))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))
+        (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S
+        (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S
+        (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S
+        (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S
+        (S (S (S (S (S (S (S (S (S (S
+        O))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))
+        c)
+
+  (** val upper : char -> char **)
+
+  let upper c =
+    if in_range (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S
+         (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S
+         (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S
+         (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S
+         (S (S (S (S (S (S (S (S
+         O)))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))
+         (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S
+         (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S
+         (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S
+         (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S
+         (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S
+         (S (S (S (S (S (S (S
+         O))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))
+         c
+    then ascii_of_nat
+           (sub (SinkRules.code c) (S (S (S (S (S (S (S (S (S (S (S (S (S (S
+             (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S
+             O)))))))))))))))))))))))))))))))))
+    else c
+
+  (** val uppercase : string -> string **)
+
+  let rec uppercase s =
+    (* If this appears, you're using String internals. Please don't *)
+ (fun f0 f1 s ->
+    let l = String.length s in
+    if l = 0 then f0 () else f1 (String.get s 0) (String.sub s 1 (l-1)))
+
+      (fun _ -> "")
+      (fun c s' ->
+      (* If this appears, you're using String internals. Please don't *)
+  (fun (c, s) -> String.make 1 c ^ s)
+
+      ((upper c), (uppercase s')))
+      s
+
+  (** val is_blank : char -> bool **)
+
+  let is_blank c =
+    match SinkRules.code c with
+    | O -> false
+    | S n0 ->
+      (match n0 with
+       | O -> false
+       | S n1 ->
+         (match n1 with
+          | O -> false
+          | S n2 ->
+            (match n2 with
+             | O -> false
+             | S n3 ->
+               (match n3 with
+                | O -> false
+                | S n4 ->
+                  (match n4 with
+                   | O -> false
+                   | S n5 ->
+                     (match n5 with
+                      | O -> false
+                      | S n6 ->
+                        (match n6 with
+                         | O -> false
+                         | S n7 ->
+                           (match n7 with
+                            | O -> false
+                            | S n8 ->
+                              (match n8 with
+                               | O -> true
+                               | S n9 ->
+                                 (match n9 with
+                                  | O -> true
+                                  | S n10 ->
+                                    (match n10 with
+                                     | O -> false
+                                     | S n11 ->
+                                       (match n11 with
+                                        | O -> true
+                                        | S n12 ->
+                                          (match n12 with
+                                           | O -> true
+                                           | S n13 ->
+                                             (match n13 with
+                                              | O -> false
+                                              | S n14 ->
+                                                (match n14 with
+                                                 | O -> false
+                                                 | S n15 ->
+                                                   (match n15 with
+                                                    | O -> false
+                                                    | S n16 ->
+                                                      (match n16 with
+                                                       | O -> false
+                                                       | S n17 ->
+                                                         (match n17 with
+                                                          | O -> false
+                                                          | S n18 ->
+                                                            (match n18 with
+                                                             | O -> false
+                                                             | S n19 ->
+                                                               (match n19 with
+                                                                | O -> false
+                                                                | S n20 ->
+                                                                  (match n20 with
+                                                                   | O ->
+                                                                    false
+                                                                   | S n21 ->
+                                                                    (match n21 with
+                                                                    | O ->
+                                                                    false
+                                                                    | S n22 ->
+                                                                    (match n22 with
+                                                                    | O ->
+                                                                    false
+                                                                    | S n23 ->
+                                                                    (match n23 with
+                                                                    | O ->
+                                                                    false
+                                                                    | S n24 ->
+                                                                    (match n24 with
+                                                                    | O ->
+                                                                    false
+                                                                    | S n25 ->
+                                                                    (match n25 with
+                                                                    | O ->
+                                                                    false
+                                                                    | S n26 ->
+                                                                    (match n26 with
+                                                                    | O ->
+                                                                    false
+                                                                    | S n27 ->
+                                                                    (match n27 with
+                                                                    | O ->
+                                                                    false
+                                                                    | S n28 ->
+                                                                    (match n28 with
+                                                                    | O ->
+                                                                    false
+                                                                    | S n29 ->
+                                                                    (match n29 with
+                                                                    | O ->
+                                                                    false
+                                                                    | S n30 ->
+                                                                    (match n30 with
+                                                                    | O ->
+                                                                    false
+                                                                    | S n31 ->
+                                                                    (match n31 with
+                                                                    | O ->
+                                                                    true
+                                                                    | S _ ->
+                                                                    false))))))))))))))))))))))))))))))))
+
+  (** val drop_blanks : string -> string **)
+
+  let rec drop_blanks s =
+    (* If this appears, you're using String internals. Please don't *)
+ (fun f0 f1 s ->
+    let l = String.length s in
+    if l = 0 then f0 () else f1 (String.get s 0) (String.sub s 1 (l-1)))
+
+      (fun _ -> "")
+      (fun c s' -> if is_blank c then drop_blanks s' else s)
+      s
+
+  (** val trim_right : string -> string **)
+
+  let rec trim_right s =
+    (* If this appears, you're using String internals. Please don't *)
+ (fun f0 f1 s ->
+    let l = String.length s in
+    if l = 0 then f0 () else f1 (String.get s 0) (String.sub s 1 (l-1)))
+
+      (fun _ -> "")
+      (fun c s' ->
+      let r = trim_right s' in
+      if (&&) ((=) r "") (is_blank c)
+      then ""
+      else (* If this appears, you're using String internals. Please don't *)
+  (fun (c, s) -> String.make 1 c ^ s)
+
+             (c, r))
+      s
+
+  (** val trim : string -> string **)
+
+  let trim s =
+    trim_right (drop_blanks s)
+
+  (** val remove_spaces : string -> string **)
+
+  let rec remove_spaces s =
+    (* If this appears, you're using String internals. Please don't *)
+ (fun f0 f1 s ->
+    let l = String.length s in
+    if l = 0 then f0 () else f1 (String.get s 0) (String.sub s 1 (l-1)))
+
+      (fun _ -> "")
+      (fun c s' ->
+      if (=) c ' '
+      then remove_spaces s'
+      else (* If this appears, you're using String internals. Please don't *)
+  (fun (c, s) -> String.make 1 c ^ s)
+
+             (c, (remove_spaces s')))
+      s
+
+  (** val fingerprint_clean : string -> string **)
+
+  let fingerprint_clean s =
+    remove_spaces (trim s)
+
+  (** val is_hex_string : string -> bool **)
+
+  let is_hex_string s =
+    SinkRules.str_forall is_hex s
+
+  (** val fingerprint : string -> string option **)
+
+  let fingerprint s =
+    let c = fingerprint_clean s in
+    if (&&) (is_hex_string c)
+         ((||)
+           (Nat.eqb (length0 c) (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S
+             (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S
+             (S (S (S (S O)))))))))))))))))))))))))))))))))))))))))
+           (Nat.eqb (length0 c) (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S
+             (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S
+             (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S
+             (S (S (S (S (S (S (S
+             O))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))
+    then Some (uppercase c)
+    else None
+
+  (** val is_upper_hex : char -> bool **)
+
+  let is_upper_hex c =
+    (||) (SinkRules.is_digit c)
+      (in_range (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S
+        (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S
+        (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S
+        O))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))) (S
+        (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S
+        (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S
+        (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S
+        O))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))
+        c)
+
+  (** val insert_uniq : string -> string list -> string list **)
+
+  let rec insert_uniq x l = match l with
+  | [] -> x :: []
+  | y :: t0 ->
+    (match compare1 x y with
+     | Eq -> l
+     | Lt -> x :: l
+     | Gt -> y :: (insert_uniq x t0))
+
+  (** val sort_uniq : string list -> string list **)
+
+  let sort_uniq l =
+    fold_right insert_uniq [] l
+
+  type recipients_result =
+  | RecOk of string list
+  | RecBad of string
+  | RecFew
+
+  (** val recipients_result_rect :
+      (string list -> 'a1) -> (string -> 'a1) -> 'a1 -> recipients_result ->
+      'a1 **)
+
+  let recipients_result_rect f f0 f1 = function
+  | RecOk fingerprints -> f fingerprints
+  | RecBad input -> f0 input
+  | RecFew -> f1
+
+  (** val recipients_result_rec :
+      (string list -> 'a1) -> (string -> 'a1) -> 'a1 -> recipients_result ->
+      'a1 **)
+
+  let recipients_result_rec f f0 f1 = function
+  | RecOk fingerprints -> f fingerprints
+  | RecBad input -> f0 input
+  | RecFew -> f1
+
+  (** val first_bad : string list -> string option **)
+
+  let rec first_bad = function
+  | [] -> None
+  | s :: t0 ->
+    (match fingerprint s with
+     | Some _ -> first_bad t0
+     | None -> Some s)
+
+  (** val fingerprints_of : string list -> string list **)
+
+  let fingerprints_of l =
+    flat_map (fun s ->
+      match fingerprint s with
+      | Some f -> f :: []
+      | None -> []) l
+
+  (** val recipient_list : string list -> recipients_result **)
+
+  let recipient_list l =
+    match first_bad l with
+    | Some s -> RecBad s
+    | None ->
+      let fprs = sort_uniq (fingerprints_of l) in
+      if Nat.ltb (length fprs) (S (S O)) then RecFew else RecOk fprs
+
+  type payload = { p_version : string; p_my_id : string; p_kid : string;
+                   p_data_key : string; p_name_key : string;
+                   p_recipients : string list }
+
+  (** val p_version : payload -> string **)
+
+  let p_version p =
+    p.p_version
+
+  (** val p_my_id : payload -> string **)
+
+  let p_my_id p =
+    p.p_my_id
+
+  (** val p_kid : payload -> string **)
+
+  let p_kid p =
+    p.p_kid
+
+  (** val p_data_key : payload -> string **)
+
+  let p_data_key p =
+    p.p_data_key
+
+  (** val p_name_key : payload -> string **)
+
+  let p_name_key p =
+    p.p_name_key
+
+  (** val p_recipients : payload -> string list **)
+
+  let p_recipients p =
+    p.p_recipients
+
+  type kr_result =
+  | KrOk of string * string * string list
+  | KrErr of string
+
+  (** val kr_result_rect :
+      (string -> string -> string list -> 'a1) -> (string -> 'a1) ->
+      kr_result -> 'a1 **)
+
+  let kr_result_rect f f0 = function
+  | KrOk (data_key, name_key, recipients) -> f data_key name_key recipients
+  | KrErr msg -> f0 msg
+
+  (** val kr_result_rec :
+      (string -> string -> string list -> 'a1) -> (string -> 'a1) ->
+      kr_result -> 'a1 **)
+
+  let kr_result_rec f f0 = function
+  | KrOk (data_key, name_key, recipients) -> f data_key name_key recipients
+  | KrErr msg -> f0 msg
+
+  (** val keyring_version : string **)
+
+  let keyring_version =
+    "1"
+
+  (** val hex_key : string -> string -> string option **)
+
+  let hex_key what s =
+    if (&&)
+         (Nat.eqb (length0 s) (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S
+           (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S
+           (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S
+           (S (S (S (S
+           O)))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))
+         (is_hex_string s)
+    then None
+    else Some ((^) what " is damaged")
+
+  (** val check_payload : string -> string -> payload -> kr_result **)
+
+  let check_payload my_id0 kid p =
+    if negb ((=) p.p_version keyring_version)
+    then KrErr "unknown version of the keyring"
+    else if negb ((=) p.p_my_id my_id0)
+         then KrErr "the keyring belongs to another identity"
+         else if negb ((=) p.p_kid kid)
+              then KrErr "the keyring does not match its key id"
+              else (match hex_key "the data key" p.p_data_key with
+                    | Some e -> KrErr e
+                    | None ->
+                      (match hex_key "the name key" p.p_name_key with
+                       | Some e -> KrErr e
+                       | None ->
+                         KrOk (p.p_data_key, p.p_name_key, p.p_recipients)))
+
+  (** val load_keyring :
+      (string -> string -> payload option) -> string -> string -> string ->
+      string -> kr_result **)
+
+  let load_keyring verify my_id0 kid signer message =
+    match verify signer message with
+    | Some p -> check_payload my_id0 kid p
+    | None -> KrErr "cannot read the keyring"
+ end
+
+module RelchunksRules =
+ struct
+  type copy = { csink : string; cstored : string }
+
+  (** val csink : copy -> string **)
+
+  let csink c =
+    c.csink
+
+  (** val cstored : copy -> string **)
+
+  let cstored c =
+    c.cstored
+
+  type challenge = { cnumber : z; cexpected : string }
+
+  (** val cnumber : challenge -> z **)
+
+  let cnumber c =
+    c.cnumber
+
+  (** val cexpected : challenge -> string **)
+
+  let cexpected c =
+    c.cexpected
+
+  type chunk = { ccid : z; ckey : string; csha3 : string;
+                 csegments : string list; ccopies : copy list; clast : 
+                 z; cchallenges : challenge list }
+
+  (** val ccid : chunk -> z **)
+
+  let ccid c =
+    c.ccid
+
+  (** val ckey : chunk -> string **)
+
+  let ckey c =
+    c.ckey
+
+  (** val csha3 : chunk -> string **)
+
+  let csha3 c =
+    c.csha3
+
+  (** val csegments : chunk -> string list **)
+
+  let csegments c =
+    c.csegments
+
+  (** val ccopies : chunk -> copy list **)
+
+  let ccopies c =
+    c.ccopies
+
+  (** val clast : chunk -> z **)
+
+  let clast c =
+    c.clast
+
+  (** val cchallenges : chunk -> challenge list **)
+
+  let cchallenges c =
+    c.cchallenges
+
+  (** val has_sink : string -> copy list -> bool **)
+
+  let has_sink s l =
+    existsb (fun d -> (=) d.csink s) l
+
+  (** val merge_chunk : chunk -> chunk -> chunk option **)
+
+  let merge_chunk o f =
+    let ho = o.csha3 in
+    let hf = f.csha3 in
+    if (&&) ((&&) (negb ((=) ho "")) (negb ((=) hf ""))) (negb ((=) ho hf))
+    then None
+    else let hs = if (=) ho "" then (hf, f.csegments) else (ho, o.csegments)
+         in
+         let added =
+           filter (fun c -> negb (has_sink c.csink o.ccopies)) f.ccopies
+         in
+         Some { ccid = o.ccid; ckey = o.ckey; csha3 = (fst hs); csegments =
+         (snd hs); ccopies = (app o.ccopies added); clast = o.clast;
+         cchallenges = o.cchallenges }
+
+  (** val find_key : string -> chunk list -> chunk option **)
+
+  let find_key k l =
+    find (fun o -> (=) o.ckey k) l
+
+  (** val merge_step :
+      chunk list -> (chunk list * string list) -> chunk -> chunk
+      list * string list **)
+
+  let merge_step old st f =
+    match find_key f.ckey old with
+    | Some o ->
+      (match merge_chunk o f with
+       | Some c -> ((c :: (fst st)), (snd st))
+       | None -> ((o :: (fst st)), (o.ckey :: (snd st))))
+    | None -> ((f :: (fst st)), (snd st))
+
+  (** val insert_cid : chunk -> chunk list -> chunk list **)
+
+  let rec insert_cid c l = match l with
+  | [] -> c :: []
+  | h :: t0 -> if Z.ltb c.ccid h.ccid then c :: l else h :: (insert_cid c t0)
+
+  (** val sort_cid : chunk list -> chunk list **)
+
+  let sort_cid l =
+    fold_left (fun acc c -> insert_cid c acc) l []
+
+  (** val merge : chunk list -> chunk list -> chunk list * string list **)
+
+  let merge old fresh =
+    let st = fold_left (merge_step old) fresh ([], []) in
+    let kept =
+      filter (fun o -> negb (existsb (fun f -> (=) f.ckey o.ckey) fresh)) old
+    in
+    ((sort_cid (app kept (fst st))), (rev (snd st)))
+
+  (** val step_result : chunk list -> chunk -> chunk **)
+
+  let step_result old f =
+    match find_key f.ckey old with
+    | Some o -> (match merge_chunk o f with
+                 | Some c -> c
+                 | None -> o)
+    | None -> f
+
+  (** val step_conflict : chunk list -> chunk -> string list **)
+
+  let step_conflict old f =
+    match find_key f.ckey old with
+    | Some o ->
+      (match merge_chunk o f with
+       | Some _ -> []
+       | None -> o.ckey :: [])
+    | None -> []
+
+  (** val take_challenge :
+      string -> chunk list -> (challenge * chunk list) option **)
+
+  let rec take_challenge key0 = function
+  | [] -> None
+  | c :: t0 ->
+    if (=) c.ckey key0
+    then (match c.cchallenges with
+          | [] -> None
+          | first :: rest ->
+            Some (first, ({ ccid = c.ccid; ckey = c.ckey; csha3 = c.csha3;
+              csegments = c.csegments; ccopies = c.ccopies; clast = c.clast;
+              cchallenges = rest } :: t0)))
+    else (match take_challenge key0 t0 with
+          | Some p -> let (ch, t') = p in Some (ch, (c :: t'))
+          | None -> None)
+
+  (** val extend_challenges : chunk -> challenge list -> chunk **)
+
+  let extend_challenges c made =
+    { ccid = c.ccid; ckey = c.ckey; csha3 = c.csha3; csegments = c.csegments;
+      ccopies = c.ccopies; clast =
+      (fold_left (fun m x -> Z.max m x.cnumber) made c.clast); cchallenges =
+      (app c.cchallenges made) }
+
+  (** val sinks_of : string -> chunk list -> string list **)
+
+  let sinks_of key0 l =
+    flat_map (fun c ->
+      if (=) c.ckey key0 then map (fun c0 -> c0.csink) c.ccopies else []) l
+ end
+
+module ReaderRules =
+ struct
+  (** val cover : z -> (z * z) list -> z option **)
+
+  let rec cover at_ = function
+  | [] -> Some at_
+  | p0 :: t0 ->
+    let (p, n0) = p0 in if Z.eqb p at_ then cover (Z.add at_ n0) t0 else None
+
+  (** val positive_lengths : (z * z) list -> bool **)
+
+  let positive_lengths l =
+    forallb (fun b -> Z.ltb Z0 (snd b)) l
+
+  (** val covers : z -> (z * z) list -> bool **)
+
+  let covers size0 l =
+    (&&) (positive_lengths l)
+      (match cover Z0 l with
+       | Some e -> Z.eqb e size0
+       | None -> false)
+
+  (** val total : (z * z) list -> z **)
+
+  let rec total = function
+  | [] -> Z0
+  | p :: t0 -> let (_, n0) = p in Z.add n0 (total t0)
+
+  (** val read_len : z -> z -> z -> z **)
+
+  let read_len size0 off len =
+    Z.max Z0 (Z.min len (Z.sub size0 off))
+
+  (** val plan : (z * z) list -> z -> z -> z -> (z * z) list **)
+
+  let rec plan bs off len filled =
+    match bs with
+    | [] -> []
+    | p0 :: t0 ->
+      let (p, n0) = p0 in
+      if Z.eqb filled len
+      then []
+      else let skip = Z.sub (Z.add off filled) p in
+           let k = Z.min (Z.sub len filled) (Z.sub n0 skip) in
+           ((Z.add p skip), k) :: (plan t0 off len (Z.add filled k))
+
+  (** val search : (nat -> z) -> z -> nat -> nat -> nat -> nat **)
+
+  let rec search pos off fuel lo hi =
+    match fuel with
+    | O -> lo
+    | S f ->
+      if Nat.leb hi lo
+      then lo
+      else let mid = Nat.div (add (add lo hi) (S O)) (S (S O)) in
+           if Z.leb (pos mid) off
+           then search pos off f mid hi
+           else search pos off f lo (sub mid (S O))
+ end
+
+module PolicyRules =
+ struct
+  (** val clean_aux : string list -> string list -> string list **)
+
+  let rec clean_aux comps stack =
+    match comps with
+    | [] -> rev stack
+    | c :: t0 ->
+      if (||) ((=) c "") ((=) c ".")
+      then clean_aux t0 stack
+      else if (=) c ".."
+           then clean_aux t0 (tl stack)
+           else clean_aux t0 (c :: stack)
+
+  (** val clean_stack : string -> string list **)
+
+  let clean_stack p =
+    clean_aux (Paths.split p) []
+
+  (** val clean_sub : string -> string **)
+
+  let clean_sub p =
+    Paths.join (clean_stack p)
+
+  (** val valid_glob : string -> bool **)
+
+  let valid_glob g =
+    SinkRules.str_forall (fun c ->
+      (&&) ((&&) (negb ((=) c '?')) (negb ((=) c '[')))
+        (negb
+          ((=) c
+            (ascii_of_nat (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S
+              (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S
+              (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S
+              (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S
+              (S (S (S (S (S (S (S (S (S (S (S (S
+              O))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))
+      g
+
+  (** val glob_match : string -> string -> bool **)
+
+  let rec glob_match p s =
+    (* If this appears, you're using String internals. Please don't *)
+ (fun f0 f1 s ->
+    let l = String.length s in
+    if l = 0 then f0 () else f1 (String.get s 0) (String.sub s 1 (l-1)))
+
+      (fun _ -> (=) s "")
+      (fun c p' ->
+      if (=) c '*'
+      then let rec star s0 =
+             (||) (glob_match p' s0)
+               ((* If this appears, you're using String internals. Please don't *)
+ (fun f0 f1 s ->
+    let l = String.length s in
+    if l = 0 then f0 () else f1 (String.get s 0) (String.sub s 1 (l-1)))
+
+                  (fun _ -> false)
+                  (fun d s' -> (&&) (negb ((=) d '/')) (star s'))
+                  s0)
+           in star s
+      else ((* If this appears, you're using String internals. Please don't *)
+ (fun f0 f1 s ->
+    let l = String.length s in
+    if l = 0 then f0 () else f1 (String.get s 0) (String.sub s 1 (l-1)))
+
+              (fun _ -> false)
+              (fun d s' -> (&&) ((=) c d) (glob_match p' s'))
+              s))
+      p
+
+  type policy = { pol_repository : string; pol_namespaces : string list;
+                  pol_snapshots : string list; pol_subpaths : string list }
+
+  (** val pol_repository : policy -> string **)
+
+  let pol_repository p =
+    p.pol_repository
+
+  (** val pol_namespaces : policy -> string list **)
+
+  let pol_namespaces p =
+    p.pol_namespaces
+
+  (** val pol_snapshots : policy -> string list **)
+
+  let pol_snapshots p =
+    p.pol_snapshots
+
+  (** val pol_subpaths : policy -> string list **)
+
+  let pol_subpaths p =
+    p.pol_subpaths
+
+  (** val ns_ok : string list -> string -> bool **)
+
+  let ns_ok nss ns =
+    existsb (fun n0 -> (||) ((=) n0 ns) ((=) n0 "*")) nss
+
+  (** val snapshot_ok : string list -> string -> bool **)
+
+  let snapshot_ok globs snapshot =
+    match globs with
+    | [] -> true
+    | _ :: _ -> existsb (fun g -> glob_match g snapshot) globs
+
+  (** val subpath_ok : string list -> string -> bool **)
+
+  let subpath_ok prefixes sub0 =
+    match prefixes with
+    | [] -> true
+    | _ :: _ ->
+      existsb (fun p0 ->
+        let p = clean_sub p0 in
+        (||) ((||) ((=) p "") ((=) sub0 p))
+          ((fun s1 s2 ->
+     let l1 = String.length s1 and l2 = String.length s2 in
+     l1 <= l2 && String.sub s2 0 l1 = s1)
+            ((^) p "/") sub0))
+        prefixes
+
+  (** val policy_valid : policy -> bool **)
+
+  let policy_valid p =
+    forallb valid_glob p.pol_snapshots
+
+  (** val allowed :
+      policy list -> string -> string -> string -> string -> bool **)
+
+  let allowed policies repository namespace snapshot subpath =
+    let sub0 = clean_sub subpath in
+    existsb (fun p ->
+      (&&)
+        ((&&)
+          ((&&) ((&&) (policy_valid p) ((=) p.pol_repository repository))
+            (ns_ok p.pol_namespaces namespace))
+          (snapshot_ok p.pol_snapshots snapshot))
+        (subpath_ok p.pol_subpaths sub0))
+      policies
+ end
+
+module ListingRules =
+ struct
+  type ('e, 'k) seen =
+  | Seen of 'e
+  | Keep of 'k
+
+  (** val seen_rect :
+      ('a1 -> 'a3) -> ('a2 -> 'a3) -> ('a1, 'a2) seen -> 'a3 **)
+
+  let seen_rect f f0 = function
+  | Seen e -> f e
+  | Keep k -> f0 k
+
+  (** val seen_rec :
+      ('a1 -> 'a3) -> ('a2 -> 'a3) -> ('a1, 'a2) seen -> 'a3 **)
+
+  let seen_rec f f0 = function
+  | Seen e -> f e
+  | Keep k -> f0 k
+
+  (** val decide :
+      ('a1 -> 'a2) -> ('a2 -> 'a2 -> bool) -> bool -> 'a1 option -> ('a1,
+      'a2) seen option -> 'a1 option **)
+
+  let decide ekind keq walked prev s =
+    let unseen = if walked then None else prev in
+    (match s with
+     | Some s0 ->
+       (match s0 with
+        | Seen e -> Some e
+        | Keep k ->
+          (match prev with
+           | Some p -> if keq (ekind p) k then Some p else unseen
+           | None -> unseen))
+     | None -> unseen)
+
+  (** val dir_gone : ('a1 -> bool) -> 'a1 -> 'a1 option -> bool **)
+
+  let dir_gone is_dir old now =
+    (&&) (is_dir old)
+      (match now with
+       | Some e -> negb (is_dir e)
+       | None -> true)
+
+  type 'a state =
+  | Absent
+  | Listed of 'a
+  | Damaged
+
+  (** val state_rect : 'a2 -> ('a1 -> 'a2) -> 'a2 -> 'a1 state -> 'a2 **)
+
+  let state_rect f f0 f1 = function
+  | Absent -> f
+  | Listed l -> f0 l
+  | Damaged -> f1
+
+  (** val state_rec : 'a2 -> ('a1 -> 'a2) -> 'a2 -> 'a1 state -> 'a2 **)
+
+  let state_rec f f0 f1 = function
+  | Absent -> f
+  | Listed l -> f0 l
+  | Damaged -> f1
+
+  type action =
+  | NoWrite
+  | Write
+  | Refuse
+
+  (** val action_rect : 'a1 -> 'a1 -> 'a1 -> action -> 'a1 **)
+
+  let action_rect f f0 f1 = function
+  | NoWrite -> f
+  | Write -> f0
+  | Refuse -> f1
+
+  (** val action_rec : 'a1 -> 'a1 -> 'a1 -> action -> 'a1 **)
+
+  let action_rec f f0 f1 = function
+  | NoWrite -> f
+  | Write -> f0
+  | Refuse -> f1
+
+  (** val plan : bool -> ('a1 -> bool) -> 'a1 state -> action **)
+
+  let plan repair0 same = function
+  | Absent -> Write
+  | Listed l -> if same l then NoWrite else Write
+  | Damaged -> if repair0 then Write else Refuse
  end

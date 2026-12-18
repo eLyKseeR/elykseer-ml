@@ -33,7 +33,9 @@ val saw_failure : scan -> string -> unit
    listing. Without [recursive], entries of subdirectories stay as they were *)
 val saw_dir : scan -> string -> recursive:bool -> (unit, string) result
 
-(* the listing of a directory given by its normalised path *)
+(* the listing of a directory given by its normalised path. None: there is none. Raises
+   Metacrypt.Unreadable when there is a value that cannot be read (damaged, of an unknown
+   version, or encrypted with other keys): that is not "not found" *)
 val find : string -> Relfiles.t -> entry list option Lwt.t
 
 (* [lookup db] looks up the entries of files given as they were backed up. A
@@ -41,6 +43,9 @@ val find : string -> Relfiles.t -> entry list option Lwt.t
    for many files, of a repository that does not change meanwhile *)
 val lookup : Relfiles.t -> string -> entry option Lwt.t
 
-(* the changes of the repository that bring the listings up to date,
-   for Relfiles.add_all *)
-val changes : scan -> Relfiles.t -> (string list * Irmin.Contents.json option) list Lwt.t
+(* the changes of the repository that bring the listings up to date, for Relfiles.add_all.
+   An unreadable listing is never written over: the result is an Error that names each of them.
+   Only with [repair] they are replaced, and each one is reported to [repaired]. (Of a directory that
+   is gone and whose listing cannot be read only that listing goes: what is below it stays.) *)
+val changes : ?repair:bool -> ?repaired:(string -> unit) -> scan -> Relfiles.t
+  -> ((string list * Irmin.Contents.json option) list, string) result Lwt.t

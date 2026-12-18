@@ -42,8 +42,9 @@ let open_file t view (e : Reldirs.entry) =
     | Some r ->
       let blocks = Array.of_list r.rfbs in
       Array.sort (fun a b -> compare (pos a) (pos b)) blocks;
-      let covered = Array.fold_left (fun at b -> if pos b = at then at + len_of b else -1) 0 blocks in
-      if covered <> e.size then
+      let covered = ReaderRules.covers (Conversion.i2z e.size)
+          (List.map (fun b -> (Conversion.i2z (pos b), Conversion.i2z (len_of b))) (Array.to_list blocks)) in
+      if not covered then
         Lwt.return (Error (e.name ^ ": the blocks do not cover the file"))
       else
         let aids = List.sort_uniq compare (List.map (fun (b : Assembly.blockinformation) -> b.blockaid) r.rfbs) in
@@ -67,19 +68,30 @@ let block t (b : Assembly.blockinformation) =
     | None -> Error (Printf.sprintf "damaged block in assembly %s" (Assembly.short_aid b.blockaid))
     | Some buf -> Ok (Mlcpp_cstdio.Cstdio.File.Buffer.to_string (Cstdio.BufferPlain.to_buffer buf))
 
+(* what a read of [len] bytes at [off] copies, in theories/Reader.v: the plan is a slice of the file *)
 let read t file ~off ~len =
   if off < 0 || len < 0 then Error "negative offset or length" else
-    let len = max 0 (min len (file.size - off)) in
+    let len = Conversion.z2i (ReaderRules.read_len (Conversion.i2z file.size) (Conversion.i2z off) (Conversion.i2z len)) in
     let out = Bytes.create len in
-    let rec copy i filled =
-      if filled = len then Ok (Bytes.unsafe_to_string out) else
-        let b = file.blocks.(i) in
-        match block t b with
-        | Error msg -> Error msg
-        | Ok data ->
-          let skip = off + filled - pos b in
-          let n = min (len - filled) (len_of b - skip) in
-          Bytes.blit_string data skip out filled n;
-          copy (i + 1) (filled + n) in
-    try if len = 0 then Ok "" else copy (index file off) 0
+    (* the blocks from the one that holds [off] on, as far as the read reaches *)
+    let rec blocks_from i =
+      if i >= Array.length file.blocks || pos file.blocks.(i) >= off + len then []
+      else file.blocks.(i) :: blocks_from (i + 1) in
+    let rec copy blocks steps filled =
+      match blocks, steps with
+      | b :: bs, (start, count) :: steps' ->
+        let start = Conversion.z2i start and count = Conversion.z2i count in
+        (match block t b with
+         | Error msg -> Error msg
+         | Ok data ->
+           Bytes.blit_string data (start - pos b) out (start - off) count;
+           copy bs steps' (filled + count))
+      | _, [] when filled = len -> Ok (Bytes.unsafe_to_string out)
+      | _ -> Error "the blocks do not cover the read" in
+    try
+      if len = 0 then Ok "" else
+        let blocks = blocks_from (index file off) in
+        let steps = ReaderRules.plan (List.map (fun b -> (Conversion.i2z (pos b), Conversion.i2z (len_of b))) blocks)
+            (Conversion.i2z off) (Conversion.i2z len) (Conversion.i2z 0) in
+        copy blocks steps 0
     with e -> Error (Printexc.to_string e)

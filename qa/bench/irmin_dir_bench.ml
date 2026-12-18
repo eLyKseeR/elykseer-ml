@@ -86,7 +86,7 @@ let listing n =
     Reldirs.saw_file scan (Printf.sprintf "files/file%d" i) ~size:0 ~fchecksum:(String.make 64 'c') ~fhash:(fhash i)
   done;
   let%lwt write = seconds (fun () ->
-      let%lwt changes = Reldirs.changes scan db in
+      let%lwt changes = Reldirs.changes scan db |> Lwt.map (function Ok c -> c | Error m -> failwith m) in
       match%lwt Relfiles.add_all ~changes [] db with
       | Ok _ -> Lwt.return ()
       | Error msg -> failwith msg) in

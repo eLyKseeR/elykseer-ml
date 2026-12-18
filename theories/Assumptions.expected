@@ -1017,6 +1017,158 @@
   Axioms: sftp_head
 == LXR.Distribution.Distribution.probe
   (closed under the global context)
+== LXR.Paths.Paths.split_join
+  (closed under the global context)
+== LXR.Paths.Paths.split_no_slash
+  (closed under the global context)
+== LXR.Paths.Paths.split_join_components
+  (closed under the global context)
+== LXR.Paths.Paths.restore_relpath_no_dotdot
+  (closed under the global context)
+== LXR.Paths.Paths.restore_relpath_idempotent
+  (closed under the global context)
+== LXR.Paths.Paths.restore_relpath_relative
+  (closed under the global context)
+== LXR.Paths.Paths.is_below_refl
+  (closed under the global context)
+== LXR.Paths.Paths.is_below_trans
+  (closed under the global context)
+== LXR.Paths.Paths.is_below_boundary
+  (closed under the global context)
+== LXR.Paths.Paths.split_dir_join
+  (closed under the global context)
+== LXR.SinkRules.SinkRules.check_protocol_secure
+  (closed under the global context)
+== LXR.SinkRules.SinkRules.check_protocol_no_clear
+  (closed under the global context)
+== LXR.SinkRules.SinkRules.valid_path_safe
+  (closed under the global context)
+== LXR.SinkRules.SinkRules.valid_remote_safe
+  (closed under the global context)
+== LXR.SinkRules.SinkRules.valid_host_safe
+  (closed under the global context)
+== LXR.SinkRules.SinkRules.valid_port_digits
+  (closed under the global context)
+== LXR.SinkRules.SinkRules.valid_prefix_ascii
+  (closed under the global context)
+== LXR.SinkRules.SinkRules.resolve_secret_env_wins
+  (closed under the global context)
+== LXR.SinkRules.SinkRules.inline_secret_resolved
+  (closed under the global context)
+== LXR.SinkRules.SinkRules.config_mode_refuses
+  (closed under the global context)
+== LXR.SinkRules.SinkRules.with_retry_bounded
+  (closed under the global context)
+== LXR.SinkRules.SinkRules.unique_names_nodup
+  (closed under the global context)
+== LXR.SinkRules.SinkRules.unique_names_keeps
+  (closed under the global context)
+== LXR.KeyringRules.KeyringRules.fingerprint_spec
+  (closed under the global context)
+== LXR.KeyringRules.KeyringRules.fingerprint_idempotent
+  (closed under the global context)
+== LXR.KeyringRules.KeyringRules.sort_uniq_sorted
+  (closed under the global context)
+== LXR.KeyringRules.KeyringRules.sort_uniq_in
+  (closed under the global context)
+== LXR.KeyringRules.KeyringRules.recipient_list_ok
+  (closed under the global context)
+== LXR.KeyringRules.KeyringRules.check_payload_ok
+  (closed under the global context)
+== LXR.KeyringRules.KeyringRules.load_keyring_signed
+  (closed under the global context)
+== LXR.Environment.Environment.consolidate_files_blocks
+  (closed under the global context)
+== LXR.Environment.Environment.number_down_ids
+  (closed under the global context)
+== LXR.Distribution.Distribution.extract_s3_region_label
+  (closed under the global context)
+== LXR.Relchunks.RelchunksRules.merge_chunk_conflict
+  (closed under the global context)
+== LXR.Relchunks.RelchunksRules.merge_chunk_first
+  (closed under the global context)
+== LXR.Relchunks.RelchunksRules.merge_chunk_copies
+  (closed under the global context)
+== LXR.Relchunks.RelchunksRules.sort_cid_perm
+  (closed under the global context)
+== LXR.Relchunks.RelchunksRules.sort_cid_sorted
+  (closed under the global context)
+== LXR.Relchunks.RelchunksRules.merge_sorted
+  (closed under the global context)
+== LXR.Relchunks.RelchunksRules.merge_keys_nodup
+  (closed under the global context)
+== LXR.Relchunks.RelchunksRules.merge_conflicts
+  (closed under the global context)
+== LXR.Relchunks.RelchunksRules.merge_idempotent
+  (closed under the global context)
+== LXR.Relchunks.RelchunksRules.merge_keeps_sinks_old
+  (closed under the global context)
+== LXR.Relchunks.RelchunksRules.merge_keeps_sinks_fresh
+  (closed under the global context)
+== LXR.Relchunks.RelchunksRules.take_challenge_spec
+  (closed under the global context)
+== LXR.Relchunks.RelchunksRules.take_challenge_was_unused
+  (closed under the global context)
+== LXR.Relchunks.RelchunksRules.extend_challenges_last
+  (closed under the global context)
+== LXR.Relchunks.RelchunksRules.sinks_of_spec
+  (closed under the global context)
+== LXR.Reader.ReaderRules.covers_total
+  (closed under the global context)
+== LXR.Reader.ReaderRules.read_len_spec
+  (closed under the global context)
+== LXR.Reader.ReaderRules.plan_ok
+  (closed under the global context)
+== LXR.Reader.ReaderRules.plan_is_slice
+  (closed under the global context)
+== LXR.Reader.ReaderRules.search_spec
+  (closed under the global context)
+== LXR.Policy.PolicyRules.clean_stack_good
+  (closed under the global context)
+== LXR.Policy.PolicyRules.clean_sub_no_dotdot
+  (closed under the global context)
+== LXR.Policy.PolicyRules.clean_sub_idempotent
+  (closed under the global context)
+== LXR.Policy.PolicyRules.default_deny
+  (closed under the global context)
+== LXR.Policy.PolicyRules.allowed_monotone
+  (closed under the global context)
+== LXR.Policy.PolicyRules.allowed_from_policy
+  (closed under the global context)
+== LXR.Policy.PolicyRules.other_repository_grants_nothing
+  (closed under the global context)
+== LXR.Policy.PolicyRules.invalid_policy_grants_nothing
+  (closed under the global context)
+== LXR.Policy.PolicyRules.subpath_below_granted
+  (closed under the global context)
+== LXR.Listing.ListingRules.decide_seen
+  (closed under the global context)
+== LXR.Listing.ListingRules.decide_keep
+  (closed under the global context)
+== LXR.Listing.ListingRules.decide_walked_unseen
+  (closed under the global context)
+== LXR.Listing.ListingRules.decide_walked_keep_other
+  (closed under the global context)
+== LXR.Listing.ListingRules.decide_walked_keep_new
+  (closed under the global context)
+== LXR.Listing.ListingRules.decide_unwalked_unseen
+  (closed under the global context)
+== LXR.Listing.ListingRules.decide_unwalked_keep
+  (closed under the global context)
+== LXR.Listing.ListingRules.decide_from
+  (closed under the global context)
+== LXR.Listing.ListingRules.dir_gone_spec
+  (closed under the global context)
+== LXR.Listing.ListingRules.plan_damaged_not_overwritten
+  (closed under the global context)
+== LXR.Listing.ListingRules.plan_refuse_only_damaged
+  (closed under the global context)
+== LXR.Listing.ListingRules.plan_unchanged_no_write
+  (closed under the global context)
+== LXR.Listing.ListingRules.plan_changed_write
+  (closed under the global context)
+== LXR.Listing.ListingRules.plan_repair_writes
+  (closed under the global context)
 == all assumptions
   Axioms: Conversion.Conversion.i2s
   Axioms: Conversion.Conversion.n2i

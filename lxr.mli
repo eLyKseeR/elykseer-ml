@@ -72,11 +72,15 @@ module MakeOrderTac :
 
 module Nat :
  sig
+  val pred : nat -> nat
+
   val eqb : nat -> nat -> bool
 
   val leb : nat -> nat -> bool
 
   val ltb : nat -> nat -> bool
+
+  val compare : nat -> nat -> comparison
 
   val max : nat -> nat -> nat
 
@@ -90,6 +94,10 @@ module Nat :
 module Pos :
  sig
   val succ : positive -> positive
+
+  val add : positive -> positive -> positive
+
+  val add_carry : positive -> positive -> positive
 
   val pred_double : positive -> positive
 
@@ -115,6 +123,12 @@ module Pos :
   val compare : positive -> positive -> comparison
 
   val eqb : positive -> positive -> bool
+
+  val coq_Nsucc_double : n -> n
+
+  val coq_Ndouble : n -> n
+
+  val coq_land : positive -> positive -> n
 
   val iter_op : ('a1 -> 'a1 -> 'a1) -> positive -> 'a1 -> 'a1
 
@@ -166,6 +180,8 @@ module N :
 
   val pos_div_eucl : positive -> n -> n * n
 
+  val coq_land : n -> n -> n
+
   val add : n -> n -> n
 
   val mul : n -> n -> n
@@ -197,6 +213,20 @@ module N :
 
 module Z :
  sig
+  val double : z -> z
+
+  val succ_double : z -> z
+
+  val pred_double : z -> z
+
+  val pos_sub : positive -> positive -> z
+
+  val add : z -> z -> z
+
+  val opp : z -> z
+
+  val sub : z -> z -> z
+
   val compare : z -> z -> comparison
 
   val leb : z -> z -> bool
@@ -204,6 +234,14 @@ module Z :
   val ltb : z -> z -> bool
 
   val eqb : z -> z -> bool
+
+  val max : z -> z -> z
+
+  val min : z -> z -> z
+
+  val to_nat : z -> nat
+
+  val to_N : z -> n
  end
 
 val map : ('a1 -> 'a2) -> 'a1 list -> 'a2 list
@@ -218,7 +256,11 @@ val firstn : nat -> 'a1 list -> 'a1 list
 
 val skipn : nat -> 'a1 list -> 'a1 list
 
+val tl : 'a1 list -> 'a1 list
+
 val nth_error : 'a1 list -> nat -> 'a1 option
+
+val last : 'a1 list -> 'a1 -> 'a1
 
 val removelast : 'a1 list -> 'a1 list
 
@@ -244,6 +286,24 @@ val combine : 'a1 list -> 'a2 list -> ('a1 * 'a2) list
 
 val list_sum : nat list -> nat
 
+val zero : char
+
+val one : char
+
+val shift : bool -> char -> char
+
+val ascii_of_pos : positive -> char
+
+val ascii_of_N : n -> char
+
+val ascii_of_nat : nat -> char
+
+val n_of_digits : bool list -> n
+
+val n_of_ascii : char -> n
+
+val nat_of_ascii : char -> nat
+
 val compare0 : char -> char -> comparison
 
 val compare1 : string -> string -> comparison
@@ -251,6 +311,8 @@ val compare1 : string -> string -> comparison
 val length0 : string -> nat
 
 val substring : nat -> nat -> string -> string
+
+
 
 module Conversion :
  sig
@@ -758,6 +820,23 @@ module Assembly :
     AssemblyEncrypted.coq_B -> n
  end
 
+module Sort :
+ functor (X:TotalLeBool') ->
+ sig
+  val merge : X.t list -> X.t list -> X.t list
+
+  val merge_list_to_stack :
+    X.t list option list -> X.t list -> X.t list option list
+
+  val merge_stack : X.t list option list -> X.t list
+
+  val iter_merge : X.t list option list -> X.t list -> X.t list
+
+  val sort : X.t list -> X.t list
+
+  val flatten_stack : X.t list option list -> X.t list
+ end
+
 module Filesupport :
  sig
   type filename = string
@@ -934,6 +1013,58 @@ module Environment :
       Configuration.configuration -> Assembly.aid_t ->
       Assembly.keyinformation -> coq_AB environment option
    end
+
+  module BlockKey :
+   sig
+    type t = nat * (string * Assembly.blockinformation)
+
+    val lex : comparison -> comparison -> comparison
+
+    val cmp : t -> t -> comparison
+
+    val leb : t -> t -> bool
+   end
+
+  module BlockSort :
+   sig
+    val merge :
+      (nat * (string * Assembly.blockinformation)) list ->
+      (nat * (string * Assembly.blockinformation)) list ->
+      (nat * (string * Assembly.blockinformation)) list
+
+    val merge_list_to_stack :
+      (nat * (string * Assembly.blockinformation)) list option list ->
+      (nat * (string * Assembly.blockinformation)) list ->
+      (nat * (string * Assembly.blockinformation)) list option list
+
+    val merge_stack :
+      (nat * (string * Assembly.blockinformation)) list option list ->
+      (nat * (string * Assembly.blockinformation)) list
+
+    val iter_merge :
+      (nat * (string * Assembly.blockinformation)) list option list ->
+      (nat * (string * Assembly.blockinformation)) list ->
+      (nat * (string * Assembly.blockinformation)) list
+
+    val sort :
+      (nat * (string * Assembly.blockinformation)) list ->
+      (nat * (string * Assembly.blockinformation)) list
+
+    val flatten_stack :
+      (nat * (string * Assembly.blockinformation)) list option list ->
+      (nat * (string * Assembly.blockinformation)) list
+   end
+
+  val group_runs :
+    (string * Assembly.blockinformation) list ->
+    (string * Assembly.blockinformation list) list
+
+  val number_down :
+    nat -> Assembly.blockinformation list -> Assembly.blockinformation list
+
+  val consolidate_files :
+    (string * Assembly.blockinformation) list ->
+    (string * Assembly.blockinformation list) list
  end
 
 module AssemblyCache :
@@ -1382,23 +1513,6 @@ module Make :
   val equal : ('a1 -> 'a1 -> bool) -> 'a1 t -> 'a1 t -> bool
  end
 
-module Sort :
- functor (X:TotalLeBool') ->
- sig
-  val merge : X.t list -> X.t list -> X.t list
-
-  val merge_list_to_stack :
-    X.t list option list -> X.t list -> X.t list option list
-
-  val merge_stack : X.t list option list -> X.t list
-
-  val iter_merge : X.t list option list -> X.t list -> X.t list
-
-  val sort : X.t list -> X.t list
-
-  val flatten_stack : X.t list option list -> X.t list
- end
-
 module Distribution :
  sig
   module SMap :
@@ -1840,6 +1954,18 @@ module Distribution :
 
     val get_side : coq_K -> n -> string -> coq_Sink -> coq_Sink * bool lookup
    end
+
+  val split_on : char -> string -> string list
+
+  val all_chars : (char -> bool) -> string -> bool
+
+  val ch_dash : char
+
+  val ch_dot : char
+
+  val is_region : string -> bool
+
+  val extract_s3_region : string -> string
 
   type s3sink = { s3protocol : string; s3host : string; s3port : string;
                   s3bucket : string; s3prefix : string }
@@ -3115,4 +3241,339 @@ module Version :
   val build : string
 
   val version : string
+ end
+
+module Paths :
+ sig
+  val contains : char -> string -> bool
+
+  val split : string -> string list
+
+  val join : string list -> string
+
+  val keep_component : string -> bool
+
+  val components : string -> string list
+
+  type relpath =
+  | RelOk of string
+  | RelDotDot
+  | RelEmpty
+
+  val relpath_rect : (string -> 'a1) -> 'a1 -> 'a1 -> relpath -> 'a1
+
+  val relpath_rec : (string -> 'a1) -> 'a1 -> 'a1 -> relpath -> 'a1
+
+  val restore_relpath : string -> relpath
+
+  val ends_slash : string -> bool
+
+  val with_slash : string -> string
+
+  val is_below : string -> string -> bool
+
+  val norm_dir : string -> string option
+
+  val split_dir : string -> string * string
+ end
+
+module SinkRules :
+ sig
+  val code : char -> nat
+
+  val lower : char -> char
+
+  val lowercase : string -> string
+
+  val printable : char -> bool
+
+  val str_forall : (char -> bool) -> string -> bool
+
+  val is_digit : char -> bool
+
+  val is_lower_letter : char -> bool
+
+  val is_local_host : string -> bool
+
+  type protocol_check =
+  | ProtoOk
+  | ProtoClear
+  | ProtoUnsupported
+
+  val protocol_check_rect : 'a1 -> 'a1 -> 'a1 -> protocol_check -> 'a1
+
+  val protocol_check_rec : 'a1 -> 'a1 -> 'a1 -> protocol_check -> 'a1
+
+  val check_protocol :
+    string -> string -> bool -> string -> string -> protocol_check
+
+  val host_char : char -> bool
+
+  val valid_host : string -> bool
+
+  val valid_port : string -> bool
+
+  val valid_path : string -> bool
+
+  val valid_remote : string -> bool
+
+  val valid_prefix : string -> bool
+
+  val resolve_secret :
+    (string -> string option) -> string option -> string option -> string
+    option
+
+  val has_inline_secret : string option -> string option -> bool
+
+  val config_mode_ok : bool -> bool -> n -> bool
+
+  val max_max_attempts : z
+
+  val retry_int_ok : bool -> z -> bool
+
+  val with_retry :
+    Distribution.retrypolicy -> z option -> z option -> z option -> z option
+    -> Distribution.retrypolicy
+
+  val unique_names_from :
+    ('a1 -> string) -> string list -> 'a1 option list -> 'a1 option list
+
+  val unique_names : ('a1 -> string) -> 'a1 option list -> 'a1 option list
+
+  val names_of : ('a1 -> string) -> 'a1 option list -> string list
+ end
+
+module KeyringRules :
+ sig
+  val in_range : nat -> nat -> char -> bool
+
+  val is_hex : char -> bool
+
+  val upper : char -> char
+
+  val uppercase : string -> string
+
+  val is_blank : char -> bool
+
+  val drop_blanks : string -> string
+
+  val trim_right : string -> string
+
+  val trim : string -> string
+
+  val remove_spaces : string -> string
+
+  val fingerprint_clean : string -> string
+
+  val is_hex_string : string -> bool
+
+  val fingerprint : string -> string option
+
+  val is_upper_hex : char -> bool
+
+  val insert_uniq : string -> string list -> string list
+
+  val sort_uniq : string list -> string list
+
+  type recipients_result =
+  | RecOk of string list
+  | RecBad of string
+  | RecFew
+
+  val recipients_result_rect :
+    (string list -> 'a1) -> (string -> 'a1) -> 'a1 -> recipients_result -> 'a1
+
+  val recipients_result_rec :
+    (string list -> 'a1) -> (string -> 'a1) -> 'a1 -> recipients_result -> 'a1
+
+  val first_bad : string list -> string option
+
+  val fingerprints_of : string list -> string list
+
+  val recipient_list : string list -> recipients_result
+
+  type payload = { p_version : string; p_my_id : string; p_kid : string;
+                   p_data_key : string; p_name_key : string;
+                   p_recipients : string list }
+
+  val p_version : payload -> string
+
+  val p_my_id : payload -> string
+
+  val p_kid : payload -> string
+
+  val p_data_key : payload -> string
+
+  val p_name_key : payload -> string
+
+  val p_recipients : payload -> string list
+
+  type kr_result =
+  | KrOk of string * string * string list
+  | KrErr of string
+
+  val kr_result_rect :
+    (string -> string -> string list -> 'a1) -> (string -> 'a1) -> kr_result
+    -> 'a1
+
+  val kr_result_rec :
+    (string -> string -> string list -> 'a1) -> (string -> 'a1) -> kr_result
+    -> 'a1
+
+  val keyring_version : string
+
+  val hex_key : string -> string -> string option
+
+  val check_payload : string -> string -> payload -> kr_result
+
+  val load_keyring :
+    (string -> string -> payload option) -> string -> string -> string ->
+    string -> kr_result
+ end
+
+module RelchunksRules :
+ sig
+  type copy = { csink : string; cstored : string }
+
+  val csink : copy -> string
+
+  val cstored : copy -> string
+
+  type challenge = { cnumber : z; cexpected : string }
+
+  val cnumber : challenge -> z
+
+  val cexpected : challenge -> string
+
+  type chunk = { ccid : z; ckey : string; csha3 : string;
+                 csegments : string list; ccopies : copy list; clast : 
+                 z; cchallenges : challenge list }
+
+  val ccid : chunk -> z
+
+  val ckey : chunk -> string
+
+  val csha3 : chunk -> string
+
+  val csegments : chunk -> string list
+
+  val ccopies : chunk -> copy list
+
+  val clast : chunk -> z
+
+  val cchallenges : chunk -> challenge list
+
+  val has_sink : string -> copy list -> bool
+
+  val merge_chunk : chunk -> chunk -> chunk option
+
+  val find_key : string -> chunk list -> chunk option
+
+  val merge_step :
+    chunk list -> (chunk list * string list) -> chunk -> chunk list * string
+    list
+
+  val insert_cid : chunk -> chunk list -> chunk list
+
+  val sort_cid : chunk list -> chunk list
+
+  val merge : chunk list -> chunk list -> chunk list * string list
+
+  val step_result : chunk list -> chunk -> chunk
+
+  val step_conflict : chunk list -> chunk -> string list
+
+  val take_challenge : string -> chunk list -> (challenge * chunk list) option
+
+  val extend_challenges : chunk -> challenge list -> chunk
+
+  val sinks_of : string -> chunk list -> string list
+ end
+
+module ReaderRules :
+ sig
+  val cover : z -> (z * z) list -> z option
+
+  val positive_lengths : (z * z) list -> bool
+
+  val covers : z -> (z * z) list -> bool
+
+  val total : (z * z) list -> z
+
+  val read_len : z -> z -> z -> z
+
+  val plan : (z * z) list -> z -> z -> z -> (z * z) list
+
+  val search : (nat -> z) -> z -> nat -> nat -> nat -> nat
+ end
+
+module PolicyRules :
+ sig
+  val clean_aux : string list -> string list -> string list
+
+  val clean_stack : string -> string list
+
+  val clean_sub : string -> string
+
+  val valid_glob : string -> bool
+
+  val glob_match : string -> string -> bool
+
+  type policy = { pol_repository : string; pol_namespaces : string list;
+                  pol_snapshots : string list; pol_subpaths : string list }
+
+  val pol_repository : policy -> string
+
+  val pol_namespaces : policy -> string list
+
+  val pol_snapshots : policy -> string list
+
+  val pol_subpaths : policy -> string list
+
+  val ns_ok : string list -> string -> bool
+
+  val snapshot_ok : string list -> string -> bool
+
+  val subpath_ok : string list -> string -> bool
+
+  val policy_valid : policy -> bool
+
+  val allowed : policy list -> string -> string -> string -> string -> bool
+ end
+
+module ListingRules :
+ sig
+  type ('e, 'k) seen =
+  | Seen of 'e
+  | Keep of 'k
+
+  val seen_rect : ('a1 -> 'a3) -> ('a2 -> 'a3) -> ('a1, 'a2) seen -> 'a3
+
+  val seen_rec : ('a1 -> 'a3) -> ('a2 -> 'a3) -> ('a1, 'a2) seen -> 'a3
+
+  val decide :
+    ('a1 -> 'a2) -> ('a2 -> 'a2 -> bool) -> bool -> 'a1 option -> ('a1, 'a2)
+    seen option -> 'a1 option
+
+  val dir_gone : ('a1 -> bool) -> 'a1 -> 'a1 option -> bool
+
+  type 'a state =
+  | Absent
+  | Listed of 'a
+  | Damaged
+
+  val state_rect : 'a2 -> ('a1 -> 'a2) -> 'a2 -> 'a1 state -> 'a2
+
+  val state_rec : 'a2 -> ('a1 -> 'a2) -> 'a2 -> 'a1 state -> 'a2
+
+  type action =
+  | NoWrite
+  | Write
+  | Refuse
+
+  val action_rect : 'a1 -> 'a1 -> 'a1 -> action -> 'a1
+
+  val action_rec : 'a1 -> 'a1 -> 'a1 -> action -> 'a1
+
+  val plan : bool -> ('a1 -> bool) -> 'a1 state -> action
  end

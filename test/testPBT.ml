@@ -251,8 +251,282 @@ let prop_prepare_blocks_boundaries =
        sum_sizes bs = fsz)
 
 (* ============================================================================
+   Phase 1 of the move into Rocq: the extracted rules against the OCaml code that
+   they replaced (kept here as the reference)
+   ============================================================================ *)
+
+module Ref = struct
+  let restore_relpath fname =
+    let parts = String.split_on_char '/' fname |> List.filter (fun p -> p <> "" && p <> ".") in
+    if List.mem ".." parts then Error "dotdot" else if parts = [] then Error "empty"
+    else Ok (String.concat "/" parts)
+
+  let is_below ~base p =
+    let base' = if String.ends_with ~suffix:"/" base then base else base ^ "/" in
+    p = base || String.starts_with ~prefix:base' p
+
+  let is_hex s = s <> "" && String.for_all (function '0'..'9' | 'a'..'f' | 'A'..'F' -> true | _ -> false) s
+  let fingerprint s =
+    let s = String.concat "" (String.split_on_char ' ' (String.trim s)) in
+    if is_hex s && (String.length s = 40 || String.length s = 64) then Some (String.uppercase_ascii s) else None
+
+  let is_region label =
+    match String.split_on_char '-' label with
+    | cc :: (_ :: _ :: _ as rest) ->
+      String.length cc = 2 && String.for_all (function 'a'..'z' -> true | _ -> false) cc
+      && (let digits = List.nth rest (List.length rest - 1) in
+          digits <> "" && String.for_all (function '0'..'9' -> true | _ -> false) digits)
+      && List.for_all (fun w -> w <> "") rest
+    | _ -> false
+  let extract_s3_region host =
+    Option.value (List.find_opt is_region (String.split_on_char '.' host)) ~default:"us-east-1"
+
+  let consolidate_files (bis : (string * L.Assembly.blockinformation) list) =
+    let groups = Hashtbl.create 64 in
+    List.iter (fun (fname, bi) ->
+        let prev = Option.value ~default:[] (Hashtbl.find_opt groups fname) in
+        Hashtbl.replace groups fname (bi :: prev)) bis;
+    Hashtbl.fold (fun fname rblocks acc ->
+        let blocks = List.rev rblocks
+                     |> List.stable_sort (fun (e1 : L.Assembly.blockinformation) e2 ->
+                         compare (L.Conversion.n2i e1.filepos) (L.Conversion.n2i e2.filepos))
+                     |> List.mapi (fun i0 (e : L.Assembly.blockinformation) -> {e with blockid = L.Conversion.i2p (i0 + 1)})
+                     |> List.rev in
+        (fname, blocks) :: acc) groups []
+    |> List.sort (fun (f1, _) (f2, _) -> compare f2 f1)
+end
+
+(* names built from the characters that make paths difficult *)
+let gen_pathish = Gen.(string_size ~gen:(oneof_list ['a'; 'b'; '/'; '/'; '.'; '.'; ' ']) (int_range 0 12))
+
+let prop_paths_restore_relpath =
+  QCheck.Test.make ~count:5000 ~name:"Paths.restore_relpath = the OCaml it replaced"
+    (make ~print:Fun.id gen_pathish)
+    (fun f -> Result.is_ok (Pathutils.restore_relpath f) = Result.is_ok (Ref.restore_relpath f)
+              && (match Pathutils.restore_relpath f, Ref.restore_relpath f with
+                  | Ok a, Ok b -> a = b | _ -> true))
+
+let prop_paths_is_below =
+  QCheck.Test.make ~count:5000 ~name:"Paths.is_below = the OCaml it replaced"
+    (make ~print:(fun (a, b) -> a ^ " | " ^ b) Gen.(pair gen_pathish gen_pathish))
+    (fun (base, p) -> Pathutils.is_below ~base p = Ref.is_below ~base p
+                      && Pathutils.is_below ~base (base ^ "/" ^ p) = Ref.is_below ~base (base ^ "/" ^ p))
+
+let gen_fingerprintish =
+  Gen.(map2 (fun n s -> String.sub (s ^ String.make 64 '0') 0 n)
+         (oneof_list [0; 39; 40; 41; 63; 64; 65])
+         (string_size ~gen:(oneof_list ['0'; '9'; 'a'; 'f'; 'A'; 'F'; 'g'; ' '; '\t']) (return 64)))
+
+let prop_keyring_fingerprint =
+  QCheck.Test.make ~count:5000 ~name:"KeyringRules.fingerprint = the OCaml it replaced"
+    (make ~print:String.escaped gen_fingerprintish)
+    (fun s -> L.KeyringRules.fingerprint s = Ref.fingerprint s
+              && L.KeyringRules.fingerprint (" " ^ s ^ "\n") = Ref.fingerprint (" " ^ s ^ "\n"))
+
+let gen_host =
+  Gen.(map (String.concat ".")
+         (list_size (int_range 1 4)
+            (oneof_list ["s3"; "eu-west-3"; "us-west-004"; "us-east-1"; "ab-c"; "x"; "a-b-c-1"; "amazonaws"; "com"; ""; "EU-west-3"])))
+
+let prop_s3_region =
+  QCheck.Test.make ~count:2000 ~name:"extract_s3_region = the OCaml it replaced"
+    (make ~print:Fun.id gen_host)
+    (fun h -> L.Distribution.extract_s3_region h = Ref.extract_s3_region h)
+
+let gen_blocks =
+  let mk fname pos : string * L.Assembly.blockinformation =
+    (fname, { L.Assembly.blockid = L.Conversion.i2p 1; bchecksum = ""; blocksize = L.Conversion.i2n 10
+            ; filepos = L.Conversion.i2n pos; blockaid = "a"; blockapos = L.Conversion.i2n 0 }) in
+  Gen.(list_size (int_range 0 30) (map2 mk (oneof_list ["f1"; "f2"; "f10"; "g"; ""]) (int_range 0 6)))
+
+let prop_consolidate_files =
+  QCheck.Test.make ~count:2000 ~name:"Environment.consolidate_files = the OCaml it replaced"
+    (make gen_blocks)
+    (fun bis ->
+       (* the apos tells blocks of equal position apart *)
+       let bis = List.mapi (fun i (f, (b : L.Assembly.blockinformation)) -> (f, { b with blockapos = L.Conversion.i2n i })) bis in
+       Env.consolidate_files bis = Ref.consolidate_files bis)
+
+(* ============================================================================
+   Phase 2: relchunks and reader
+   ============================================================================ *)
+
+module RefChunks = struct
+  open Relchunks
+  let merge_chunk o f =
+    if o.sha3 <> "" && f.sha3 <> "" && o.sha3 <> f.sha3 then Error o.key
+    else
+      let sha3, segments = if o.sha3 = "" then f.sha3, f.segments else o.sha3, o.segments in
+      let added = List.filter (fun c -> not (List.exists (fun d -> d.sink = c.sink) o.copies)) f.copies in
+      Ok { o with sha3; segments; copies = o.copies @ added }
+
+  let merge old fresh =
+    let same a b = a.key = b.key in
+    let merged, conflicts =
+      List.fold_left (fun (acc, conflicts) f ->
+          match List.find_opt (same f) old with
+          | None -> (f :: acc, conflicts)
+          | Some o ->
+            match merge_chunk o f with
+            | Ok c -> (c :: acc, conflicts)
+            | Error k -> (o :: acc, k :: conflicts))
+        ([], []) fresh in
+    let kept = List.filter (fun o -> not (List.exists (same o) fresh)) old in
+    (List.sort (fun a b -> compare a.cid b.cid) (kept @ merged), List.rev conflicts)
+
+  let take_challenge key chunks =
+    match List.find_opt (fun c -> c.key = key) chunks with
+    | Some ({ challenges = first :: rest; _ } as c) ->
+      Some (first, List.map (fun d -> if d == c then { c with challenges = rest } else d) chunks)
+    | _ -> None
+
+  let sinks_of key chunks =
+    List.concat_map (fun c -> if c.key = key then List.map (fun d -> d.sink) c.copies else []) chunks
+end
+
+let gen_chunks =
+  let open Gen in
+  let copy = map (fun s -> { Relchunks.sink = s; stored = "t" ^ s }) (oneof_list ["a"; "b"; "c"; "d"]) in
+  let challenge = map (fun n -> { Relchunks.number = n; expected = string_of_int n }) (int_range 1 9) in
+  let chunk key = map3 (fun (cid, sha3) (copies, challenges) last ->
+      { Relchunks.cid; key; sha3; segments = (if sha3 = "" then [] else [sha3 ^ "0"]); copies
+      ; last_challenge = last; challenges })
+      (pair (int_range 1 6) (oneof_list [""; "x"; "y"]))
+      (pair (list_size (int_range 0 3) copy) (list_size (int_range 0 2) challenge))
+      (int_range 0 9) in
+  (* keys are unique within a list, as in a record *)
+  let keys = list_size (int_range 0 5) (oneof_list ["k1"; "k2"; "k3"; "k4"; "k5"]) >|= List.sort_uniq compare in
+  keys >>= fun ks -> flatten_list (List.map chunk ks)
+
+let prop_relchunks_merge =
+  QCheck.Test.make ~count:3000 ~name:"Relchunks.merge = the OCaml it replaced"
+    (make Gen.(pair gen_chunks gen_chunks))
+    (fun (old, fresh) -> Relchunks.merge old fresh = RefChunks.merge old fresh
+                         && Relchunks.merge old old = (RefChunks.merge old old))
+
+let prop_relchunks_challenges =
+  QCheck.Test.make ~count:3000 ~name:"Relchunks.take_challenge and sinks_of = the OCaml they replaced"
+    (make Gen.(pair gen_chunks (oneof_list ["k1"; "k2"; "k3"; "k9"])))
+    (fun (chunks, key) -> Relchunks.take_challenge key chunks = RefChunks.take_challenge key chunks
+                          && Relchunks.sinks_of key chunks = RefChunks.sinks_of key chunks)
+
+(* a merge of a record with itself changes nothing, once its cids ascend *)
+let prop_relchunks_merge_idempotent =
+  QCheck.Test.make ~count:2000 ~name:"merge r r = (r, []) for sorted r"
+    (make gen_chunks)
+    (fun r ->
+       let r = List.mapi (fun i (c : Relchunks.chunk) -> { c with cid = i + 1 }) r in
+       Relchunks.merge r r = (r, []))
+
+(* the lines of lxr_probe, lxr_audit and lxr_respond: of_line (to_line r) = Some r *)
+let gen_hex64 = Gen.(string_size ~gen:(oneof_list (List.init 16 (fun i -> "0123456789abcdef".[i]))) (return 64))
+let gen_ckey = Gen.map L.Distribution.chunk_key_of_cid gen_hex64
+let gen_name = Gen.(string_size ~gen:(oneof_list ['a'; 'b'; '-'; '_'; '1'; ' '; '"'; '\\']) (int_range 0 8))
+
+let gen_request =
+  let open Gen in
+  let sha3 = gen_hex64 in
+  oneof [
+    map2 (fun sink key -> { Probeio.sink; key; mode = L.Distribution.ProbeExists; tagkey = "" }) gen_name gen_ckey;
+    map3 (fun (sink, key) h (seg, tag) ->
+        { Probeio.sink; key; mode = L.Distribution.ProbeRange (L.Conversion.i2n seg, (if tag = "" then h else "")); tagkey = tag })
+      (pair gen_name gen_ckey) sha3 (pair (int_range 0 (L.Conversion.n2i L.Distribution.segments - 1)) (oneof [return ""; gen_hex64]));
+    map3 (fun (sink, key) h tag ->
+        { Probeio.sink; key; mode = L.Distribution.ProbeFull (if tag = "" then h else ""); tagkey = tag })
+      (pair gen_name gen_ckey) sha3 (oneof [return ""; gen_hex64]);
+  ]
+
+let gen_response =
+  let open Gen in
+  map3 (fun (rsink, rkey) result (lat_us, us, bytes) -> { Probeio.rsink; rkey; result; lat_us; us; bytes })
+    (pair gen_name gen_ckey)
+    (oneof [return L.Distribution.Healthy; return L.Distribution.Lost; return L.Distribution.WrongSize;
+            return L.Distribution.Damaged; map (fun c -> L.Distribution.NoAnswer (L.Conversion.i2z c)) (int_range (-60) 599)])
+    (triple (int_range 0 1_000_000) (int_range 0 1_000_000) (int_range 0 1_000_000))
+
+let prop_probe_request_line =
+  QCheck.Test.make ~count:2000 ~name:"probe request: of_line (to_line r) = r"
+    (make gen_request) (fun r -> Probeio.request_of_line (Probeio.request_to_line r) = Ok r)
+
+let prop_probe_response_line =
+  QCheck.Test.make ~count:2000 ~name:"probe response: of_line (to_line r) = r"
+    (make gen_response) (fun r -> Probeio.response_of_line (Probeio.response_to_line r) = Some r)
+
+let prop_probe_challenge_answer_lines =
+  QCheck.Test.make ~count:2000 ~name:"challenge and answer lines round trip"
+    (make Gen.(triple gen_ckey gen_hex64 (pair (int_range 0 1_000_000) (int_range (-60) 599))))
+    (fun (key, k, (n, code)) ->
+       Probeio.challenge_of_line (Probeio.challenge_to_line ~key ~k) = Ok (key, k)
+       && Probeio.answer_of_line (Probeio.answer_to_line key (L.Distribution.Found (L.Conversion.i2n n), k))
+          = Some (key, (L.Distribution.Found (L.Conversion.i2n n), k))
+       && Probeio.answer_of_line (Probeio.answer_to_line key (L.Distribution.Missing, ""))
+          = Some (key, (L.Distribution.Missing, ""))
+       && Probeio.answer_of_line (Probeio.answer_to_line key (L.Distribution.Unreachable (L.Conversion.i2z code), ""))
+          = Some (key, (L.Distribution.Unreachable (L.Conversion.i2z code), "")))
+
+(* the encryption of the meta data (aead_correct, aead_wrong_aad, aead_wrong_key in theories/Cstdio.v):
+   unseal (seal v) = v at the same path; another path, another key, or a changed value is Unreadable *)
+let gen_json : Irmin.Contents.json Gen.t =
+  let open Gen in
+  map2 (fun k v -> `O [ "k", `String k; "n", `String (string_of_int v); "l", `A [ `String k; `Null; `Bool true ] ])
+    (string_size ~gen:printable (int_range 0 20)) (int_range 0 100000)
+
+let gen_path = Gen.(list_size (int_range 1 4) (string_size ~gen:(oneof_list ['a'; 'b'; '0'; '/']) (int_range 1 6)))
+
+let with_keys key f =
+  Metacrypt.install { Keyring.kid = "pbt"; data_key = key; name_key = String.make 64 'b' };
+  Fun.protect ~finally:Metacrypt.uninstall f
+
+let unreadable f = match f () with _ -> false | exception Metacrypt.Unreadable _ -> true
+
+let prop_aead_contract =
+  QCheck.Test.make ~count:300 ~name:"Metacrypt: round trip; other path, key or value is Unreadable"
+    (make Gen.(triple gen_json (pair gen_path gen_path) (pair gen_hex64 gen_hex64)))
+    (fun (v, (path, path'), (key, key')) ->
+       with_keys key (fun () ->
+           let sealed = Metacrypt.seal path v in
+           Metacrypt.unseal path sealed = v
+           && (path = path' || unreadable (fun () -> Metacrypt.unseal path' sealed))
+           && unreadable (fun () -> Metacrypt.unseal path (match sealed with
+               | `O l -> `O (List.map (function "data", `String d -> ("data", `String (String.map (fun c -> if c = 'A' then 'B' else 'A') (String.sub d 0 1) ^ String.sub d 1 (String.length d - 1))) | kv -> kv) l)
+               | j -> j))
+           && (key = key' || (Metacrypt.uninstall ();
+                              Metacrypt.install { Keyring.kid = "pbt"; data_key = key'; name_key = String.make 64 'b' };
+                              unreadable (fun () -> Metacrypt.unseal path sealed)))))
+
+(* ============================================================================
    Test Suite Registration
    ============================================================================ *)
+
+(* the per-name decision of a directory listing against the logic of Reldirs.changes before it moved to Rocq *)
+let prop_listing_decide =
+  let open QCheck in
+  let name = Gen.oneof_list ["a"; "b"; "c"; "d"; "e"] in
+  let kind = Gen.oneof_list [0; 1; 2] in
+  let entries = Gen.(list_size (0 -- 5) (pair name (pair kind (0 -- 3)))) in
+  let seens = Gen.(list_size (0 -- 5) (pair name (oneof [ map (fun e -> `Seen e) (pair kind (0 -- 3)); map (fun k -> `Keep k) kind ]))) in
+  QCheck.Test.make ~name:"Listing.decide = old changes" ~count:2000
+    (make Gen.(triple bool entries seens))
+    (fun (walked, old, seen) ->
+       let dedup l = List.fold_left (fun acc (n, v) -> (n, v) :: List.remove_assoc n acc) [] l in
+       let previous = dedup old and seen = dedup seen in
+       (* old code *)
+       let now = Hashtbl.create 16 in
+       if not walked then List.iter (fun (n, v) -> Hashtbl.replace now n v) previous;
+       List.iter (fun (n, s) -> match s with
+           | `Seen e -> Hashtbl.replace now n e
+           | `Keep k -> (match List.assoc_opt n previous with
+               | Some ((k', _) as e) when k' = k -> Hashtbl.replace now n e
+               | _ -> ())) seen;
+       let old_result = List.sort compare (Hashtbl.fold (fun n e acc -> (n, e) :: acc) now []) in
+       (* the Rocq rule over all names *)
+       let names = List.sort_uniq compare (List.map fst previous @ List.map fst seen) in
+       let decide = Elykseer__Lxr.ListingRules.decide fst (=) walked in
+       let new_result = List.filter_map (fun n ->
+           Option.map (fun e -> (n, e))
+             (decide (List.assoc_opt n previous)
+                (Option.map (function `Seen e -> Elykseer__Lxr.ListingRules.Seen e | `Keep k -> Elykseer__Lxr.ListingRules.Keep k) (List.assoc_opt n seen)))) names in
+       old_result = new_result)
 
 let test = ("PBT", List.map QCheck_alcotest.to_alcotest [
   (* Phase 2: Assembly layout *)
@@ -270,4 +544,19 @@ let test = ("PBT", List.map QCheck_alcotest.to_alcotest [
   (* Phase 5: Extracted logic *)
   prop_prepare_blocks_covers;
   prop_prepare_blocks_boundaries;
+
+  (* Rocq rules against the OCaml they replaced *)
+  prop_paths_restore_relpath;
+  prop_paths_is_below;
+  prop_keyring_fingerprint;
+  prop_s3_region;
+  prop_consolidate_files;
+  prop_relchunks_merge;
+  prop_relchunks_challenges;
+  prop_relchunks_merge_idempotent;
+  prop_listing_decide;
+  prop_probe_request_line;
+  prop_probe_response_line;
+  prop_probe_challenge_answer_lines;
+  prop_aead_contract;
 ])

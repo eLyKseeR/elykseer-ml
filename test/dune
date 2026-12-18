@@ -36,3 +36,17 @@
  (modules dbtool)
  (preprocess (pps lwt_ppx))
  (libraries elykseer elykseer_utils))
+
+; vectors for the Go code of the CSI plugin, from theories/Policy.v
+(executable
+ (name policyvectors)
+ (modules policyvectors)
+ (libraries elykseer yojson))
+
+(rule
+ (targets policy_vectors.json)
+ (action (with-stdout-to policy_vectors.json (run ./policyvectors.exe))))
+
+(rule
+ (alias runtest)
+ (action (diff ../csi/testdata/policy_vectors.json policy_vectors.json)))

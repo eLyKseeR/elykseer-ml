@@ -77,7 +77,9 @@ let filesystem view reader ~root =
           let l = Hashtbl.create 16 in
           List.iter (fun (e : Reldirs.entry) -> Hashtbl.replace l e.name e) entries;
           Hashtbl.replace listings dir l;
-          l) (Lwt_main.run (Reldirs.find dir view)) in
+          l) (match Lwt_main.run (Reldirs.find dir view) with
+              | l -> l
+              | exception Metacrypt.Unreadable msg -> report "%s" msg; None) in
   let in_listing dir name =
     match listing dir with
     | None -> report "no listing of directory '%s'" dir; Error Io
@@ -141,7 +143,7 @@ let setup conf =
   let root = match Reldirs.norm !arg_subpath with
     | Some p -> p
     | None -> die "--subpath must not contain '..'" in
-  let%lwt () = match%lwt Reldirs.find root view with
+  let%lwt () = match%lwt (try%lwt Reldirs.find root view with Metacrypt.Unreadable msg -> die "%s" msg) with
     | Some _ -> Lwt.return ()
     | None when root = "" -> die "the snapshot has no directory listings: back up again"
     | None -> die "'%s' is not a directory of the snapshot" root in

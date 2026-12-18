@@ -53,26 +53,27 @@ let describe ~chunkpath ~stored keys ~copied =
       { cid = i + 1; key; sha3; segments; copies; last_challenge = 0; challenges = [] })
     keys
 
-let merge_chunk o f =
-  if o.sha3 <> "" && f.sha3 <> "" && o.sha3 <> f.sha3 then Error o.key
-  else
-    let sha3, segments = if o.sha3 = "" then f.sha3, f.segments else o.sha3, o.segments in
-    let added = List.filter (fun c -> not (List.exists (fun d -> d.sink = c.sink) o.copies)) f.copies in
-    Ok { o with sha3; segments; copies = o.copies @ added }
+(* the rules are in theories/Relchunks.v; these are its records *)
+module R = RelchunksRules
+
+let copy_to_r (c : copy) : R.copy = { csink = c.sink; cstored = c.stored }
+let copy_of_r (c : R.copy) : copy = { sink = c.csink; stored = c.cstored }
+let challenge_to_r (c : challenge) : R.challenge = { cnumber = Conversion.i2z c.number; cexpected = c.expected }
+let challenge_of_r (c : R.challenge) : challenge = { number = Conversion.z2i c.cnumber; expected = c.cexpected }
+
+let to_r (c : chunk) : R.chunk =
+  { ccid = Conversion.i2z c.cid; ckey = c.key; csha3 = c.sha3; csegments = c.segments
+  ; ccopies = List.map copy_to_r c.copies; clast = Conversion.i2z c.last_challenge
+  ; cchallenges = List.map challenge_to_r c.challenges }
+
+let of_r (c : R.chunk) : chunk =
+  { cid = Conversion.z2i c.ccid; key = c.ckey; sha3 = c.csha3; segments = c.csegments
+  ; copies = List.map copy_of_r c.ccopies; last_challenge = Conversion.z2i c.clast
+  ; challenges = List.map challenge_of_r c.cchallenges }
 
 let merge old fresh =
-  let same a b = a.key = b.key in
-  let merged, conflicts =
-    List.fold_left (fun (acc, conflicts) f ->
-        match List.find_opt (same f) old with
-        | None -> (f :: acc, conflicts)
-        | Some o ->
-          match merge_chunk o f with
-          | Ok c -> (c :: acc, conflicts)
-          | Error k -> (o :: acc, k :: conflicts))
-      ([], []) fresh in
-  let kept = List.filter (fun o -> not (List.exists (same o) fresh)) old in
-  (List.sort (fun a b -> compare a.cid b.cid) (kept @ merged), List.rev conflicts)
+  let merged, conflicts = R.merge (List.map to_r old) (List.map to_r fresh) in
+  (List.map of_r merged, conflicts)
 
 let add_challenges ~aid ~chunkpath ~now chunks =
   List.map (fun c ->
@@ -81,20 +82,17 @@ let add_challenges ~aid ~chunkpath ~now chunks =
       let made = Distribution.make_challenges aid c.key c.sha3 (Filename.concat chunkpath c.key)
           (List.map (fun i -> string_of_int (Conversion.n2i i)) numbers)
                  |> List.map (fun (i, expected) -> { number = int_of_string i; expected }) in
-      { c with challenges = c.challenges @ made;
-               last_challenge = List.fold_left (fun m x -> max m x.number) c.last_challenge made })
+      of_r (R.extend_challenges (to_r c) (List.map challenge_to_r made)))
     chunks
 
 let take_challenge key chunks =
-  match List.find_opt (fun c -> c.key = key) chunks with
-  | Some ({ challenges = first :: rest; _ } as c) ->
-    Some (first, List.map (fun d -> if d == c then { c with challenges = rest } else d) chunks)
-  | _ -> None
+  match R.take_challenge key (List.map to_r chunks) with
+  | Some (c, rest) -> Some (challenge_of_r c, List.map of_r rest)
+  | None -> None
 
 let drop_challenges chunks = List.map (fun c -> { c with challenges = [] }) chunks
 
-let sinks_of key chunks =
-  List.concat_map (fun c -> if c.key = key then List.map (fun d -> d.sink) c.copies else []) chunks
+let sinks_of key chunks = R.sinks_of key (List.map to_r chunks)
 
 let new_map (config : Configuration.configuration) =
   my_id := Printf.sprintf "%s" config.my_id;

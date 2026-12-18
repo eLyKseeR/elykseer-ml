@@ -33,7 +33,7 @@ spec:
                 snapshots:
                   type: array
                   items: { type: string }
-                  description: snapshots that may be mounted, as globs ("latest", "2026-*"); none means all
+                  description: snapshots that may be mounted, as patterns ("latest", "2026-*"); "*" (any characters but "/") is the only wildcard, a pattern with "?", "[" or "\\" makes the whole policy void; none means all
                 subPaths:
                   type: array
                   items: { type: string }

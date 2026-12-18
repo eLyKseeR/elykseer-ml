@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"path"
 	"path/filepath"
+	"strings"
 )
 
 // the objects of group lxr.elykseer.org/v1alpha1 that the plugin reads (cluster scoped)
@@ -30,17 +31,18 @@ type policyObj struct {
 	Spec struct {
 		Repository string   `json:"repository"`
 		Namespaces []string `json:"namespaces"` // "*": all
-		Snapshots  []string `json:"snapshots"`  // globs; none: all
+		Snapshots  []string `json:"snapshots"`  // patterns, "*" is the only wildcard; none: all
 		SubPaths   []string `json:"subPaths"`   // prefixes; none: the whole repository
 	} `json:"spec"`
 }
 
-// allowed: the default is no. A policy of the repository has to name the namespace and to cover
-// the snapshot and the sub path.
+// allowed: the default is no. A valid policy of the repository has to name the namespace and to
+// cover the snapshot and the sub path. The same rules are proven in theories/Policy.v; the test
+// vectors csi/testdata/policy_vectors.json are generated from there (dune test, test/policyvectors.ml).
 func allowed(policies []policyObj, repository, namespace, snapshot, subPath string) bool {
 	sub := filepath.Clean("/" + subPath)[1:] // "" for the whole repository
 	for _, p := range policies {
-		if p.Spec.Repository != repository {
+		if p.Spec.Repository != repository || !validPolicy(p) {
 			continue
 		}
 		if contains(p.Spec.Namespaces, namespace) && snapshotOK(p.Spec.Snapshots, snapshot) && subPathOK(p.Spec.SubPaths, sub) {
@@ -48,6 +50,17 @@ func allowed(policies []policyObj, repository, namespace, snapshot, subPath stri
 		}
 	}
 	return false
+}
+
+// validPolicy: a pattern with '?', '[' or '\\' is refused as a whole, as the wildcards beyond '*'
+// are not part of the contract
+func validPolicy(p policyObj) bool {
+	for _, g := range p.Spec.Snapshots {
+		if strings.ContainsAny(g, "?[\\") {
+			return false
+		}
+	}
+	return true
 }
 
 func contains(l []string, ns string) bool {
@@ -116,7 +129,13 @@ func resolveRef(api kubeAPI, attr map[string]string) (map[string]string, map[str
 		snapshot = "latest"
 	}
 	if ns == "" || !allowed(policies, name, ns, snapshot, attr["subPath"]) {
-		return nil, nil, errDenied{fmt.Sprintf("no policy allows namespace '%s' to mount repository '%s' (snapshot '%s', sub path '%s')", ns, name, snapshot, attr["subPath"])}
+		msg := fmt.Sprintf("no policy allows namespace '%s' to mount repository '%s' (snapshot '%s', sub path '%s')", ns, name, snapshot, attr["subPath"])
+		for _, p := range policies {
+			if p.Spec.Repository == name && !validPolicy(p) {
+				msg += fmt.Sprintf("; policy '%s' is ignored: snapshots allow only '*' as wildcard", p.Metadata.Name)
+			}
+		}
+		return nil, nil, errDenied{msg}
 	}
 	sec, err := api.Secret(repo.Spec.SecretRef.Name)
 	if err != nil {

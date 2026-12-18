@@ -9,6 +9,7 @@ module StringMap = Map.Make(String)
 
 let arg_verbose = ref false
 let arg_dryrun = ref false
+let arg_repair = ref false
 let arg_files = ref []
 let arg_recursive = ref false
 let arg_directory = ref ""
@@ -29,6 +30,7 @@ let argspec =
     Keysetup.signer_spec arg_signer;
     ("-v", Arg.Set arg_verbose, "verbose output");
     ("-y", Arg.Set arg_dryrun, "dry run");
+    ("--repair", Arg.Set arg_repair, "replace directory listings in the meta data that cannot be read (each is named); without it the backup stops");
     ("-x", Arg.Set_string arg_chunkpath, "sets output path for encrypted chunks");
     ("-d", Arg.Set_string arg_dbpath, "sets database path");
     ("-n", Cli.nchunks_spec arg_nchunks, "sets number of chunks (16-256) per assembly");
@@ -74,9 +76,13 @@ let output_rel_files config (fistore : Store.FileinformationStore.coq_R) (fbstor
                      fail "no file information for blocks of file hash %s; meta data not written" fhash;
                      None
                  | Some fi -> Some (fhash, {Relfiles.rfi=fi; rfbs=bis})) fbis in
-    let%lwt changes = Reldirs.changes scan rel in
-    let%lwt stored = if rels = [] && changes = [] then Lwt.return (Ok ()) else
-                     Lwt.map (Result.map ignore) (Relfiles.add_all ~changes rels rel) in
+    let repaired msg = prerr_endline ("repaired: " ^ msg) in
+    let%lwt changes = Reldirs.changes ~repair:!arg_repair ~repaired scan rel in
+    let%lwt stored = match changes with
+      | Error msg -> Lwt.return (Error msg)
+      | Ok changes ->
+        if rels = [] && changes = [] then Lwt.return (Ok ()) else
+          Lwt.map (Result.map ignore) (Relfiles.add_all ~changes rels rel) in
     let%lwt () = match%lwt (match stored with Ok () -> Relfiles.snapshot rel | e -> Lwt.return e) with
                  | Ok () -> Lwt.return ()
                  | Error msg -> fail "%s" msg; Lwt.return () in

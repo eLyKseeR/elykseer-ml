@@ -1,13 +1,10 @@
-let restore_relpath fname =
-  let parts = String.split_on_char '/' fname
-              |> List.filter (fun p -> p <> "" && p <> ".") in
-  if List.mem ".." parts then
-    Error (Printf.sprintf "file name '%s' contains '..'" fname)
-  else if parts = [] then
-    Error (Printf.sprintf "file name '%s' is empty" fname)
-  else
-    Ok (String.concat "/" parts)
+open Elykseer__Lxr
 
-let is_below ~base p =
-  let base' = if String.ends_with ~suffix:"/" base then base else base ^ "/" in
-  p = base || String.starts_with ~prefix:base' p
+(* the rules are in theories/Paths.v *)
+let restore_relpath fname =
+  match Paths.restore_relpath fname with
+  | Paths.RelOk p -> Ok p
+  | Paths.RelDotDot -> Error (Printf.sprintf "file name '%s' contains '..'" fname)
+  | Paths.RelEmpty -> Error (Printf.sprintf "file name '%s' is empty" fname)
+
+let is_below ~base p = Paths.is_below base p
