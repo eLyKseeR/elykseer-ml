@@ -152,6 +152,17 @@ let test_assemblycache () =
        | [] -> Alcotest.fail "no assembly cached");
       Alcotest.(check bool) "at most acsize assemblies" true (List.length ac.L.AssemblyCache.acenvs <= 2);
       ac) ac0 order in
+  (* an unreadable request must not drop the requests behind it, whatever the order in the queue *)
+  let bogus = { L.AssemblyCache.rqaid = "no such assembly"; rqapos = L.Conversion.i2n 0
+              ; rqrlen = L.Conversion.i2n 10; rqfpos = L.Conversion.i2n 0; rqchecksum = "" } in
+  let good, _ = entry (pick 1) in
+  List.iter (fun reqs ->
+      let ac = List.fold_left (fun ac r -> snd (L.AssemblyCache.enqueue_read_request ac r)) ac reqs in
+      let (res, failed), _ = L.AssemblyCache.iterate_read_queue_report ac in
+      Alcotest.(check int) "the readable request is served" 1 (List.length res);
+      Alcotest.(check int) "the unreadable request is reported" 1 (List.length failed);
+      Alcotest.(check string) "the reported one" "no such assembly" (List.hd failed).L.AssemblyCache.rqaid)
+    [ [ bogus; good ]; [ good; bogus ] ];
   ignore ac;
   ignore (Sys.command (Filename.quote_command "rm" ["-rf"; chunkdir]))
 

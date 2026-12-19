@@ -1170,10 +1170,15 @@ module AssemblyCache :
 
   val run_read_requests :
     assemblycache -> readqueueentity list -> readqueueresult list ->
-    readqueueresult list * assemblycache
+    readqueueentity list -> (readqueueresult list * readqueueentity
+    list) * assemblycache
 
   val run_write_requests :
     assemblycache -> writequeueentity list -> assemblycache option
+
+  val iterate_read_queue_report :
+    assemblycache -> (readqueueresult list * readqueueentity
+    list) * assemblycache
 
   val iterate_read_queue :
     assemblycache -> readqueueresult list * assemblycache
