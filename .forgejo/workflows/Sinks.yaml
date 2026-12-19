@@ -40,8 +40,8 @@ jobs:
         DOCKER_HOST: tcp://localhost:2375
     timeout-minutes: 60
     env:
-      # keep the tag in sync with ARG BASE_VERSION in docker/Dockerfile
-      BASE_IMAGE: ghcr.io/elykseer/elykseer-ml-base:9
+      # BASE_VERSION: organisation variable; keep equal to ARG BASE_VERSION in docker/Dockerfile
+      BASE_IMAGE: ghcr.io/elykseer/elykseer-ml-base:${{ vars.BASE_VERSION }}
     steps:
       - name: Checkout
         uses: https://code.sbclab.net/actions/forgejo_checkout@v4

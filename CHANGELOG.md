@@ -4,6 +4,11 @@
 
 ### Change
 
+- `AssemblyCache.run_read_requests` no longer stops at the first request it cannot read: it carries on with the others and
+  returns the failed requests (assembly not restorable, empty read, checksum mismatch) as well. The new
+  `iterate_read_queue_report` gives them to the caller; `iterate_read_queue` keeps its type and returns the successful results only.
+  Proven: `run_read_requests_unreadable` (an unreadable request is moved to the failed list and the rest of the batch is processed).
+  `run_read_requests` has one more argument and result. The trust base did not grow
 - Rules that depend on data alone moved from OCaml into Rocq, with proofs, and are extracted: `Paths.v` (restore
   of file names, `is_below`, directory names), `SinkRules.v` (protocols, hosts, paths, secrets, retry limits, unique
   sink names), `KeyringRules.v` (fingerprints, recipients, the plain text of a keyring), `Environment.consolidate_files`

@@ -3281,11 +3281,12 @@ module AssemblyCache =
 
   (** val run_read_requests :
       assemblycache -> readqueueentity list -> readqueueresult list ->
-      readqueueresult list * assemblycache **)
+      readqueueentity list -> (readqueueresult list * readqueueentity
+      list) * assemblycache **)
 
-  let rec run_read_requests ac0 reqs res =
+  let rec run_read_requests ac0 reqs res failed =
     match reqs with
-    | [] -> (res, ac0)
+    | [] -> ((res, failed), ac0)
     | h :: r ->
       let aid0 = h.rqaid in
       let filtered_var = ensure_assembly ac0 aid0 in
@@ -3302,11 +3303,11 @@ module AssemblyCache =
              ((||) ((=) h.rqchecksum "")
                ((=) (Cstdio.BufferPlain.calc_checksum buf) h.rqchecksum))
          in
-         let res' =
-           if ok then { readrequest = h; rresult = buf } :: res else res
-         in
-         run_read_requests ac1 r res'
-       | None -> (res, ac0))
+         if ok
+         then run_read_requests ac1 r ({ readrequest = h; rresult =
+                buf } :: res) failed
+         else run_read_requests ac1 r res (h :: failed)
+       | None -> run_read_requests ac0 r res (h :: failed))
 
   (** val run_write_requests :
       assemblycache -> writequeueentity list -> assemblycache option **)
@@ -3348,13 +3349,14 @@ module AssemblyCache =
            | None -> None)
         | None -> None))
 
-  (** val iterate_read_queue :
-      assemblycache -> readqueueresult list * assemblycache **)
+  (** val iterate_read_queue_report :
+      assemblycache -> (readqueueresult list * readqueueentity
+      list) * assemblycache **)
 
-  let iterate_read_queue ac0 =
+  let iterate_read_queue_report ac0 =
     let filtered_var = ac0.acreadq in
     (match filtered_var with
-     | [] -> ([], ac0)
+     | [] -> (([], []), ac0)
      | r :: l ->
        let rq = r :: l in
        let ac1 = { acenvs = ac0.acenvs; acsize = ac0.acsize; acwriteenv =
@@ -3362,7 +3364,14 @@ module AssemblyCache =
          acreadq = []; acfbstore = ac0.acfbstore; ackstore = ac0.ackstore;
          acfistore = ac0.acfistore }
        in
-       run_read_requests ac1 rq [])
+       run_read_requests ac1 rq [] [])
+
+  (** val iterate_read_queue :
+      assemblycache -> readqueueresult list * assemblycache **)
+
+  let iterate_read_queue ac0 =
+    let filtered_var = iterate_read_queue_report ac0 in
+    let (p, ac1) = filtered_var in let (res, _) = p in (res, ac1)
 
   (** val iterate_write_queue : assemblycache -> assemblycache option **)
 

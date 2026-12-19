@@ -2,10 +2,10 @@ name: Docker base
 
 # Builds the OCaml + Rocq toolchain image ghcr.io/<repo>-base:<BASE_VERSION>
 # (docker/Dockerfile.base) for linux/amd64 and linux/arm64, but only if that tag
-# does not exist yet: a published base tag is never overwritten. BASE_VERSION is
-# read from docker/Dockerfile; bump it there whenever docker/Dockerfile.base changes.
-# Called by docker-publish.yaml before building the version image; run it by hand
-# to publish a new base before opening a PR that needs it.
+# does not exist yet: a published base tag is never overwritten. Bump ARG BASE_VERSION in
+# docker/Dockerfile (and the organisation variable BASE_VERSION) whenever docker/Dockerfile.base changes.
+# Called by docker-publish.yaml before building the version image (version from docker/Dockerfile);
+# run it by hand to publish a new base, the version is asked for.
 # Each platform builds on a native runner (no QEMU) and is pushed by digest;
 # the merge job joins the digests under the tag.
 
@@ -16,9 +16,11 @@ on:
         description: "base image reference, e.g. ghcr.io/elykseer/elykseer-ml-base:6"
         value: ${{ jobs.check.outputs.image }}
   workflow_dispatch:
-  # temporary: publish the base image from this branch before merge; remove before merging
-  push:
-    branches: [ hiperf_assembly_cache ]
+    inputs:
+      version:
+        description: "BASE_VERSION to publish, e.g. 10 (same value as ARG BASE_VERSION in docker/Dockerfile and the variable BASE_VERSION)"
+        required: true
+        type: string
 env:
   REGISTRY: ghcr.io
 
@@ -42,8 +44,11 @@ jobs:
 
       - name: Determine base image
         id: ref
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
         run: |
-          version=$(sed -n 's/^ARG BASE_VERSION=//p' docker/Dockerfile)
+          # by hand: the version typed in; called from docker-publish.yaml: the one in docker/Dockerfile
+          version="${INPUT_VERSION:-$(sed -n 's/^ARG BASE_VERSION=//p' docker/Dockerfile)}"
           test -n "${version}" || { echo "::error::no 'ARG BASE_VERSION=' in docker/Dockerfile"; exit 1; }
           # image references must be lowercase
           repo="${REGISTRY}/${GITHUB_REPOSITORY,,}-base"

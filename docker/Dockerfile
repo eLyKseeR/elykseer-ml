@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1
 # run from within docker/:
-#   docker buildx build --build-arg BASE_VERSION=9 --build-context elykseer-ml-git=../.git -t ghcr.io/elykseer/elykseer-ml:latest .
+#   docker buildx build --build-arg BASE_VERSION=10 --build-context elykseer-ml-git=../.git -t ghcr.io/elykseer/elykseer-ml:latest .
 # the base image comes from Dockerfile.base
 
 # bump BASE_VERSION when Dockerfile.base changes; CI builds ghcr.io/<repo>-base:<BASE_VERSION> if missing

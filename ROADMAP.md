@@ -59,8 +59,7 @@ Starting backups from Kubernetes is not planned.
 ## Later, not scheduled
 
 - faster updates of large directories in the meta data database
-- network access over NFS or WebDAV, and writing through a mount
-  ([evaluation](doc/12_Serving_the_AssemblyCache.md))
+- network access over NFS or WebDAV
 - AssemblyCache in GPU memory ([design study](doc/10_GPU_AssemblyCache.md))
 
 ## Contributing

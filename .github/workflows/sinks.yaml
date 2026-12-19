@@ -50,11 +50,11 @@ jobs:
       - name: Log in to pull the base image
         run: echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
 
-      # keep the tag in sync with ARG BASE_VERSION in docker/Dockerfile
+      # BASE_VERSION: organisation variable; keep equal to ARG BASE_VERSION in docker/Dockerfile
       - name: Build, and run the conformance tests in the base image
         run: |
           docker run --rm --network host --user root -v "$PWD:/work" -w /work \
-            ghcr.io/elykseer/elykseer-ml-base:9 bash -ec '
+            ghcr.io/elykseer/elykseer-ml-base:${{ vars.BASE_VERSION }} bash -ec '
               apt-get update -q && apt-get install -y -q rclone openssh-client
               chown -R coq:coq /work
               runuser -u coq -- bash -ec "

@@ -4,7 +4,7 @@
 #   docker build -f docker/Dockerfile.mount -t elykseer-ml-mount .
 
 # the toolchain; keep the tag in sync with ARG BASE_VERSION in docker/Dockerfile
-ARG BASE_IMAGE=ghcr.io/elykseer/elykseer-ml-base:9
+ARG BASE_IMAGE=ghcr.io/elykseer/elykseer-ml-base:10
 
 FROM ${BASE_IMAGE} AS build
 

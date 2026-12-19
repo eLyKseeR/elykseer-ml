@@ -193,21 +193,28 @@ Program Definition ensure_assembly (ac0 : assemblycache) (sel_aid : Assembly.aid
             end
     end.
 
-Program Fixpoint run_read_requests (ac0 : assemblycache) (reqs : list readqueueentity) (res : list readqueueresult) : (list readqueueresult * assemblycache) :=
+(* one request after the other; an unreadable request does not stop the others.
+   returns (results, failed requests, cache). A request fails if its assembly cannot be
+   restored, or if the block read is empty or does not match its checksum.
+   both lists are in reverse order of the requests. *)
+Program Fixpoint run_read_requests (ac0 : assemblycache) (reqs : list readqueueentity)
+                                   (res : list readqueueresult) (failed : list readqueueentity)
+                                   : (list readqueueresult * list readqueueentity * assemblycache) :=
     match reqs with
-    | nil => (res, ac0)
+    | nil => (res, failed, ac0)
     | h :: r =>
         let aid := h.(rqaid) in
         match ensure_assembly ac0 aid with
-        | None => (res, ac0)
+        | None => run_read_requests ac0 r res (h :: failed)
         | Some (env, ac1) =>
             let buf := BufferPlain.buffer_create h.(rqrlen) in
             let n := assembly_get_content env.(cur_buffer AssemblyPlainSealed.B) h.(rqrlen) h.(rqapos) buf in
             (* the checksum catches a meta data entry that points to the wrong place *)
             let ok := andb (N.ltb 0 n)
                         (orb (String.eqb h.(rqchecksum) "") (String.eqb (BufferPlain.calc_checksum buf) h.(rqchecksum))) in
-            let res' := if ok then {| readrequest := h; rresult := buf |} :: res else res in
-            run_read_requests ac1 r res'
+            if ok
+            then run_read_requests ac1 r ({| readrequest := h; rresult := buf |} :: res) failed
+            else run_read_requests ac1 r res (h :: failed)
         end
     end.
 
@@ -243,16 +250,21 @@ Program Fixpoint run_write_requests (ac0 : assemblycache) (reqs : list writequeu
 
 (* iterate through the read queue and fulfill each request.
    eliminates the selected requests (by aid) from the queue.
-   returns a list of results. *)
-Program Definition iterate_read_queue (ac0 : assemblycache) : (list readqueueresult * assemblycache) :=
+   returns a list of results and the list of requests that could not be read. *)
+Program Definition iterate_read_queue_report (ac0 : assemblycache)
+                                            : (list readqueueresult * list readqueueentity * assemblycache) :=
     match rqueue ac0.(acreadq) with
-    | nil => (nil, ac0)
+    | nil => (nil, nil, ac0)
     | rq =>
         let ac1 := {| acenvs := ac0.(acenvs); acsize := ac0.(acsize); acwriteenv := ac0.(acwriteenv);
                       acconfig := ac0.(acconfig); acreadq := {| rqueue := nil |}; acwriteq := ac0.(acwriteq);
                       acfbstore := ac0.(acfbstore); ackstore := ac0.(ackstore); acfistore := ac0.(acfistore) |} in
-        run_read_requests ac1 rq nil
+        run_read_requests ac1 rq nil nil
     end.
+
+(* as iterate_read_queue_report, without the failed requests (they are just not in the results) *)
+Program Definition iterate_read_queue (ac0 : assemblycache) : (list readqueueresult * assemblycache) :=
+    let '(res, _, ac1) := iterate_read_queue_report ac0 in (res, ac1).
 
 (* iterate through the write queue and fulfill each request.
    eliminates the selected requests (by aid) from the queue.
@@ -308,6 +320,14 @@ Proof.
     intros.
     unfold iterate_read_queue. simpl.
     reflexivity.
+Qed.
+
+Lemma run_read_requests_unreadable : forall ac h r res failed,
+    ensure_assembly ac h.(rqaid) = None ->
+    run_read_requests ac (h :: r) res failed = run_read_requests ac r res (h :: failed).
+Proof.
+    intros ac h r res failed H.
+    simpl. rewrite H. reflexivity.
 Qed.
 
 Lemma emptywrite_id : forall c k, let ac := prepare_assemblycache c k false in iterate_write_queue ac = Some ac.

@@ -31,8 +31,8 @@ jobs:
     # adjust the label to whatever your Forgejo runner advertises
     runs-on: docker
     container:
-      # keep the tag in sync with ARG BASE_VERSION in docker/Dockerfile
-      image: ghcr.io/elykseer/elykseer-ml-base:9
+      # BASE_VERSION: organisation variable; keep equal to ARG BASE_VERSION in docker/Dockerfile
+      image: ghcr.io/elykseer/elykseer-ml-base:${{ vars.BASE_VERSION }}
     timeout-minutes: 30
     steps:
       - name: Checkout

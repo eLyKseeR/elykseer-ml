@@ -51,6 +51,30 @@
   Axioms: id_enc_from_buffer_t
   Axioms: sealed_slot
   Axioms: source_chunks
+== LXR.AssemblyCache.AssemblyCache.run_read_requests_unreadable
+  Axioms: Cstdio.Cstdio.BufferEncrypted.buffer_create
+  Axioms: Cstdio.Cstdio.BufferEncrypted.buffer_len
+  Axioms: Cstdio.Cstdio.BufferEncrypted.buffer_t
+  Axioms: Cstdio.Cstdio.BufferEncrypted.copy_sz_pos
+  Axioms: Cstdio.Cstdio.BufferEncrypted.from_buffer
+  Axioms: Cstdio.Cstdio.BufferPlain.buffer_create
+  Axioms: Cstdio.Cstdio.BufferPlain.buffer_t
+  Axioms: Cstdio.Cstdio.BufferPlain.calc_checksum
+  Axioms: Cstdio.Cstdio.cpp_decrypt_buffer
+  Axioms: Cstdio.Cstdio.cstdio_buffer
+  Axioms: Cstdio.Cstdio.fclose
+  Axioms: Cstdio.Cstdio.fopen
+  Axioms: Cstdio.Cstdio.fptr
+  Axioms: Cstdio.Cstdio.fread
+  Axioms: Filesystem.Filesystem.Path.file_exists
+  Axioms: Filesystem.Filesystem.Path.from_string
+  Axioms: adopt_sealed
+  Axioms: assembly_get_content
+  Axioms: chunk_identifier_path
+  Axioms: id_buffer_t_from_enc
+  Axioms: id_enc_from_buffer_t
+  Axioms: sealed_slot
+  Axioms: source_chunks
 == LXR.AssemblyCache.AssemblyCache.emptywrite_id
   Axioms: Conversion.Conversion.i2s
   Axioms: Conversion.Conversion.n2i
